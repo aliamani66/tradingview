@@ -1,0 +1,1146 @@
+import React, { useState } from 'react';
+import {
+  Flag,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  Download,
+  ChevronDown,
+  ChevronLeft,
+  Crown,
+  Sparkles,
+  Shield,
+  Sliders,
+  Layers,
+  Crosshair,
+  Loader2,
+  ExternalLink,
+  BarChart3,
+  Target,
+} from 'lucide-react';
+import { useChartStore } from '../../store/useChartStore';
+import { buildFlagProTradesCsv } from '../engine/tradeSimulator';
+import { FlagProPresetId, useFlagProStore } from '../store/useFlagProStore';
+import { openFlagProDashboardTab } from '../sync/flagProSyncBus';
+import {
+  ALL_ROLES_VISIBLE,
+  BoxDisplayFilter,
+  BoxExtensionMode,
+  BoxRoleVisibility,
+  FLAGPRO_TF_LABELS,
+  FlagLineStyle,
+  FlagProTimeframe,
+  LabelFormatMode,
+  ONLY_ORIGIN_VISIBLE,
+  OriginIpSourceMode,
+  StopLossMode,
+  TF_TOP_DOWN_ORDER,
+  ZigZagCalcMode,
+} from '../types';
+
+const NEXT_LINE_STYLE: Record<FlagLineStyle, FlagLineStyle> = {
+  solid: 'dashed',
+  dashed: 'dotted',
+  dotted: 'solid',
+};
+
+const LINE_STYLE_LABEL: Record<FlagLineStyle, string> = {
+  solid: '───',
+  dashed: '- - -',
+  dotted: '····',
+};
+
+const ROLE_CHIPS: Array<{ key: keyof BoxRoleVisibility; label: string; color: string }> = [
+  { key: 'origin', label: 'Origin', color: '#ff69b4' },
+  { key: 'ls', label: 'LS', color: '#32cd32' },
+  { key: 'rs', label: 'RS', color: '#1e90ff' },
+  { key: 'swap', label: 'Swap', color: '#00ffff' },
+  { key: 'flag', label: 'Flag', color: '#94a3b8' },
+];
+
+// Core timeframes that ALWAYS display their `باکس‌های مجاز` panel inline (H4, H1, M15, M5, M1)
+const ALWAYS_EXPANDED_TFS = new Set<FlagProTimeframe>([
+  '4h',
+  '1h',
+  '15m',
+  '5m',
+  '1m',
+]);
+
+export const FlagProSidebarPanel: React.FC = () => {
+  const activePaneId = useChartStore((s) => s.activePaneId);
+  const symbol = useChartStore((s) => s.symbol);
+  const symbolInfo = useChartStore((s) => s.symbolInfo);
+
+  const {
+    settings,
+    focusedBoxId,
+    snapshotsByPane,
+    isComputingByPane,
+    updateSettings,
+    updateZigZag,
+    updateTimeframe,
+    updateTimeframeRoles,
+    toggleBoxesVisible,
+    resetToDefaults,
+    applyPreset,
+    setFocusedBoxId,
+  } = useFlagProStore();
+
+  const [openSec, setOpenSec] = useState<Record<string, boolean>>({
+    tf_matrix: true,
+    trades_kings: true,
+    zigzag: false,
+    boxes_naming: false,
+  });
+
+  const [expandedMacroTf, setExpandedMacroTf] = useState<Record<string, boolean>>({});
+
+  const toggleSec = (key: string) =>
+    setOpenSec((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  const snap = snapshotsByPane[activePaneId] || snapshotsByPane['pane-1'] || null;
+  const isComputing = Boolean(isComputingByPane[activePaneId]);
+  const digits = symbolInfo?.digits ?? 2;
+
+  const handleDownloadCsv = () => {
+    if (!snap || snap.trades.length === 0) return;
+    const csv = buildFlagProTradesCsv(symbol, snap.trades, digits);
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `FlagPro_${symbol}_${snap.chartTf}_${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRoleChipClick = (
+    tf: FlagProTimeframe,
+    key: keyof BoxRoleVisibility,
+    currentlyActive: boolean
+  ) => {
+    const nextVal = !currentlyActive;
+    updateTimeframeRoles(tf, { [key]: nextVal });
+    // If user activates a box role on a timeframe whose `showBoxes` was unchecked, auto-enable `showBoxes`!
+    if (nextVal && !settings.timeframes[tf].showBoxes) {
+      updateTimeframe(tf, { showBoxes: true });
+    }
+  };
+
+  const handleQuickRoleSet = (
+    tf: FlagProTimeframe,
+    presetRoles: BoxRoleVisibility
+  ) => {
+    updateTimeframeRoles(tf, presetRoles);
+    if (!settings.timeframes[tf].showBoxes) {
+      updateTimeframe(tf, { showBoxes: true });
+    }
+  };
+
+  return (
+    <div
+      dir="rtl"
+      style={{
+        direction: 'rtl',
+        textAlign: 'right',
+        fontFamily: "IRANSansX, Vazirmatn, 'Segoe UI', Tahoma, sans-serif",
+      }}
+      className="flex-1 flex flex-col min-h-0 overflow-hidden text-[11.5px] text-[#d1d4dc] select-none"
+    >
+      {/* Top Sticky Master Bar */}
+      <div className="px-3 py-2 bg-[#131722] border-b border-[#2a2e39] space-y-2 shrink-0">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <Flag className="w-3.5 h-3.5 text-[#2962ff]" />
+            <span className="font-bold text-[12px] text-white">موتور ساختاری FlagPro</span>
+            {isComputing && (
+              <Loader2 className="w-3 h-3 text-[#2962ff] animate-spin" />
+            )}
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                const nextDraw = !(settings.enableTradeSimulation && settings.autoDrawTrades);
+                updateSettings({
+                  enableTradeSimulation: true,
+                  autoDrawTrades: nextDraw,
+                });
+              }}
+              title="نمایش / مخفی کردن خطوط معاملات روی چارت (Entry / SL / TP)"
+              className={`p-1 rounded transition-colors cursor-pointer ${
+                settings.enableTradeSimulation && settings.autoDrawTrades
+                  ? 'text-[#38bdf8] bg-[#38bdf8]/15 hover:bg-[#38bdf8]/25'
+                  : 'text-[#787b86] hover:bg-[#2a2e39]'
+              }`}
+            >
+              <Target className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleBoxesVisible}
+              title="مخفی / نمایان کردن سریع باکس‌ها (Alt+B)"
+              className={`p-1 rounded transition-colors cursor-pointer ${
+                settings.boxesVisible
+                  ? 'text-[#00e676] bg-[#00e676]/10 hover:bg-[#00e676]/20'
+                  : 'text-[#787b86] hover:bg-[#2a2e39]'
+              }`}
+            >
+              {settings.boxesVisible ? (
+                <Eye className="w-3.5 h-3.5" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={resetToDefaults}
+              title="بازنشانی به تنظیمات پیش‌فرض"
+              className="p-1 rounded text-[#787b86] hover:text-white hover:bg-[#2a2e39] transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => updateSettings({ enabled: !settings.enabled })}
+              className={`px-2 py-0.5 rounded text-[10.5px] font-bold transition-colors cursor-pointer ${
+                settings.enabled
+                  ? 'bg-[#089981] text-white'
+                  : 'bg-[#2a2e39] text-[#787b86]'
+              }`}
+            >
+              {settings.enabled ? 'روشن' : 'خاموش'}
+            </button>
+          </div>
+        </div>
+
+        {/* Dedicated Open Live Analytics Dashboard Button (New Browser Tab) */}
+        <button
+          type="button"
+          onClick={() => openFlagProDashboardTab(symbol)}
+          className="w-full py-1.5 px-2.5 rounded-md bg-gradient-to-l from-[#2962ff] to-[#0284c7] hover:from-[#1e53e5] hover:to-[#0369a1] text-white font-bold text-[11.5px] flex items-center justify-between shadow-md transition-all cursor-pointer"
+        >
+          <div className="flex items-center gap-1.5">
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>باز کردن داشبورد جامع بک‌تست (تب جدید)</span>
+          </div>
+          <ExternalLink className="w-3.5 h-3.5 opacity-90" />
+        </button>
+
+        {/* Live Telemetry Summary Strip */}
+        <div className="grid grid-cols-3 gap-1 text-center">
+          <div className="rounded bg-[#1e222d] border border-[#2a2e39] py-1 px-1">
+            <div className="text-[9.5px] text-[#787b86]">باکس‌های چارت</div>
+            <div dir="ltr" className="font-bold text-[11.5px] text-white">
+              {snap ? `${snap.stats.visibleBoxes}/${snap.stats.totalBoxes}` : '0'}
+            </div>
+          </div>
+          <div className="rounded bg-[#1e222d] border border-[#2a2e39] py-1 px-1">
+            <div className="text-[9.5px] text-[#787b86]">پیوت مستقل قفل</div>
+            <div dir="ltr" className="font-bold text-[11.5px] text-[#ff9800]">
+              {snap ? snap.stats.lockedIndepPivots : 0}
+            </div>
+          </div>
+          <div className="rounded bg-[#1e222d] border border-[#2a2e39] py-1 px-1">
+            <div className="text-[9.5px] text-[#787b86]">معاملات چارت</div>
+            <div dir="ltr" className="font-bold text-[11.5px] text-[#00e676]">
+              {snap && snap.stats.totalTrades > 0
+                ? `${snap.stats.totalTrades} (${snap.stats.winRate}%)`
+                : '0'}
+            </div>
+          </div>
+        </div>
+
+        {/* Quick Strategy Presets */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+          {(
+            [
+              { id: 'origin_5m_1m_ip_h1', label: 'Origin 5m/1m (IP H1)' },
+              { id: 'origin_15m_all_5m', label: 'Origin 15m + همه 5m' },
+              { id: 'default_intraday', label: 'میان‌روزی' },
+              { id: 'mt5_kings_sim', label: '👑 سلاطین' },
+            ] as Array<{ id: FlagProPresetId; label: string }>
+          ).map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => applyPreset(p.id)}
+              className="px-2 py-0.5 rounded bg-[#1e222d] hover:bg-[#2962ff]/20 hover:text-[#2962ff] border border-[#2a2e39] text-[10px] whitespace-nowrap transition-colors cursor-pointer"
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Scrollable Accordion Sections */}
+      <div className="flex-1 overflow-y-auto divide-y divide-[#2a2e39]">
+        {/* ===================================================================== */}
+        {/* SECTION 1: TIMEFRAME MATRIX + GRANULAR NAMED BOX ROLE SELECTOR        */}
+        {/* ===================================================================== */}
+        <div>
+          <button
+            type="button"
+            onClick={() => toggleSec('tf_matrix')}
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
+              <Layers className="w-3.5 h-3.5 text-[#ff9800]" />
+              <span>تایم‌فریم‌ها، پیوت مستقل و باکس‌های مجاز</span>
+            </div>
+            {openSec.tf_matrix ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[#787b86]" />
+            ) : (
+              <ChevronLeft className="w-3.5 h-3.5 text-[#787b86]" />
+            )}
+          </button>
+
+          {openSec.tf_matrix && (
+            <div className="p-2.5 space-y-2.5 bg-[#1e222d]">
+              {/* Matrix Header */}
+              <div className="grid grid-cols-12 items-center px-1.5 text-[10px] text-[#787b86] font-semibold">
+                <span className="col-span-3">تایم‌فریم</span>
+                <span className="col-span-3 text-center">رسم باکس</span>
+                <span className="col-span-4 text-center text-[#ff9800]">پیوت مستقل</span>
+                <span className="col-span-2 text-left">خط</span>
+              </div>
+
+              {/* All Timeframe Cards (H4, H1, M15, M5, M1 ALWAYS show their `باکس‌های مجاز`!) */}
+              <div className="space-y-2">
+                {TF_TOP_DOWN_ORDER.map((tf: FlagProTimeframe) => {
+                  const row = settings.timeframes[tf];
+                  const roles = row.visibleRoles || ALL_ROLES_VISIBLE;
+                  const isAlwaysShown = ALWAYS_EXPANDED_TFS.has(tf);
+                  const showRolePanel =
+                    isAlwaysShown || row.showBoxes || Boolean(expandedMacroTf[tf]);
+
+                  return (
+                    <div
+                      key={tf}
+                      className={`rounded-md border transition-colors ${
+                        row.showBoxes
+                          ? 'bg-[#131722] border-[#2962ff]/55'
+                          : row.useAsIndepPivot
+                          ? 'bg-[#131722] border-[#ff9800]/50'
+                          : 'bg-[#131722]/70 border-[#2a2e39]'
+                      }`}
+                    >
+                      <div className="grid grid-cols-12 items-center px-2 py-1.5">
+                        <div className="col-span-3 flex items-center gap-1.5">
+                          <input
+                            type="color"
+                            value={row.color}
+                            onChange={(e) =>
+                              updateTimeframe(tf, { color: e.target.value })
+                            }
+                            title={`رنگ باکس ${FLAGPRO_TF_LABELS[tf]}`}
+                            className="w-3.5 h-3.5 rounded cursor-pointer bg-transparent border-0 p-0"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!isAlwaysShown) {
+                                setExpandedMacroTf((prev) => ({
+                                  ...prev,
+                                  [tf]: !prev[tf],
+                                }));
+                              }
+                            }}
+                            dir="ltr"
+                            className="font-bold text-[11.5px] text-white flex items-center gap-0.5 cursor-pointer"
+                          >
+                            <span>{FLAGPRO_TF_LABELS[tf]}</span>
+                            {!isAlwaysShown && (
+                              <span className="text-[9px] text-[#787b86]">▾</span>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="col-span-3 flex justify-center">
+                          <input
+                            type="checkbox"
+                            checked={row.showBoxes}
+                            onChange={(e) =>
+                              updateTimeframe(tf, { showBoxes: e.target.checked })
+                            }
+                            className="w-3.5 h-3.5 accent-[#2962ff] cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="col-span-4 flex justify-center">
+                          <input
+                            type="checkbox"
+                            checked={row.useAsIndepPivot}
+                            onChange={(e) =>
+                              updateTimeframe(tf, {
+                                useAsIndepPivot: e.target.checked,
+                              })
+                            }
+                            className="w-3.5 h-3.5 accent-[#ff9800] cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="col-span-2 flex justify-end">
+                          <button
+                            type="button"
+                            dir="ltr"
+                            onClick={() =>
+                              updateTimeframe(tf, {
+                                lineStyle: NEXT_LINE_STYLE[row.lineStyle],
+                              })
+                            }
+                            title="تغییر مدل خط (پیوسته / خط‌چین / نقطه‌چین)"
+                            className="px-1 py-0.5 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-[9.5px] font-mono text-[#d1d4dc] cursor-pointer"
+                          >
+                            {LINE_STYLE_LABEL[row.lineStyle]}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Granular Named Box Filter & Origin IP Source (Always visible for H4, H1, M15, M5, M1!) */}
+                      {showRolePanel && (
+                        <div
+                          className={`px-2 pb-2 pt-1.5 border-t border-[#2a2e39]/80 bg-[#0d111a] space-y-1.5 rounded-b ${
+                            !row.showBoxes ? 'opacity-75 hover:opacity-100 transition-opacity' : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[9.5px] text-[#94a3b8]">
+                              باکس‌های مجاز <b className="text-white">{FLAGPRO_TF_LABELS[tf]}</b>:
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleQuickRoleSet(tf, { ...ONLY_ORIGIN_VISIBLE })
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#ff69b4]/15 hover:bg-[#ff69b4]/30 text-[#ff69b4] text-[9px] font-semibold cursor-pointer"
+                              >
+                                فقط Origin
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleQuickRoleSet(tf, { ...ALL_ROLES_VISIBLE })
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#2962ff]/15 hover:bg-[#2962ff]/30 text-[#38bdf8] text-[9px] font-semibold cursor-pointer"
+                              >
+                                همه
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* 5 Named Role Toggle Pills */}
+                          <div className="flex flex-wrap gap-1" dir="ltr">
+                            {ROLE_CHIPS.map((chip) => {
+                              const active = Boolean(roles[chip.key]);
+                              return (
+                                <button
+                                  key={chip.key}
+                                  type="button"
+                                  onClick={() =>
+                                    handleRoleChipClick(tf, chip.key, active)
+                                  }
+                                  style={
+                                    active && row.showBoxes
+                                      ? {
+                                          borderColor: chip.color,
+                                          color: '#ffffff',
+                                          backgroundColor: `${chip.color}28`,
+                                        }
+                                      : active
+                                      ? {
+                                          borderColor: `${chip.color}88`,
+                                          color: '#cbd5e1',
+                                          backgroundColor: `${chip.color}14`,
+                                        }
+                                      : undefined
+                                  }
+                                  className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold transition-all cursor-pointer ${
+                                    active
+                                      ? ''
+                                      : 'border-[#2a2e39] text-[#64748b] bg-[#131722] hover:text-[#94a3b8]'
+                                  }`}
+                                >
+                                  {active ? '✓ ' : ''}
+                                  {chip.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {/* Reference Independent Pivot Timeframe Selector for Origin / LS */}
+                          <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                            <span className="text-[9.5px] text-[#94a3b8]">
+                              مرجع پیوت برای Origin:
+                            </span>
+                            <select
+                              value={row.originIpSource || 'auto_htf'}
+                              onChange={(e) =>
+                                updateTimeframe(tf, {
+                                  originIpSource: e.target.value as OriginIpSourceMode,
+                                })
+                              }
+                              className="px-1.5 py-0.5 rounded bg-[#1e222d] border border-[#2a2e39] text-[10px] text-[#ff9800] font-semibold outline-none cursor-pointer"
+                            >
+                              <option value="auto_htf">خودکار (پیوت‌های تیک‌خورده بالاتر)</option>
+                              <option value="self">هم‌تایم ({FLAGPRO_TF_LABELS[tf]})</option>
+                              <option value="1W">پیوت مستقل W1</option>
+                              <option value="1D">پیوت مستقل D1</option>
+                              <option value="4h">پیوت مستقل H4 (۴ ساعته)</option>
+                              <option value="1h">پیوت مستقل H1 (۱ ساعته)</option>
+                              <option value="15m">پیوت مستقل M15 (۱۵ دقیقه)</option>
+                              <option value="5m">پیوت مستقل M5 (۵ دقیقه)</option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Independent Pivot Marker Visual Controls */}
+              <div className="pt-2 border-t border-[#2a2e39] space-y-1.5">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>نمایش نقاط پیوت مستقل (IP-H / IP-L)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.showIndepPivotMarkers}
+                    onChange={(e) =>
+                      updateSettings({ showIndepPivotMarkers: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-[#ff9800]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>نمایش برچسب تایم‌فریم روی پیوت مستقل</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.showIndepPivotLabels}
+                    onChange={(e) =>
+                      updateSettings({ showIndepPivotLabels: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-[#ff9800]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>درج تایم پیوت مرجع در نام باکس (مثلاً Origin(H1))</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.showOriginSourceTag}
+                    onChange={(e) =>
+                      updateSettings({ showOriginSourceTag: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-[#ff9800]"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* ===================================================================== */}
+        {/* SECTION 2: TRADE SIMULATOR, 4-MODE SL & GOLDEN KINGS                  */}
+        {/* ===================================================================== */}
+        <div>
+          <button
+            type="button"
+            onClick={() => toggleSec('trades_kings')}
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
+              <Crown className="w-3.5 h-3.5 text-[#ffd700]" />
+              <span>شبیه‌ساز معاملات روی چارت و سلاطین</span>
+            </div>
+            {openSec.trades_kings ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[#787b86]" />
+            ) : (
+              <ChevronLeft className="w-3.5 h-3.5 text-[#787b86]" />
+            )}
+          </button>
+
+          {openSec.trades_kings && (
+            <div className="p-2.5 space-y-2 bg-[#1e222d]">
+              <label className="flex items-center justify-between cursor-pointer font-semibold text-white">
+                <span>رسم خطوط معاملات روی چارت (Entry / SL / TP1..4)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.enableTradeSimulation && settings.autoDrawTrades}
+                  onChange={(e) =>
+                    updateSettings({
+                      enableTradeSimulation: true,
+                      autoDrawTrades: e.target.checked,
+                    })
+                  }
+                  className="w-3.5 h-3.5 accent-[#089981]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>نمایش سایه‌زنی رنگی محدوده سود و ضرر</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showTradeShading}
+                  onChange={(e) =>
+                    updateSettings({ showTradeShading: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#2962ff]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>فعال بودن ترید روی تایم‌های ۱ ساعته و ۴ ساعته</span>
+                <input
+                  type="checkbox"
+                  checked={settings.tradeMacroTFs}
+                  onChange={(e) =>
+                    updateSettings({ tradeMacroTFs: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#2962ff]"
+                />
+              </label>
+
+              {/* 4-Mode Stop Loss */}
+              <div className="pt-1.5 border-t border-[#2a2e39] space-y-1.5">
+                <label className="text-[10.5px] text-[#9598a1]">مدل محاسبه حد ضرر (SL Engine):</label>
+                <select
+                  value={settings.slMode}
+                  onChange={(e) =>
+                    updateSettings({ slMode: e.target.value as StopLossMode })
+                  }
+                  className="w-full px-2 py-1 rounded bg-[#131722] border border-[#2a2e39] text-white outline-none"
+                >
+                  <option value="atr_buffer">۲. شدوی الگو + بافر داینامیک ATR 🌟</option>
+                  <option value="fixed_pips">۱. شدوی الگو + بافر ثابت پیپی</option>
+                  <option value="pure_atr">۳. ضریب خالص ATR از نقطه ورود</option>
+                  <option value="box_percent">۴. شدوی الگو + درصدی از ضخامت باکس</option>
+                </select>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div>
+                    <label className="block text-[9.5px] text-[#787b86] mb-0.5">
+                      بافر پیپ
+                    </label>
+                    <input
+                      type="number"
+                      step={0.5}
+                      value={settings.slFixedPips}
+                      onChange={(e) =>
+                        updateSettings({
+                          slFixedPips: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      dir="ltr"
+                      className="w-full px-1 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-center text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9.5px] text-[#787b86] mb-0.5">
+                      ضریب ATR
+                    </label>
+                    <input
+                      type="number"
+                      step={0.1}
+                      value={settings.slAtrMultiplier}
+                      onChange={(e) =>
+                        updateSettings({
+                          slAtrMultiplier: Math.max(0.1, Number(e.target.value) || 0.5),
+                        })
+                      }
+                      dir="ltr"
+                      className="w-full px-1 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-center text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[9.5px] text-[#787b86] mb-0.5">
+                      انقضا (کندل)
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      value={settings.limitExpirationBars}
+                      onChange={(e) =>
+                        updateSettings({
+                          limitExpirationBars: Math.max(5, Number(e.target.value) || 60),
+                        })
+                      }
+                      dir="ltr"
+                      className="w-full px-1 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-center text-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Golden Kings & Smart Anti-SL Filters */}
+              <div className="pt-1.5 border-t border-[#2a2e39] space-y-1.5">
+                <label className="flex items-center justify-between cursor-pointer font-semibold text-[#ffd700]">
+                  <span>👑 قفل انحصاری ۱۸ سلطان طلایی (Kings Only)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.onlyTradeKings}
+                    onChange={(e) =>
+                      updateSettings({ onlyTradeKings: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-[#ffd700]"
+                  />
+                </label>
+
+                <div className="flex items-center gap-1 pt-0.5 text-[10px] font-semibold text-[#787b86]">
+                  <Shield className="w-3 h-3 text-[#2962ff]" />
+                  <span>فیلترهای هوشمند ضد استاپ:</span>
+                </div>
+
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>حذف ساعات شبانه (۲۲:۰۰ تا ۰۴:۰۰)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.filterNightHours}
+                    onChange={(e) =>
+                      updateSettings({ filterNightHours: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-[#2962ff]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>حذف ساعت ۰۷:۰۰ هانت قبل از لندن</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.filterPreLondonHunt}
+                    onChange={(e) =>
+                      updateSettings({ filterPreLondonHunt: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-[#2962ff]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>حذف زنجیره‌های فرسایشی سمی (Toxic)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.filterToxicPatterns}
+                    onChange={(e) =>
+                      updateSettings({ filterToxicPatterns: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-[#2962ff]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>حذف باکس‌های منفرد LS بدون تلاقی</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.filterSingleLS}
+                    onChange={(e) =>
+                      updateSettings({ filterSingleLS: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-[#2962ff]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>حذف فلگ‌های ساده بدون تلاقی (Flag)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.filterPureFlags}
+                    onChange={(e) =>
+                      updateSettings({ filterPureFlags: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-[#2962ff]"
+                  />
+                </label>
+              </div>
+
+              {/* Recent Simulated Trades List & CSV Export */}
+              {snap && snap.trades.length > 0 && (
+                <div className="pt-2 border-t border-[#2a2e39] space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-bold text-white">
+                      لیست معاملات روی چارت ({snap.trades.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCsv}
+                      className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-[10px] font-semibold cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>خروجی CSV</span>
+                    </button>
+                  </div>
+
+                  <div className="max-h-[160px] overflow-y-auto space-y-1 pr-0.5">
+                    {snap.trades
+                      .slice(-15)
+                      .reverse()
+                      .map((tr) => {
+                        const active = focusedBoxId === tr.boxId;
+                        return (
+                          <button
+                            key={tr.id}
+                            type="button"
+                            onClick={() =>
+                              setFocusedBoxId(active ? null : tr.boxId)
+                            }
+                            className={`w-full px-2 py-1 rounded border text-right flex items-center justify-between transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#ffd700]/15 border-[#ffd700]'
+                                : 'bg-[#131722] border-[#2a2e39] hover:border-[#434651]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1 min-w-0">
+                              <Crosshair className="w-3 h-3 shrink-0 text-[#787b86]" />
+                              <span
+                                dir="ltr"
+                                className="truncate text-[10.5px] font-medium text-white"
+                              >
+                                {tr.tfTag} {tr.conciseRole}
+                              </span>
+                            </div>
+                            <span
+                              dir="ltr"
+                              className={`text-[10px] font-bold shrink-0 ${
+                                tr.hitTP > 0
+                                  ? 'text-[#089981]'
+                                  : tr.isClosed
+                                  ? 'text-[#f23645]'
+                                  : 'text-[#2962ff]'
+                              }`}
+                            >
+                              {tr.hitTP > 0
+                                ? `TP${tr.hitTP} (+${tr.hitTP}R)`
+                                : tr.isClosed
+                                ? 'SL (-1R)'
+                                : 'OPEN'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ===================================================================== */}
+        {/* SECTION 3: ZIGZAG ENGINE SETTINGS                                     */}
+        {/* ===================================================================== */}
+        <div>
+          <button
+            type="button"
+            onClick={() => toggleSec('zigzag')}
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
+              <Sliders className="w-3.5 h-3.5 text-[#2962ff]" />
+              <span>تنظیمات موتور زیگزاگ پایه</span>
+            </div>
+            {openSec.zigzag ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[#787b86]" />
+            ) : (
+              <ChevronLeft className="w-3.5 h-3.5 text-[#787b86]" />
+            )}
+          </button>
+
+          {openSec.zigzag && (
+            <div className="p-2.5 space-y-2 bg-[#1e222d]">
+              <div className="space-y-1">
+                <label className="text-[10.5px] text-[#9598a1]">الگوریتم محاسبه زیگزاگ:</label>
+                <select
+                  value={settings.zigzag.mode}
+                  onChange={(e) =>
+                    updateZigZag({ mode: e.target.value as ZigZagCalcMode })
+                  }
+                  className="w-full px-2 py-1 rounded bg-[#131722] border border-[#2a2e39] text-white outline-none focus:border-[#2962ff]"
+                >
+                  <option value="tv_standard">
+                    استاندارد تریدینگ‌ویو (Depth / Deviation / Backstep)
+                  </option>
+                  <option value="flagpro_swing">
+                    موتور سوئینگ FlagPro متاتریدر (SwingBars + بازیابی میانی)
+                  </option>
+                </select>
+              </div>
+
+              {settings.zigzag.mode === 'tv_standard' ? (
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div>
+                    <label className="block text-[10px] text-[#9598a1] mb-0.5">
+                      Depth
+                    </label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={100}
+                      value={settings.zigzag.depth}
+                      onChange={(e) =>
+                        updateZigZag({
+                          depth: Math.max(2, Number(e.target.value) || 12),
+                        })
+                      }
+                      dir="ltr"
+                      className="w-full px-1.5 py-1 rounded bg-[#131722] border border-[#2a2e39] text-center text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#9598a1] mb-0.5">
+                      Dev (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      value={settings.zigzag.deviationPct}
+                      onChange={(e) =>
+                        updateZigZag({
+                          deviationPct: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      dir="ltr"
+                      className="w-full px-1.5 py-1 rounded bg-[#131722] border border-[#2a2e39] text-center text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#9598a1] mb-0.5">
+                      Backstep
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={settings.zigzag.backstep}
+                      onChange={(e) =>
+                        updateZigZag({
+                          backstep: Math.max(1, Number(e.target.value) || 2),
+                        })
+                      }
+                      dir="ltr"
+                      className="w-full px-1.5 py-1 rounded bg-[#131722] border border-[#2a2e39] text-center text-white outline-none"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between">
+                  <span>عمق کندلی سوئینگ‌ها (Swing Bars):</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={settings.zigzag.swingBars}
+                    onChange={(e) =>
+                      updateZigZag({
+                        swingBars: Math.max(1, Number(e.target.value) || 6),
+                      })
+                    }
+                    dir="ltr"
+                    className="w-16 px-1.5 py-1 rounded bg-[#131722] border border-[#2a2e39] text-center text-white outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-between">
+                <span>بازه تحلیل تاریخی (تعداد روز گذشته، ۰ = کل دیتا):</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={365}
+                  value={settings.historyDaysBack}
+                  onChange={(e) =>
+                    updateSettings({
+                      historyDaysBack: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  dir="ltr"
+                  className="w-16 px-1.5 py-1 rounded bg-[#131722] border border-[#2a2e39] text-center text-white outline-none"
+                />
+              </div>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>نمایش خطوط زیگزاگ روی چارت</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showChartZigZag}
+                  onChange={(e) =>
+                    updateSettings({ showChartZigZag: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#2962ff]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>نمایش برچسب ساختار (HH / HL / LH / LL)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showStructureLabels}
+                  onChange={(e) =>
+                    updateSettings({ showStructureLabels: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#2962ff]"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* ===================================================================== */}
+        {/* SECTION 4: BOX EXTENSION, OVERLAP & FLAG NAMING                       */}
+        {/* ===================================================================== */}
+        <div>
+          <button
+            type="button"
+            onClick={() => toggleSec('boxes_naming')}
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
+              <Sparkles className="w-3.5 h-3.5 text-[#00e676]" />
+              <span>امتداد باکس‌ها و استایل نام‌گذاری</span>
+            </div>
+            {openSec.boxes_naming ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[#787b86]" />
+            ) : (
+              <ChevronLeft className="w-3.5 h-3.5 text-[#787b86]" />
+            )}
+          </button>
+
+          {openSec.boxes_naming && (
+            <div className="p-2.5 space-y-2 bg-[#1e222d]">
+              <div className="space-y-1">
+                <label className="text-[10.5px] text-[#9598a1]">مدل امتداد افقی باکس‌ها:</label>
+                <select
+                  value={settings.extensionMode}
+                  onChange={(e) =>
+                    updateSettings({
+                      extensionMode: e.target.value as BoxExtensionMode,
+                    })
+                  }
+                  className="w-full px-2 py-1 rounded bg-[#131722] border border-[#2a2e39] text-white outline-none"
+                >
+                  <option value="until_mitigated">
+                    امتداد تا مصرف / شکست سقف یا کف باکس
+                  </option>
+                  <option value="live_infinite">
+                    امتداد بی‌نهایت باکس‌های تازه تا انتهای چارت
+                  </option>
+                  <option value="confirm_only">
+                    فقط تا کندل تایید اولیه شکست فلگ
+                  </option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10.5px] text-[#9598a1]">فیلتر کلی نمایش باکس‌ها:</label>
+                <select
+                  value={settings.boxDisplayFilter}
+                  onChange={(e) =>
+                    updateSettings({
+                      boxDisplayFilter: e.target.value as BoxDisplayFilter,
+                    })
+                  }
+                  className="w-full px-2 py-1 rounded bg-[#131722] border border-[#2a2e39] text-white outline-none"
+                >
+                  <option value="all">نمایش طبق تیک‌های هر تایم‌فریم</option>
+                  <option value="setups_only">
+                    فقط باکس‌های دارای نقش خاص (حذف Flag ساده)
+                  </option>
+                  <option value="traded_only">
+                    فقط باکس‌های دارای ورود معامله (خلوت)
+                  </option>
+                  <option value="none">مخفی‌سازی کامل باکس‌ها</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10.5px] text-[#9598a1]">فرمت نام‌گذاری روی باکس:</label>
+                <select
+                  value={settings.labelFormat}
+                  onChange={(e) =>
+                    updateSettings({
+                      labelFormat: e.target.value as LabelFormatMode,
+                    })
+                  }
+                  className="w-full px-2 py-1 rounded bg-[#131722] border border-[#2a2e39] text-white outline-none"
+                >
+                  <option value="concise">کوتاه و تمیز (مثلاً M5 [Origin(H1)-BE])</option>
+                  <option value="full_chain">
+                    زنجیره کامل ساختار (مثلاً LS-BU &gt; RS-BU &gt; S-LS-BE)
+                  </option>
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span>شفافیت پس‌زمینه داخل باکس ({Math.round(settings.boxFillOpacity * 100)}%):</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.35}
+                  step={0.02}
+                  value={settings.boxFillOpacity}
+                  onChange={(e) =>
+                    updateSettings({ boxFillOpacity: Number(e.target.value) })
+                  }
+                  className="w-24 accent-[#2962ff] cursor-pointer"
+                />
+              </div>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>نمایش برچسب نام الگو روی باکس‌ها</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showBoxLabels}
+                  onChange={(e) =>
+                    updateSettings({ showBoxLabels: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#2962ff]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>امتداد به عقب (دربرگرفتن کندل‌های ریشه)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.backwardExtension}
+                  onChange={(e) =>
+                    updateSettings({ backwardExtension: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#2962ff]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>حذف هوشمند باکس‌های هم‌پوشان (&gt;80%)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.removeOverlapping}
+                  onChange={(e) =>
+                    updateSettings({ removeOverlapping: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#2962ff]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>رسم خطوط افقی منشأ شکست (RS Origin Lines)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.enableOriginLines}
+                  onChange={(e) =>
+                    updateSettings({ enableOriginLines: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#e040fb]"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

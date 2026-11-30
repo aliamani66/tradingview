@@ -1,0 +1,630 @@
+import { Candle } from '../types/chart';
+
+export type FlagProTimeframe = '1W' | '1D' | '4h' | '1h' | '15m' | '5m' | '1m';
+
+/**
+ * Strict Top-Down hierarchy: Higher Timeframes are ALWAYS evaluated first
+ * so their confirmed Flag Box edges can lock Independent Pivots for lower timeframes.
+ */
+export const TF_TOP_DOWN_ORDER: FlagProTimeframe[] = [
+  '1W',
+  '1D',
+  '4h',
+  '1h',
+  '15m',
+  '5m',
+  '1m',
+];
+
+export const FLAGPRO_TF_SECONDS: Record<FlagProTimeframe, number> = {
+  '1W': 604800,
+  '1D': 86400,
+  '4h': 14400,
+  '1h': 3600,
+  '15m': 900,
+  '5m': 300,
+  '1m': 60,
+};
+
+export const FLAGPRO_TF_LABELS: Record<FlagProTimeframe, string> = {
+  '1W': 'W1',
+  '1D': 'D1',
+  '4h': 'H4',
+  '1h': 'H1',
+  '15m': 'M15',
+  '5m': 'M5',
+  '1m': 'M1',
+};
+
+export type ZigZagCalcMode = 'tv_standard' | 'flagpro_swing';
+export type StructureTag = 'HH' | 'HL' | 'LH' | 'LL' | 'H' | 'L';
+export type FlagLineStyle = 'solid' | 'dashed' | 'dotted';
+
+export type BoxDisplayFilter = 'all' | 'setups_only' | 'traded_only' | 'none';
+export type BoxExtensionMode = 'until_mitigated' | 'confirm_only' | 'live_infinite';
+export type LabelFormatMode = 'concise' | 'full_chain';
+export type StopLossMode = 'fixed_pips' | 'atr_buffer' | 'pure_atr' | 'box_percent';
+
+export const STOP_LOSS_MODES_ORDER: StopLossMode[] = [
+  'fixed_pips',
+  'atr_buffer',
+  'pure_atr',
+  'box_percent',
+];
+
+/**
+ * Per-timeframe granular visibility checkboxes for named box categories.
+ * Allows e.g. showing ONLY `origin` on 15m while showing ALL categories on 5m,
+ * or showing `origin` of 5m and 1m for 1h Independent Pivots.
+ */
+export interface BoxRoleVisibility {
+  origin: boolean; // Origin (OInner): first box after an Independent Pivot
+  ls: boolean;     // LS (Pre-IP): last box before an Independent Pivot
+  rs: boolean;     // RS: breakout / confluence box
+  swap: boolean;   // Swap: S-Flag / S-LS / S-Origin / S-RS
+  flag: boolean;   // Plain corrective Flag (without Origin/LS/RS/Swap tags)
+}
+
+/**
+ * Specifies which Independent Pivots generate `Origin` (and `LS`) boxes on this timeframe:
+ * - `'auto_htf'`: uses checked `useAsIndepPivot` higher timeframes (falls back to same-TF if none checked above)
+ * - `'self'`: uses only same-timeframe unboxed pivots
+ * - Explicit `FlagProTimeframe` (e.g. `'1h'` or `'4h'`): pairs strictly against that timeframe's Independent Pivots!
+ */
+export type OriginIpSourceMode = 'auto_htf' | 'self' | FlagProTimeframe;
+
+export interface ZigZagEngineConfig {
+  mode: ZigZagCalcMode;
+  depth: number; // TV Standard default: 12
+  swingBars: number; // FlagPro Swing default: 6
+  deviationPct: number; // Minimum % move (0 = pure structure)
+  deviationPoints: number; // Minimum points move (0 = disabled)
+  backstep: number; // Minimum bars between pivots (TV default: 2)
+  includeDevelopingLeg: boolean;
+}
+
+export interface ZigZagPivot {
+  barIndex: number;
+  timestampMs: number;
+  price: number;
+  isHigh: boolean;
+  label: StructureTag;
+  confirmed: boolean;
+  lockedByHTF?: FlagProTimeframe[];
+}
+
+export interface TimeframeBoxSetting {
+  tf: FlagProTimeframe;
+  /** Controls whether Flag Boxes of this timeframe are drawn on the chart */
+  showBoxes: boolean;
+  /**
+   * Separate checkbox: when true, the Top & Bottom edges of confirmed boxes on this TF
+   * are registered as Independent Pivots (`IP-H` / `IP-L`), preventing lower timeframes
+   * from drawing corrective boxes on those major peaks/troughs and serving as Origin anchors.
+   */
+  useAsIndepPivot: boolean;
+  /** Granular per-timeframe selection of which named boxes are displayed & traded */
+  visibleRoles: BoxRoleVisibility;
+  /** Which Independent Pivot timeframe anchors `Origin` & `LS` on this timeframe */
+  originIpSource: OriginIpSourceMode;
+  color: string;
+  lineStyle: FlagLineStyle;
+  lineWidth: number;
+}
+
+export const ALL_ROLES_VISIBLE: BoxRoleVisibility = {
+  origin: true,
+  ls: true,
+  rs: true,
+  swap: true,
+  flag: true,
+};
+
+export const ONLY_ORIGIN_VISIBLE: BoxRoleVisibility = {
+  origin: true,
+  ls: false,
+  rs: false,
+  swap: false,
+  flag: false,
+};
+
+export interface IndependentPivotItem {
+  id: string;
+  timestampMs: number;
+  price: number;
+  isHigh: boolean;
+  hasIP: boolean;
+  fromBoxEdgeLock: boolean;
+  tfTags: string[]; // e.g. ['H4', 'H1']
+  sourceTfs: FlagProTimeframe[];
+  color: string;
+}
+
+export interface EvolutionChainStep {
+  role: string;
+  timestampMs: number;
+  noteFa: string;
+}
+
+export interface FractalParentNode {
+  boxId: string;
+  tf: FlagProTimeframe;
+  tfTag: string;
+  role: string;
+  isBullish: boolean;
+  aligned: boolean;
+}
+
+export type MtfAlignmentStatus = 'aligned' | 'counter' | 'mixed' | 'standalone';
+
+/**
+ * Complete Two-Layer Structural Identity & 3-Dimensional Chain Passport for every Flag Box.
+ */
+export interface BoxNodePassport {
+  boxTfTag: string;
+  primaryRole: string;
+  shortChartTitle: string;
+  descriptionFa: string;
+  anchorIp: {
+    tfLabel: string; // e.g. 'H4' or 'H4+H1'
+    isHigh: boolean;
+    price: number;
+    timestampMs: number;
+    relation: 'LS_BEFORE_IP' | 'ORIGIN_AFTER_IP';
+  } | null;
+
+  // 1. Single-Node Chronological Evolution Chain
+  evolutionChain: EvolutionChainStep[];
+  evolutionChainText: string;
+
+  // 2. Multi-Node Causal & Swap Generation Lineage Chain
+  swapGeneration: number; // 0 = direct node, 1 = Gen-1 Swap, 2 = Gen-2 Swap, ...
+  parentBoxId: string | null;
+  causalChainNodes: string[];
+  causalChainText: string;
+
+  // 3. Multi-Timeframe Matryoshka Nesting Chain (HTF ⊃ LTF)
+  fractalParents: FractalParentNode[];
+  fractalChainText: string;
+  mtfAlignment: MtfAlignmentStatus;
+}
+
+export interface FlagBoxItem {
+  id: string;
+  boxName: string;
+  tf: FlagProTimeframe;
+  tfTag: string; // 'M1', 'M5', 'M15', 'H1', 'H4', 'D1', 'W1'
+  swingIdx: number;
+  t1Ms: number;
+  t2Ms: number;
+  formationTimeMs: number;
+  confirmationTimeMs: number;
+  topPivotTimeMs: number;
+  bottomPivotTimeMs: number;
+  top: number;
+  bottom: number;
+  isMitigated: boolean;
+  baseColor: string;
+  baseWidth: number;
+  baseStyle: FlagLineStyle;
+
+  // Directional & Structural Roles
+  isBullish: boolean;
+  isPreIP: boolean;
+  isLSBull: boolean;
+  lsSourceTfTag: string;
+  lsAnchorIpPrice?: number;
+  targetIPTimeMs: number;
+  targetIPIsHigh: boolean;
+
+  isBOFlag: boolean;
+  isRSBull: boolean;
+  rsParentBoxId?: string;
+  rsBreakTimeMs?: number;
+
+  isOInner: boolean; // Origin / OInner
+  isOInnerBull: boolean;
+  originSourceTfTag: string; // e.g. 'H1' when 5m/1m Origin is anchored to H1 Independent Pivot!
+  originAnchorIpPrice?: number;
+  originAnchorIpTimeMs?: number;
+  originAnchorIpIsHigh?: boolean;
+
+  isSwap: boolean;
+  isSwapBull: boolean;
+  swapSourceRole: string;
+  swapParentBoxId?: string;
+  swapBreakTimeMs?: number;
+
+  rsTags: string[]; // e.g. ['LS', 'Origin', 'RS', 'S-LS']
+  conciseRoleTag: string; // e.g. 'Origin-BE ⬅ H1', 'LS-BU ➔ H4'
+  fullChainRoleTag: string; // e.g. 'LS-BU > RS-BU > S-LS-BE'
+  displayLabel: string; // e.g. 'M5 [LS-BU ➔ H4]'
+  drawColor: string;
+  drawWidth: number;
+  drawStyle: FlagLineStyle;
+  isMacro: boolean;
+  hasTradeEntered: boolean;
+  passesRoleFilter: boolean;
+  passport?: BoxNodePassport;
+}
+
+export interface RSOriginLineItem {
+  id: string;
+  tf: FlagProTimeframe;
+  tfTag: string;
+  startTimeMs: number;
+  endTimeMs: number;
+  price: number;
+  isFromHighTarget: boolean;
+  color: string;
+  style: FlagLineStyle;
+  width: number;
+  label: string;
+}
+
+/**
+ * Outcome of a single Stop-Loss mode (for the 4-Mode SL Battle & Scale-Out Simulator).
+ */
+export interface SingleSlModeOutcome {
+  mode: StopLossMode;
+  slPrice: number;
+  riskPrice: number;
+  riskPips: number;
+  /** Standard fixed-SL highest TP hit (0..4) */
+  hitTP: number;
+  isClosed: boolean;
+  exitTimeMs: number;
+  exitPrice: number;
+  /** Realized R when holding for max reached TP without trailing BE */
+  standardR: number;
+  /**
+   * 4-Tranche Scale-Out R (e.g. 0.04 lot = 4 x 0.01 at TP1..TP4) WITH Break-Even trailing
+   * (`TP1 -> SL=Entry`, `TP2 -> SL=TP1`, `TP3 -> SL=TP2`) matching `Flag_TradeExport.mqh`!
+   */
+  scaleOutHitTP: number;
+  scaleOutAvgR: number; // Average R across the 4 tranches (-1.0 on full SL, +0.25 on TP1+BE, +0.75 on TP2+TP1, +1.75 on TP3+TP2, +2.50 on all 4 TPs!)
+  outcomeLabel: string; // 'Win_1:4' | 'Win_1:3' | 'Win_1:2' | 'Win_1:1' | 'Loss_SL' | 'Open_Trade'
+}
+
+export interface SimulatedTradeSetup {
+  id: string;
+  boxId: string;
+  boxName: string;
+  roleTag: string;
+  conciseRole: string;
+  originSourceTfTag: string;
+  tf: FlagProTimeframe;
+  tfTag: string;
+  isBuy: boolean;
+  boxStartTimeMs: number;
+  confirmTimeMs: number;
+  entryTimeMs: number;
+  waitBarsToEntry: number;
+  entryPrice: number;
+  slPrice: number;
+  risk: number;
+  riskPips: number;
+  spreadPips: number;
+  tp1: number;
+  tp2: number;
+  tp3: number;
+  tp4: number;
+  tp1TimeMs: number;
+  tp2TimeMs: number;
+  tp3TimeMs: number;
+  tp4TimeMs: number;
+  hitTP: number;
+  isClosed: boolean;
+  exitTimeMs: number;
+  realizedR: number;
+  scaleOutAvgR: number;
+  smartScore: number;
+  isGoldenKing: boolean;
+  /** Null if trade passed all active chart filters; otherwise the rejection reason */
+  rejectedByChartFilter: string | null;
+  /** True if this box's role is ticked in `timeframes[tf].visibleRoles` */
+  passesRoleFilter: boolean;
+  /** Parallel simulation across all 4 Stop-Loss modes for Dashboard SL Battle Lab */
+  slModes: Record<StopLossMode, SingleSlModeOutcome>;
+  /** Complete Node Passport & 3-Dimensional Chains attached to this setup */
+  passport?: BoxNodePassport;
+  color: string;
+}
+
+export interface FlagProSettings {
+  enabled: boolean;
+  boxesVisible: boolean;
+  historyDaysBack: number;
+
+  // 1. ZigZag Settings
+  zigzag: ZigZagEngineConfig;
+  showChartZigZag: boolean;
+  showStructureLabels: boolean;
+  zigZagBullColor: string;
+  zigZagBearColor: string;
+  zigZagLineWidth: number;
+
+  // 2. Per-Timeframe Box, Role Visibility & Independent Pivot Lock Matrix
+  timeframes: Record<FlagProTimeframe, TimeframeBoxSetting>;
+
+  // 3. Independent Pivots Visuals
+  showIndepPivotMarkers: boolean;
+  showIndepPivotLabels: boolean;
+  onlyBoxLockedIndepPivots: boolean;
+  indepHighColor: string;
+  indepLowColor: string;
+  indepMarkerRadius: number;
+
+  // 4. Boxes, Extension & Naming Settings
+  extensionMode: BoxExtensionMode;
+  backwardExtension: boolean;
+  removeOverlapping: boolean;
+  overlapThreshold: number;
+  boxDisplayFilter: BoxDisplayFilter;
+  boxFillOpacity: number;
+  showMiddleLine: boolean;
+  showBoxLabels: boolean;
+  labelFormat: LabelFormatMode;
+  showOriginSourceTag: boolean; // e.g. M5 [Origin-BE (H1)]
+
+  // Role calculation toggles & palette
+  enableLS: boolean;
+  lsBullColor: string;
+  lsBearColor: string;
+  enableOInner: boolean;
+  oInnerBullColor: string;
+  oInnerBearColor: string;
+  enableRS: boolean;
+  rsBullColor: string;
+  rsBearColor: string;
+  comboBullColor: string;
+  comboBearColor: string;
+  enableSwap: boolean;
+  swapBullColor: string;
+  swapBearColor: string;
+  enableOriginLines: boolean;
+  originLowColor: string;
+  originHighColor: string;
+
+  // 5. Phase 6: Trade Simulation, Stop Loss & Golden Kings
+  enableTradeSimulation: boolean;
+  autoDrawTrades: boolean;
+  showTradeShading: boolean;
+  uniqueTradeColors: boolean;
+  tradeMacroTFs: boolean;
+  slMode: StopLossMode;
+  slFixedPips: number;
+  slAtrPeriod: number;
+  slAtrMultiplier: number;
+  slBoxPercent: number;
+  slMinPips: number;
+  slMaxPips: number;
+  limitExpirationBars: number;
+
+  // Smart Filters & Kings
+  onlyTradeKings: boolean;
+  enableKingsM15: boolean;
+  enableKingsM5: boolean;
+  enableKingsM1: boolean;
+  allowedKingsCsv: string;
+  filterNightHours: boolean;
+  filterPreLondonHunt: boolean;
+  filterToxicPatterns: boolean;
+  filterSingleLS: boolean;
+  filterPureFlags: boolean;
+  filterLowRewardVsFriction: boolean;
+  brokerCommissionPerLot: number;
+  estimatedSpreadPips: number;
+  minNetProfitRatioTP1: number;
+}
+
+export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
+  enabled: true,
+  boxesVisible: true,
+  historyDaysBack: 15,
+
+  zigzag: {
+    mode: 'tv_standard',
+    depth: 12,
+    swingBars: 6,
+    deviationPct: 0,
+    deviationPoints: 0,
+    backstep: 2,
+    includeDevelopingLeg: true,
+  },
+  showChartZigZag: true,
+  showStructureLabels: true,
+  zigZagBullColor: '#2962ff',
+  zigZagBearColor: '#f23645',
+  zigZagLineWidth: 1.5,
+
+  timeframes: {
+    '1W': {
+      tf: '1W',
+      showBoxes: false,
+      useAsIndepPivot: false,
+      visibleRoles: { ...ALL_ROLES_VISIBLE },
+      originIpSource: 'auto_htf',
+      color: '#2962ff',
+      lineStyle: 'dashed',
+      lineWidth: 2,
+    },
+    '1D': {
+      tf: '1D',
+      showBoxes: false,
+      useAsIndepPivot: false,
+      visibleRoles: { ...ALL_ROLES_VISIBLE },
+      originIpSource: 'auto_htf',
+      color: '#e040fb',
+      lineStyle: 'dashed',
+      lineWidth: 2,
+    },
+    '4h': {
+      tf: '4h',
+      showBoxes: false,
+      useAsIndepPivot: true,
+      visibleRoles: { ...ALL_ROLES_VISIBLE },
+      originIpSource: 'auto_htf',
+      color: '#ffffff',
+      lineStyle: 'dotted',
+      lineWidth: 2,
+    },
+    '1h': {
+      tf: '1h',
+      showBoxes: false,
+      useAsIndepPivot: false,
+      visibleRoles: { ...ALL_ROLES_VISIBLE },
+      originIpSource: 'auto_htf',
+      color: '#f59e0b',
+      lineStyle: 'dashed',
+      lineWidth: 1.5,
+    },
+    '15m': {
+      tf: '15m',
+      showBoxes: true,
+      useAsIndepPivot: false,
+      visibleRoles: { ...ALL_ROLES_VISIBLE },
+      originIpSource: 'auto_htf',
+      color: '#00e676',
+      lineStyle: 'dashed',
+      lineWidth: 1.5,
+    },
+    '5m': {
+      tf: '5m',
+      showBoxes: true,
+      useAsIndepPivot: false,
+      visibleRoles: { ...ALL_ROLES_VISIBLE },
+      originIpSource: 'auto_htf',
+      color: '#00e5ff',
+      lineStyle: 'dotted',
+      lineWidth: 1.2,
+    },
+    '1m': {
+      tf: '1m',
+      showBoxes: false,
+      useAsIndepPivot: false,
+      visibleRoles: { ...ALL_ROLES_VISIBLE },
+      originIpSource: 'auto_htf',
+      color: '#ffeb3b',
+      lineStyle: 'dotted',
+      lineWidth: 1,
+    },
+  },
+
+  showIndepPivotMarkers: true,
+  showIndepPivotLabels: true,
+  onlyBoxLockedIndepPivots: true,
+  indepHighColor: '#ff6d00',
+  indepLowColor: '#00e676',
+  indepMarkerRadius: 4.5,
+
+  extensionMode: 'until_mitigated',
+  backwardExtension: true,
+  removeOverlapping: true,
+  overlapThreshold: 0.8,
+  boxDisplayFilter: 'all',
+  boxFillOpacity: 0.08,
+  showMiddleLine: false,
+  showBoxLabels: true,
+  labelFormat: 'concise',
+  showOriginSourceTag: true,
+
+  enableLS: true,
+  lsBullColor: '#32cd32',
+  lsBearColor: '#dc143c',
+  enableOInner: true,
+  oInnerBullColor: '#00ff7f',
+  oInnerBearColor: '#ff69b4',
+  enableRS: true,
+  rsBullColor: '#1e90ff',
+  rsBearColor: '#ff4500',
+  comboBullColor: '#ffd700',
+  comboBearColor: '#ff00ff',
+  enableSwap: true,
+  swapBullColor: '#00ffff',
+  swapBearColor: '#ffa500',
+  enableOriginLines: false,
+  originLowColor: '#00e5ff',
+  originHighColor: '#ff00ff',
+
+  enableTradeSimulation: true,
+  autoDrawTrades: true,
+  showTradeShading: true,
+  uniqueTradeColors: true,
+  tradeMacroTFs: true,
+  slMode: 'atr_buffer',
+  slFixedPips: 3.0,
+  slAtrPeriod: 14,
+  slAtrMultiplier: 0.5,
+  slBoxPercent: 0.3,
+  slMinPips: 2.0,
+  slMaxPips: 0,
+  limitExpirationBars: 60,
+
+  onlyTradeKings: false,
+  enableKingsM15: true,
+  enableKingsM5: true,
+  enableKingsM1: true,
+  allowedKingsCsv: '',
+  filterNightHours: false,
+  filterPreLondonHunt: false,
+  filterToxicPatterns: false,
+  filterSingleLS: false,
+  filterPureFlags: false,
+  filterLowRewardVsFriction: false,
+  brokerCommissionPerLot: 6.0,
+  estimatedSpreadPips: 0.8,
+  minNetProfitRatioTP1: 1.0,
+};
+
+export interface FlagProComputedSnapshot {
+  symbol: string;
+  chartTf: string;
+  digits: number;
+  pointSize: number;
+  pipSize: number;
+  computedAtMs: number;
+  minTimeMs: number;
+  maxTimeMs: number;
+  chartZigZag: ZigZagPivot[];
+  boxes: FlagBoxItem[];
+  visibleBoxes: FlagBoxItem[];
+  independentPivots: IndependentPivotItem[];
+  rsLines: RSOriginLineItem[];
+  /** Active trades passing both per-TF `visibleRoles` AND active chart filters */
+  trades: SimulatedTradeSetup[];
+  /**
+   * Unfiltered candidate trades (across active `showBoxes` timeframes & roles)
+   * with all 4 SL modes simulated, powering the Dashboard's Filter Audit, SL Battle & Kings Lab!
+   */
+  allEvaluatedTrades: SimulatedTradeSetup[];
+  activeSettings: FlagProSettings;
+  stats: {
+    totalBoxes: number;
+    visibleBoxes: number;
+    lockedIndepPivots: number;
+    totalTrades: number;
+    wins: number;
+    losses: number;
+    openTrades: number;
+    winRate: number;
+    netR: number;
+  };
+}
+
+export interface SavedDashboardScenario {
+  id: string;
+  name: string;
+  description: string;
+  settingsPatch: Partial<FlagProSettings>;
+  metricsSummary: {
+    trades: number;
+    winRate: number;
+    profitFactor: number;
+    netMoney: number;
+    maxDdPct: number;
+  };
+  createdAtMs: number;
+}
+
+export type MtfCandleMap = Partial<Record<FlagProTimeframe, Candle[]>>;

@@ -38,6 +38,7 @@ import {
   ContextMenuState,
   CopiedClipboardState,
 } from './ChartContextMenu';
+import { FlagProChartHud, useFlagProChartMount } from '../flagpro';
 
 interface YAxisMarkersState {
   lastY: number | null;
@@ -339,6 +340,20 @@ export const ChartContainer: React.FC = () => {
     cancelPaperTrade,
     registerBridge,
   } = useChartStore();
+
+  const flagProHud = useFlagProChartMount({
+    paneId: 'pane-1',
+    chartRef,
+    containerRef,
+    symbol,
+    timeframe,
+    candles,
+    symbolInfo,
+    liveTick,
+    replay,
+    activeTool,
+    enableKeyboardShortcuts: true,
+  });
 
   const openPositionEditor = useCallback(
     (editor: ActivePositionEditor, entry: number, sl: number, tp: number) => {
@@ -3250,6 +3265,14 @@ export const ChartContainer: React.FC = () => {
 
       {/* KLineCharts Canvas Mount */}
       <div ref={containerRef} className="w-full h-full relative z-[1]" />
+
+      {/* Isolated FlagPro Hover Tooltip & Focus Mode Banner */}
+      <FlagProChartHud
+        hoveredBox={flagProHud.hoveredBox}
+        focusedBoxId={flagProHud.focusedBoxId}
+        onClearFocus={flagProHud.clearFocus}
+        digits={flagProHud.digits}
+      />
 
       {/* Selected & Live Marquee-Hovered Drawings TradingView-Style Anchor Handles (stays lit on all selected items) */}
       {selectedOverlayIds.length > 0 &&

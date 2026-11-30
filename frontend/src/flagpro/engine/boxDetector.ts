@@ -1,0 +1,391 @@
+import { Candle, getTimeframeSeconds } from '../../types/chart';
+import {
+  FLAGPRO_TF_LABELS,
+  FLAGPRO_TF_SECONDS,
+  FlagBoxItem,
+  FlagProSettings,
+  FlagProTimeframe,
+  ZigZagPivot,
+} from '../types';
+import { extendBoxBackward, findBreakoutConfirmation } from './boxExtension';
+import { IndependentPivotRegistry } from './independentPivots';
+import { findBarIndexMs, resolveExactPivotOnCandles } from './pivotTimeMapper';
+
+/**
+ * Evaluates whether leg `(pivots[idx], pivots[idx + 1])` is a valid corrective pullback Flag leg:
+ * 1. Must NOT touch a Higher-Timeframe Locked Independent Pivot (`lockedByHTF`).
+ * 2. Both endpoints must be confirmed pivots.
+ * 3. Drop (`High -> Low`): pullback Low `p2.price` must hold strictly above previous Low `prevL`.
+ * 4. Rally (`Low -> High`): pullback High `p2.price` must hold strictly below previous High `prevH`.
+ */
+export function isValidFlagLeg(idx: number, pivots: ZigZagPivot[]): boolean {
+  if (idx < 0 || idx >= pivots.length - 1) return false;
+  const p1 = pivots[idx];
+  const p2 = pivots[idx + 1];
+
+  if (!p1.confirmed || !p2.confirmed) return false;
+
+  // Core HTF Box Pivot Lock Rule:
+  // If either endpoint is an Independent Pivot from a checked Higher-Timeframe box (e.g. 4h),
+  // do NOT draw a lower-timeframe corrective box on that major peak/trough!
+  if (
+    (p1.lockedByHTF && p1.lockedByHTF.length > 0) ||
+    (p2.lockedByHTF && p2.lockedByHTF.length > 0)
+  ) {
+    return false;
+  }
+
+  let prevH = -1;
+  let prevL = -1;
+  for (let j = idx - 1; j >= 0; j--) {
+    if (pivots[j].isHigh && prevH < 0) prevH = pivots[j].price;
+    if (!pivots[j].isHigh && prevL < 0) prevL = pivots[j].price;
+    if (prevH > 0 && prevL > 0) break;
+  }
+
+  // 1. Corrective Drop in Uptrend (High -> Low): p2 must stay above prevL
+  if (p1.isHigh && !p2.isHigh) {
+    return prevL > 0 && p2.price > prevL;
+  }
+
+  // 2. Corrective Rally in Downtrend (Low -> High): p2 must stay below prevH
+  if (!p1.isHigh && p2.isHigh) {
+    return prevH > 0 && p2.price < prevH;
+  }
+
+  return false;
+}
+
+/**
+ * Processes a single timeframe's alternating ZigZag pivots:
+ * - Applies HTF Independent Pivot locks (`lockedByHTF`)
+ * - Identifies corrective Flag legs & Pre-IP (`LS`) candidates
+ * - Validates breakout confirmation & backward extension
+ * - Registers this timeframe's confirmed Box Top/Bottom edges as Independent Pivots if `useAsIndepPivot` is checked
+ * - Applies `>80%` same-timeframe overlap deduplication
+ */
+export function detectTimeframeFlagBoxes(params: {
+  tf: FlagProTimeframe;
+  pivots: ZigZagPivot[];
+  tfCandles: Candle[];
+  chartCandles: Candle[];
+  chartTf: string;
+  settings: FlagProSettings;
+  ipRegistry: IndependentPivotRegistry;
+  pointSize: number;
+  limitStartTimeMs: number;
+  /** Whether this TF is explicitly referenced as an `originIpSource` by another active TF */
+  forceRegisterBoxEdgesAsIp?: boolean;
+}): FlagBoxItem[] {
+  const {
+    tf,
+    pivots,
+    tfCandles,
+    chartCandles,
+    chartTf,
+    settings,
+    ipRegistry,
+    pointSize,
+    limitStartTimeMs,
+    forceRegisterBoxEdgesAsIp = false,
+  } = params;
+
+  const count = pivots.length;
+  if (count < 2 || tfCandles.length < 3) return [];
+
+  const tfCfg = settings.timeframes[tf];
+  if (!tfCfg) return [];
+
+  // Step 0: Mark pivots locked by higher-timeframe boxes (`useAsIndepPivot`)
+  ipRegistry.applyHtfLocksToLowerTimeframePivots(pivots, tf, tfCandles);
+
+  // Step 1: Identify candidate Flag legs & mark which pivots belong to boxes
+  const isLegBox = new Array<boolean>(count).fill(false);
+  const pivotInBox = new Array<boolean>(count).fill(false);
+
+  for (let i = 0; i < count - 1; i++) {
+    if (isValidFlagLeg(i, pivots)) {
+      isLegBox[i] = true;
+      pivotInBox[i] = true;
+      pivotInBox[i + 1] = true;
+    }
+  }
+
+  const chartSec = getTimeframeSeconds(chartTf);
+  const tfSec = FLAGPRO_TF_SECONDS[tf];
+  const canMapToChart =
+    chartCandles.length > 0 && chartSec <= tfSec;
+
+  const resolvePivotExact = (p: ZigZagPivot) => {
+    if (
+      canMapToChart &&
+      p.timestampMs >= chartCandles[0].timestamp - tfSec * 1000
+    ) {
+      return resolveExactPivotOnCandles(
+        p.timestampMs,
+        tf,
+        p.price,
+        p.isHigh,
+        chartCandles,
+        pointSize
+      );
+    }
+    return resolveExactPivotOnCandles(
+      p.timestampMs,
+      tf,
+      p.price,
+      p.isHigh,
+      tfCandles,
+      pointSize
+    );
+  };
+
+  // Step 2: Identify Pre-IP (`LS`) boxes leading into Independent Pivots on this timeframe
+  const isPreIPBox = new Array<boolean>(count).fill(false);
+  const targetIPIsHighArr = new Array<boolean>(count).fill(false);
+  const targetIPTimeArr = new Array<number>(count).fill(0);
+  const targetIPPriceArr = new Array<number>(count).fill(0);
+
+  for (let p = 0; p < count; p++) {
+    if (!pivots[p].confirmed) continue;
+    // Any pivot NOT absorbed into a corrective box on this TF (including HTF-locked pivots!) is an IP boundary
+    if (pivotInBox[p]) continue;
+
+    let prevBoxLegIdx = -1;
+    for (let k = p - 1; k >= 0; k--) {
+      if (isLegBox[k]) {
+        prevBoxLegIdx = k;
+        break;
+      }
+    }
+
+    const exactIP = resolvePivotExact(pivots[p]);
+
+    if (prevBoxLegIdx >= 0 && !isPreIPBox[prevBoxLegIdx]) {
+      isPreIPBox[prevBoxLegIdx] = true;
+      targetIPIsHighArr[prevBoxLegIdx] = pivots[p].isHigh;
+      targetIPTimeArr[prevBoxLegIdx] = exactIP.timestampMs;
+      targetIPPriceArr[prevBoxLegIdx] = exactIP.exactPrice;
+    }
+
+    // Register structural pivot in IP registry (filtered visually if `onlyBoxLockedIndepPivots` is true)
+    const htfLocks = pivots[p].lockedByHTF;
+    const isLocked = Array.isArray(htfLocks) && htfLocks.length > 0;
+    ipRegistry.upsertPivot({
+      timestampMs: exactIP.timestampMs,
+      price: exactIP.exactPrice,
+      isHigh: pivots[p].isHigh,
+      tf,
+      hasIP: true,
+      fromBoxEdgeLock: isLocked,
+    });
+  }
+
+  // Step 3: Validate breakout confirmation, extend backward, and build confirmed FlagBoxItems
+  const tfTag = FLAGPRO_TF_LABELS[tf];
+  const createdBoxes: FlagBoxItem[] = [];
+
+  for (let i = 0; i < count - 1; i++) {
+    if (!isLegBox[i]) continue;
+    const p1 = pivots[i];
+    const p2 = pivots[i + 1];
+
+    if (limitStartTimeMs > 0 && p1.timestampMs < limitStartTimeMs) {
+      continue;
+    }
+
+    // Choose reference candle array covering `[p1..live]` with finest available resolution
+    const useChartSeries =
+      canMapToChart &&
+      p1.timestampMs >= chartCandles[0].timestamp - tfSec * 1000;
+    const refCandles = useChartSeries ? chartCandles : tfCandles;
+
+    const exact1 = resolveExactPivotOnCandles(
+      p1.timestampMs,
+      tf,
+      p1.price,
+      p1.isHigh,
+      refCandles,
+      pointSize
+    );
+    const exact2 = resolveExactPivotOnCandles(
+      p2.timestampMs,
+      tf,
+      p2.price,
+      p2.isHigh,
+      refCandles,
+      pointSize
+    );
+
+    const idx1 = exact1.barIndex >= 0 ? exact1.barIndex : findBarIndexMs(refCandles, exact1.timestampMs);
+    const idx2 = exact2.barIndex >= 0 ? exact2.barIndex : findBarIndexMs(refCandles, exact2.timestampMs);
+    if (idx1 < 0 || idx2 < 0) continue;
+
+    const exactP1 = exact1.exactPrice;
+    const exactP2 = exact2.exactPrice;
+    const boxTop = Math.max(exactP1, exactP2);
+    const boxBottom = Math.min(exactP1, exactP2);
+    if (boxTop <= boxBottom) continue;
+
+    const topPivotTimeMs = p1.isHigh ? exact1.timestampMs : exact2.timestampMs;
+    const bottomPivotTimeMs = p1.isHigh ? exact2.timestampMs : exact1.timestampMs;
+
+    const idxStart = Math.min(idx1, idx2);
+    const idxEnd = Math.max(idx1, idx2);
+
+    // Backward Extension
+    const leftIdx = settings.backwardExtension
+      ? extendBoxBackward(refCandles, idxStart, boxTop, boxBottom)
+      : idxStart;
+
+    // Forward Breakout Confirmation
+    const breakout = findBreakoutConfirmation(refCandles, idxEnd, boxTop, boxBottom);
+
+    // Fundamental RTM / FlagPro Confirmation Rule:
+    // Drop (High -> Low) MUST break above `boxTop` to confirm Bullish Flag.
+    // Rally (Low -> High) MUST break below `boxBottom` to confirm Bearish Flag.
+    if (p1.isHigh && !p2.isHigh) {
+      if (!breakout.brokeUp) continue;
+    } else if (!p1.isHigh && p2.isHigh) {
+      if (!breakout.brokeDown) continue;
+    } else if (!breakout.brokeUp && !breakout.brokeDown) {
+      continue;
+    }
+
+    let rightIdx = breakout.confirmIdx >= 0 ? breakout.confirmIdx : idxEnd;
+    if (rightIdx <= leftIdx && leftIdx < refCandles.length - 1) {
+      rightIdx = leftIdx + 1;
+    }
+    if (rightIdx < refCandles.length - 1) {
+      rightIdx += 1;
+    }
+
+    const t1Ms = refCandles[leftIdx].timestamp;
+    const t2Ms = refCandles[rightIdx].timestamp;
+    const formationTimeMs = refCandles[idxEnd].timestamp;
+    const confirmationTimeMs =
+      breakout.confirmIdx >= 0
+        ? refCandles[breakout.confirmIdx].timestamp
+        : formationTimeMs;
+
+    const isBullish = breakout.brokeUp ? true : breakout.brokeDown ? false : !p1.isHigh && p2.isHigh;
+    const boxKey = `${Math.floor(p1.timestampMs / 1000)}_${Math.floor(p2.timestampMs / 1000)}`;
+    const boxType = p1.isHigh ? 'B' : 'R';
+    const preTag = isPreIPBox[i] && settings.enableLS ? '_PREIP_' : '_';
+    const boxName = `FLAGPRO_BOX_${tfTag}${preTag}${boxType}_${boxKey}`;
+
+    const rsTags: string[] = [];
+    if (isPreIPBox[i] && settings.enableLS) {
+      rsTags.push('LS');
+    }
+
+    const boxItem: FlagBoxItem = {
+      id: `${tf}_${boxKey}_${i}`,
+      boxName,
+      tf,
+      tfTag,
+      swingIdx: i,
+      t1Ms,
+      t2Ms,
+      formationTimeMs,
+      confirmationTimeMs,
+      topPivotTimeMs,
+      bottomPivotTimeMs,
+      top: boxTop,
+      bottom: boxBottom,
+      isMitigated: false,
+      baseColor: tfCfg.color,
+      baseWidth: tfCfg.lineWidth,
+      baseStyle: tfCfg.lineStyle,
+      isBullish,
+      isPreIP: isPreIPBox[i],
+      isLSBull: targetIPIsHighArr[i],
+      lsSourceTfTag: isPreIPBox[i] ? tfTag : '',
+      lsAnchorIpPrice: isPreIPBox[i] ? targetIPPriceArr[i] : undefined,
+      targetIPTimeMs: targetIPTimeArr[i],
+      targetIPIsHigh: targetIPIsHighArr[i],
+      isBOFlag: false,
+      isRSBull: false,
+      isOInner: false,
+      isOInnerBull: false,
+      originSourceTfTag: '',
+      isSwap: false,
+      isSwapBull: false,
+      swapSourceRole: '',
+      rsTags,
+      conciseRoleTag: '',
+      fullChainRoleTag: '',
+      displayLabel: `${tfTag} [${isBullish ? 'Flag-BU' : 'Flag-BE'}]`,
+      drawColor: tfCfg.color,
+      drawWidth: tfCfg.lineWidth,
+      drawStyle: tfCfg.lineStyle,
+      isMacro: tf === '1W' || tf === '1D' || tf === '4h',
+      hasTradeEntered: false,
+      passesRoleFilter: true,
+    };
+
+    createdBoxes.push(boxItem);
+  }
+
+  // Step 4: Overlapping Box Deduplication (>80% vertical overlap within overlapping time span)
+  let survivingBoxes = createdBoxes;
+  if (settings.removeOverlapping && survivingBoxes.length > 1) {
+    const removed = new Set<number>();
+    const thresh = Math.max(0.5, Math.min(0.99, settings.overlapThreshold || 0.8));
+
+    for (let i = 0; i < survivingBoxes.length; i++) {
+      if (removed.has(i)) continue;
+      const b1 = survivingBoxes[i];
+      const h1 = b1.top - b1.bottom;
+      if (h1 <= 0) continue;
+
+      for (let j = i + 1; j < survivingBoxes.length; j++) {
+        if (removed.has(j)) continue;
+        const b2 = survivingBoxes[j];
+        const h2 = b2.top - b2.bottom;
+        if (h2 <= 0) continue;
+
+        const timeOverlap = !(b1.t2Ms < b2.t1Ms || b2.t2Ms < b1.t1Ms);
+        if (!timeOverlap) continue;
+
+        const interTop = Math.min(b1.top, b2.top);
+        const interBot = Math.max(b1.bottom, b2.bottom);
+        if (interTop <= interBot) continue;
+
+        const interH = interTop - interBot;
+        const r1 = interH / h1;
+        const r2 = interH / h2;
+
+        if (r1 > thresh || r2 > thresh) {
+          if (b1.isPreIP && !b2.isPreIP) {
+            removed.add(j);
+          } else if (!b1.isPreIP && b2.isPreIP) {
+            removed.add(i);
+            break;
+          } else {
+            // Preserve earlier-formed box for 100% live/historical consistency
+            removed.add(j);
+          }
+        }
+      }
+    }
+    survivingBoxes = survivingBoxes.filter((_, idx) => !removed.has(idx));
+  }
+
+  // Step 5: NEW RULE — If `useAsIndepPivot` checkbox is checked on this timeframe (e.g. `4h` or `1h`),
+  // OR another timeframe explicitly requested this TF as its `originIpSource`,
+  // register the Top & Bottom pivots of every surviving confirmed box as Locked Independent Pivots!
+  if (tfCfg.useAsIndepPivot || forceRegisterBoxEdgesAsIp) {
+    for (const box of survivingBoxes) {
+      ipRegistry.registerBoxEdgesAsIndependentPivots({
+        tf,
+        topPivotTimeMs: box.topPivotTimeMs,
+        topPrice: box.top,
+        bottomPivotTimeMs: box.bottomPivotTimeMs,
+        bottomPrice: box.bottom,
+      });
+    }
+  }
+
+  return survivingBoxes;
+}

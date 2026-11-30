@@ -286,7 +286,7 @@ interface ChartStore {
   activePaneId: PaneId;
   syncSymbolAcrossPanes: boolean;
   secondaryPanes: Record<SecondaryPaneId, PaneConfig>;
-  rightSidebarTab: 'watchlist' | 'objects' | 'alerts';
+  rightSidebarTab: 'watchlist' | 'objects' | 'alerts' | 'flagpro';
   watchlistSymbols: string[];
   collapsedSections: Record<string, boolean>;
   watchlistVisible: boolean;
@@ -388,7 +388,7 @@ interface ChartStore {
   updateIndicatorParams: (id: string, params: Array<number | string | boolean>) => void;
 
   setLayoutMode: (mode: LayoutMode) => void;
-  setRightSidebarTab: (tab: 'watchlist' | 'objects' | 'alerts') => void;
+  setRightSidebarTab: (tab: 'watchlist' | 'objects' | 'alerts' | 'flagpro') => void;
   toggleWatchlist: () => void;
   toggleChartFullscreen: () => void;
   setChartFullscreen: (v: boolean) => void;

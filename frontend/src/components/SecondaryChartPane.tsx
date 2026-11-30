@@ -17,6 +17,7 @@ import {
   Timeframe,
 } from '../types/chart';
 import { formatTradePrice } from '../utils/formatPrice';
+import { FlagProChartHud, useFlagProChartMount } from '../flagpro';
 
 const PANE_TFS: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1D'];
 
@@ -64,6 +65,7 @@ export const SecondaryChartPane: React.FC<SecondaryChartPaneProps> = ({ paneId }
   } = useChartStore();
 
   const rawCandlesRef = useRef<Candle[]>([]);
+  const [paneCandlesState, setPaneCandlesState] = useState<Candle[]>([]);
 
   const paneConfig = secondaryPanes[paneId];
   const paneSymbol = paneConfig?.symbol || 'EURUSD';
@@ -602,6 +604,7 @@ export const SecondaryChartPane: React.FC<SecondaryChartPaneProps> = ({ paneId }
         if (cancelled) return;
         digitsRef.current = res.digits;
         rawCandlesRef.current = res.candles;
+        setPaneCandlesState(res.candles);
         chart.setPriceVolumePrecision(res.digits, 0);
         const curReplay = useChartStore.getState().replay;
         const base =
@@ -875,6 +878,27 @@ export const SecondaryChartPane: React.FC<SecondaryChartPaneProps> = ({ paneId }
   }, [isActive, activeTool, bindPixelConverters, buildSecondaryOverlayEvents]);
 
   const d = digitsRef.current;
+  const flagProHud = useFlagProChartMount({
+    paneId,
+    chartRef,
+    containerRef,
+    symbol: paneSymbol,
+    timeframe: paneTf,
+    candles: paneCandlesState,
+    symbolInfo: { digits: d },
+    liveTick: paneTick
+      ? {
+          symbol: paneSymbol,
+          tf: paneTf,
+          bid: paneTick.bid,
+          ask: paneTick.ask,
+          spread_points: paneTick.spread_points ?? 0,
+          server_time_ms: Date.now(),
+        }
+      : null,
+    replay: paneSymbol === symbol ? replay : null,
+    activeTool,
+  });
 
   return (
     <div
@@ -988,6 +1012,13 @@ export const SecondaryChartPane: React.FC<SecondaryChartPaneProps> = ({ paneId }
       )}
 
       <div ref={containerRef} className="w-full h-full" />
+
+      <FlagProChartHud
+        hoveredBox={flagProHud.hoveredBox}
+        focusedBoxId={flagProHud.focusedBoxId}
+        onClearFocus={flagProHud.clearFocus}
+        digits={flagProHud.digits}
+      />
 
       {/* Compact Y-Axis Bid / Ask Price Pills on Secondary Pane (Issue #1) */}
       {chartSettings.showBidAskLabels &&

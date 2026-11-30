@@ -52,6 +52,7 @@ from tv_oanda_service import oanda_live_service, resolve_tv_symbol
 from dukascopy_service import DukascopyService
 from mt5_service import mt5_service, normalize_tf_code, parse_tf_seconds
 from news_service import NewsService
+from flagpro_service import flagpro_router
 
 news_service = NewsService(cache_service=cache_service)
 dukascopy_service = DukascopyService(cache_service=cache_service)
@@ -85,6 +86,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(flagpro_router)
 
 
 @app.get("/api/mt5/status", response_model=MT5StatusResponse)

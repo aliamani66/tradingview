@@ -19,10 +19,12 @@ import {
   Pencil,
   GripVertical,
   Copy,
+  Flag,
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useChartStore } from '../store/useChartStore';
 import { AlertCondition, DrawingItem } from '../types/chart';
+import { FlagProSidebarPanel, useFlagProStore } from '../flagpro';
 
 const SECTION_PREFIX = '###SECTION:';
 
@@ -182,9 +184,15 @@ export const RightWatchlist: React.FC = () => {
     setAlertNote('');
   };
 
+  const flagProEnabled = useFlagProStore((s) => s.settings.enabled);
+
   return (
-    <aside className="w-[270px] bg-[#1e222d] border-l border-[#2a2e39] flex flex-col shrink-0 z-20">
-      {/* 3-Tab Header */}
+    <aside
+      className={`${
+        rightSidebarTab === 'flagpro' ? 'w-[310px]' : 'w-[270px]'
+      } bg-[#1e222d] border-l border-[#2a2e39] flex flex-col shrink-0 z-20 transition-[width] duration-150`}
+    >
+      {/* 4-Tab Header */}
       <div className="h-[34px] px-1.5 border-b border-[#2a2e39] flex items-center gap-0.5">
         <button
           onClick={() => setRightSidebarTab('watchlist')}
@@ -206,7 +214,7 @@ export const RightWatchlist: React.FC = () => {
           }`}
         >
           <Layers className="w-3.5 h-3.5" />
-          <span>Objects ({drawingsList.length})</span>
+          <span>Obj ({drawingsList.length})</span>
         </button>
         <button
           onClick={() => setRightSidebarTab('alerts')}
@@ -218,6 +226,21 @@ export const RightWatchlist: React.FC = () => {
         >
           <Bell className="w-3.5 h-3.5" />
           <span>Alerts ({alerts.filter((a) => a.active).length})</span>
+        </button>
+        <button
+          onClick={() => setRightSidebarTab('flagpro')}
+          title="FlagPro Structure & Boxes Settings"
+          className={`flex-1 flex items-center justify-center gap-1 h-[26px] rounded text-[11px] font-semibold transition-colors ${
+            rightSidebarTab === 'flagpro'
+              ? 'bg-[#2962ff]/20 text-[#2962ff]'
+              : 'text-[#787b86] hover:text-[#d1d4dc]'
+          }`}
+        >
+          <Flag className="w-3.5 h-3.5" />
+          <span>FlagPro</span>
+          {flagProEnabled && (
+            <span className="w-1.5 h-1.5 rounded-full bg-[#00e676]" />
+          )}
         </button>
       </div>
 
@@ -1045,6 +1068,9 @@ export const RightWatchlist: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* TAB 4: DEDICATED FLAGPRO PANEL */}
+      {rightSidebarTab === 'flagpro' && <FlagProSidebarPanel />}
 
       {/* DuckDB Cache Footer */}
       <div className="px-3 py-2 border-t border-[#2a2e39] bg-[#131722]/60 flex items-center justify-between text-[11px]">
