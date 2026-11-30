@@ -1,0 +1,1801 @@
+import json
+import logging
+import os
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+import duckdb
+
+from models import DrawingModel, PriceAlertModel
+from mt5_service import mt5_service, normalize_tf_code, parse_tf_seconds
+from tv_oanda_service import fetch_tv_candles_sync, resolve_tv_symbol
+
+logger = logging.getLogger("cache_service")
+
+DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+DB_PATH = os.path.join(DATA_DIR, "market_cache.duckdb")
+
+
+class CacheService:
+    def __init__(self, db_path: str = DB_PATH) -> None:
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        self._lock = threading.Lock()
+        self.db_path = db_path
+        self.conn = duckdb.connect(self.db_path)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ohlcv_candles (
+                    symbol VARCHAR NOT NULL,
+                    timeframe VARCHAR NOT NULL,
+                    timestamp BIGINT NOT NULL,
+                    open DOUBLE NOT NULL,
+                    high DOUBLE NOT NULL,
+                    low DOUBLE NOT NULL,
+                    close DOUBLE NOT NULL,
+                    volume DOUBLE NOT NULL,
+                    spread INTEGER DEFAULT 0,
+                    PRIMARY KEY (symbol, timeframe, timestamp)
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_ohlcv_lookup
+                ON ohlcv_candles (symbol, timeframe, timestamp);
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS symbol_metadata (
+                    symbol VARCHAR PRIMARY KEY,
+                    description VARCHAR,
+                    category VARCHAR,
+                    digits INTEGER NOT NULL,
+                    point DOUBLE NOT NULL,
+                    updated_at BIGINT NOT NULL
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chart_drawings (
+                    id VARCHAR PRIMARY KEY,
+                    symbol VARCHAR NOT NULL,
+                    timeframe VARCHAR NOT NULL,
+                    name VARCHAR NOT NULL,
+                    points_json VARCHAR NOT NULL,
+                    styles_json VARCHAR NOT NULL,
+                    extend_data_json VARCHAR DEFAULT '{}',
+                    locked BOOLEAN DEFAULT FALSE,
+                    visible BOOLEAN DEFAULT TRUE,
+                    sort_order INTEGER DEFAULT 0,
+                    created_at BIGINT DEFAULT 0,
+                    updated_at BIGINT NOT NULL
+                );
+                """
+            )
+            # Idempotent schema migrations for existing DuckDB files (preserve Z-order across edits/hides)
+            self.conn.execute(
+                "ALTER TABLE chart_drawings ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 0;"
+            )
+            self.conn.execute(
+                "ALTER TABLE chart_drawings ADD COLUMN IF NOT EXISTS created_at BIGINT DEFAULT 0;"
+            )
+            self.conn.execute(
+                """
+                WITH ranked AS (
+                    SELECT id,
+                           ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY updated_at ASC, id ASC) AS rn,
+                           updated_at
+                    FROM chart_drawings
+                    WHERE sort_order IS NULL OR sort_order = 0
+                )
+                UPDATE chart_drawings
+                SET sort_order = ranked.rn,
+                    created_at = CASE
+                        WHEN chart_drawings.created_at IS NULL OR chart_drawings.created_at = 0
+                        THEN ranked.updated_at
+                        ELSE chart_drawings.created_at
+                    END
+                FROM ranked
+                WHERE chart_drawings.id = ranked.id;
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS price_alerts (
+                    id VARCHAR PRIMARY KEY,
+                    symbol VARCHAR NOT NULL,
+                    price DOUBLE NOT NULL,
+                    condition VARCHAR NOT NULL DEFAULT 'CROSSING',
+                    note VARCHAR DEFAULT '',
+                    active BOOLEAN DEFAULT TRUE,
+                    triggered BOOLEAN DEFAULT FALSE,
+                    created_at BIGINT NOT NULL
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS economic_events (
+                    id VARCHAR PRIMARY KEY,
+                    title VARCHAR NOT NULL,
+                    country VARCHAR NOT NULL,
+                    impact VARCHAR NOT NULL,
+                    category VARCHAR DEFAULT 'calendar',
+                    event_time_ms BIGINT NOT NULL,
+                    actual VARCHAR DEFAULT '',
+                    forecast VARCHAR DEFAULT '',
+                    previous VARCHAR DEFAULT '',
+                    source VARCHAR DEFAULT '',
+                    url VARCHAR DEFAULT '',
+                    fetched_at BIGINT NOT NULL
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS saved_mt5_accounts (
+                    login BIGINT PRIMARY KEY,
+                    password VARCHAR NOT NULL,
+                    server VARCHAR NOT NULL,
+                    account_name VARCHAR DEFAULT '',
+                    company VARCHAR DEFAULT '',
+                    currency VARCHAR DEFAULT 'USD',
+                    is_last_active BOOLEAN DEFAULT FALSE,
+                    updated_at BIGINT NOT NULL
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS custom_broker_servers (
+                    server_name VARCHAR PRIMARY KEY,
+                    broker_name VARCHAR NOT NULL,
+                    created_at BIGINT NOT NULL
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS backtest_sessions (
+                    session_id VARCHAR PRIMARY KEY,
+                    name VARCHAR NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    timeframe VARCHAR NOT NULL,
+                    starting_balance DOUBLE NOT NULL,
+                    final_balance DOUBLE NOT NULL,
+                    notes VARCHAR DEFAULT '',
+                    metrics_json VARCHAR DEFAULT '{}',
+                    updated_at BIGINT NOT NULL
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS backtest_trades (
+                    id VARCHAR PRIMARY KEY,
+                    session_id VARCHAR NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    timeframe VARCHAR NOT NULL,
+                    side VARCHAR NOT NULL,
+                    order_type VARCHAR NOT NULL,
+                    volume DOUBLE NOT NULL,
+                    risk_pct DOUBLE DEFAULT 1.0,
+                    risk_amount DOUBLE DEFAULT 100.0,
+                    planned_rr DOUBLE DEFAULT 0.0,
+                    entry_price DOUBLE NOT NULL,
+                    sl DOUBLE DEFAULT 0.0,
+                    tp DOUBLE DEFAULT 0.0,
+                    exit_price DOUBLE,
+                    status VARCHAR NOT NULL,
+                    setup_time_ms BIGINT NOT NULL,
+                    open_time_ms BIGINT,
+                    close_time_ms BIGINT,
+                    trading_session VARCHAR DEFAULT 'LONDON',
+                    pnl_money DOUBLE DEFAULT 0.0,
+                    pnl_pips DOUBLE DEFAULT 0.0,
+                    realized_r DOUBLE DEFAULT 0.0,
+                    mfe_pips DOUBLE DEFAULT 0.0,
+                    mae_pips DOUBLE DEFAULT 0.0,
+                    bars_held INTEGER DEFAULT 0,
+                    strategy_tag VARCHAR DEFAULT '',
+                    confluences_json VARCHAR DEFAULT '[]',
+                    notes VARCHAR DEFAULT ''
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trade_journal_meta (
+                    trade_key VARCHAR PRIMARY KEY,
+                    account_login BIGINT NOT NULL,
+                    position_id BIGINT NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    setup_tag VARCHAR DEFAULT '',
+                    mistake_tag VARCHAR DEFAULT '',
+                    emotion VARCHAR DEFAULT 'Calm',
+                    rating INTEGER DEFAULT 0,
+                    notes VARCHAR DEFAULT '',
+                    updated_at BIGINT NOT NULL
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS daily_journal_notes (
+                    day_key VARCHAR PRIMARY KEY,
+                    account_login BIGINT NOT NULL,
+                    date_str VARCHAR NOT NULL,
+                    mood VARCHAR DEFAULT 'Neutral',
+                    summary_note VARCHAR DEFAULT '',
+                    updated_at BIGINT NOT NULL
+                );
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key VARCHAR PRIMARY KEY,
+                    value VARCHAR NOT NULL
+                );
+                """
+            )
+
+        # Clean any polluted future mock candles if MT5 is connected
+        self._cleanup_future_mock_candles()
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?", (key,)
+            ).fetchone()
+            return str(row[0]) if row and row[0] is not None else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._lock:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
+                (key, str(value)),
+            )
+
+    def get_feed_mode(self) -> str:
+        mode = self.get_setting("feed_mode", "oanda")
+        return mode if mode in ("oanda", "auto", "dukascopy", "mock") else "oanda"
+
+    def set_feed_mode(self, mode: str) -> str:
+        clean = mode if mode in ("oanda", "auto", "dukascopy", "mock") else "oanda"
+        self.set_setting("feed_mode", clean)
+        return clean
+
+    def has_cached_symbol_data(self, symbol: str) -> bool:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT 1 FROM ohlcv_candles WHERE symbol = ? LIMIT 1", (symbol,)
+            ).fetchone()
+            return row is not None
+
+    def resample_between_tfs(self, symbol: str, src_tf: str, target_tf: str) -> int:
+        s_tf = normalize_tf_code(src_tf) or src_tf
+        t_tf = normalize_tf_code(target_tf) or target_tf
+        s_sec = parse_tf_seconds(s_tf)
+        t_sec = parse_tf_seconds(t_tf)
+        if not s_sec or not t_sec or t_sec <= s_sec:
+            return 0
+        bucket_ms = int(t_sec) * 1000
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO ohlcv_candles
+                    (symbol, timeframe, timestamp, open, high, low, close, volume, spread)
+                SELECT
+                    symbol,
+                    ? AS timeframe,
+                    (timestamp // ?) * ? AS bucket_ts,
+                    arg_min(open, timestamp) AS open,
+                    MAX(high) AS high,
+                    MIN(low) AS low,
+                    arg_max(close, timestamp) AS close,
+                    ROUND(SUM(volume), 2) AS volume,
+                    CAST(ROUND(AVG(spread)) AS INTEGER) AS spread
+                FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = ?
+                GROUP BY symbol, bucket_ts
+                """,
+                (t_tf, bucket_ms, bucket_ms, symbol, s_tf),
+            )
+            cnt_row = self.conn.execute(
+                "SELECT COUNT(*) FROM ohlcv_candles WHERE symbol = ? AND timeframe = ?",
+                (symbol, t_tf),
+            ).fetchone()
+            return int(cnt_row[0]) if cnt_row else 0
+
+    def resample_from_1m(self, symbol: str, target_tf: str) -> int:
+        return self.resample_between_tfs(symbol, "1m", target_tf)
+
+    def get_dukascopy_inventory(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT
+                    symbol,
+                    SUM(CASE WHEN timeframe = '1m' THEN 1 ELSE 0 END) AS m1_bars,
+                    COUNT(*) AS total_bars,
+                    MIN(timestamp) AS min_ts,
+                    MAX(timestamp) AS max_ts
+                FROM ohlcv_candles
+                GROUP BY symbol
+                ORDER BY total_bars DESC, symbol ASC
+                """
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "symbol": str(r[0]),
+                    "m1_bars": int(r[1] or 0),
+                    "total_bars": int(r[2] or 0),
+                    "min_ts": int(r[3]) if r[3] is not None else None,
+                    "max_ts": int(r[4]) if r[4] is not None else None,
+                }
+            )
+        return out
+
+    def clear_cached_candles(self, symbol: Optional[str] = None) -> int:
+        with self._lock:
+            if symbol:
+                cnt_row = self.conn.execute(
+                    "SELECT COUNT(*) FROM ohlcv_candles WHERE symbol = ?", (symbol,)
+                ).fetchone()
+                self.conn.execute("DELETE FROM ohlcv_candles WHERE symbol = ?", (symbol,))
+            else:
+                cnt_row = self.conn.execute("SELECT COUNT(*) FROM ohlcv_candles").fetchone()
+                self.conn.execute("DELETE FROM ohlcv_candles")
+            return int(cnt_row[0]) if cnt_row else 0
+
+    def bulk_insert_numpy_candles(
+        self,
+        symbol: str,
+        tf: str,
+        ts_ms_list: List[int],
+        o_list: List[float],
+        h_list: List[float],
+        l_list: List[float],
+        c_list: List[float],
+        v_list: List[float],
+        s_list: List[int],
+    ) -> None:
+        if not ts_ms_list:
+            return
+        chunk = 120000
+        n = len(ts_ms_list)
+        with self._lock:
+            for i in range(0, n, chunk):
+                j = min(n, i + chunk)
+                self.conn.execute(
+                    """
+                    INSERT OR REPLACE INTO ohlcv_candles
+                        (symbol, timeframe, timestamp, open, high, low, close, volume, spread)
+                    SELECT ?, ?,
+                        unnest(?::BIGINT[]),
+                        unnest(?::DOUBLE[]),
+                        unnest(?::DOUBLE[]),
+                        unnest(?::DOUBLE[]),
+                        unnest(?::DOUBLE[]),
+                        unnest(?::DOUBLE[]),
+                        unnest(?::INTEGER[])
+                    """,
+                    (
+                        symbol,
+                        tf,
+                        ts_ms_list[i:j],
+                        o_list[i:j],
+                        h_list[i:j],
+                        l_list[i:j],
+                        c_list[i:j],
+                        v_list[i:j],
+                        s_list[i:j],
+                    ),
+                )
+
+    def get_cached_tick_snapshot(self, symbol: str) -> Optional[Dict[str, Any]]:
+        spec = mt5_service.get_symbol_spec(symbol)
+        digits = int(spec.get("digits", 5))
+        point = float(spec.get("point", 0.00001))
+        with self._lock:
+            last_row = self.conn.execute(
+                """
+                SELECT timestamp, close, spread
+                FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = '1m'
+                ORDER BY timestamp DESC
+                LIMIT 1
+                """,
+                (symbol,),
+            ).fetchone()
+            if not last_row:
+                last_row = self.conn.execute(
+                    """
+                    SELECT timestamp, close, spread
+                    FROM ohlcv_candles
+                    WHERE symbol = ?
+                    ORDER BY timestamp DESC
+                    LIMIT 1
+                    """,
+                    (symbol,),
+                ).fetchone()
+            if not last_row:
+                return None
+            d1_rows = self.conn.execute(
+                """
+                SELECT close FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = '1D'
+                ORDER BY timestamp DESC
+                LIMIT 2
+                """,
+                (symbol,),
+            ).fetchall()
+
+        ts_ms = int(last_row[0])
+        bid = round(float(last_row[1]), digits)
+        spread_pts = int(last_row[2] or 10)
+        ask = round(bid + spread_pts * point, digits)
+        prev_close = float(d1_rows[1][0]) if len(d1_rows) >= 2 else (float(d1_rows[0][0]) if d1_rows else bid)
+        chg_pct = round(((bid - prev_close) / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
+        return {
+            "symbol": symbol,
+            "bid": bid,
+            "ask": ask,
+            "spread_points": spread_pts,
+            "digits": digits,
+            "point": point,
+            "change_pct": chg_pct,
+            "server_time_ms": ts_ms,
+        }
+
+    def get_cached_live_payload(self, symbol: str, tf: str) -> Optional[Dict[str, Any]]:
+        norm_tf = normalize_tf_code(tf) or tf
+        spec = mt5_service.get_symbol_spec(symbol)
+        digits = int(spec.get("digits", 5))
+        point = float(spec.get("point", 0.00001))
+        with self._lock:
+            row = self.conn.execute(
+                """
+                SELECT timestamp, open, high, low, close, volume, spread
+                FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = ?
+                ORDER BY timestamp DESC
+                LIMIT 1
+                """,
+                (symbol, norm_tf),
+            ).fetchone()
+        if not row:
+            return None
+        bid = round(float(row[4]), digits)
+        spread_pts = int(row[6] or 10)
+        ask = round(bid + spread_pts * point, digits)
+        return {
+            "type": "tick",
+            "symbol": symbol,
+            "tf": norm_tf,
+            "bid": bid,
+            "ask": ask,
+            "spread": spread_pts,
+            "timestamp": int(row[0]),
+            "candle": {
+                "timestamp": int(row[0]),
+                "open": float(row[1]),
+                "high": float(row[2]),
+                "low": float(row[3]),
+                "close": float(row[4]),
+                "volume": float(row[5]),
+                "spread": spread_pts,
+            },
+        }
+
+    def _cleanup_future_mock_candles(self) -> None:
+        if not mt5_service.connected:
+            return
+        latest_broker_ts = mt5_service.get_latest_broker_timestamp_ms()
+        if latest_broker_ts is None:
+            return
+        cutoff = latest_broker_ts + 86400_000
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*) FROM ohlcv_candles WHERE timestamp > ?", (cutoff,)
+            ).fetchone()
+            polluted = int(row[0]) if row else 0
+            if polluted > 0:
+                self.conn.execute("DELETE FROM ohlcv_candles WHERE timestamp > ?", (cutoff,))
+                logger.info(
+                    "Cleaned %d future/mock candles (> %d) from DuckDB cache.",
+                    polluted,
+                    cutoff,
+                )
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self.conn.close()
+            except Exception:
+                pass
+
+    def get_total_cached_candles(self) -> int:
+        with self._lock:
+            row = self.conn.execute("SELECT COUNT(*) FROM ohlcv_candles").fetchone()
+            return int(row[0]) if row else 0
+
+    def get_cached_counts_by_symbol(self) -> Dict[str, int]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT symbol, COUNT(*) FROM ohlcv_candles GROUP BY symbol"
+            ).fetchall()
+            return {r[0]: int(r[1]) for r in rows}
+
+    def upsert_candles(self, symbol: str, tf: str, candles: List[Dict[str, Any]]) -> None:
+        if not candles:
+            return
+        ts_list = [int(c["timestamp"]) for c in candles]
+        o_list = [float(c["open"]) for c in candles]
+        h_list = [float(c["high"]) for c in candles]
+        l_list = [float(c["low"]) for c in candles]
+        c_list = [float(c["close"]) for c in candles]
+        v_list = [float(c.get("volume", 0.0)) for c in candles]
+        s_list = [int(c.get("spread", 0)) for c in candles]
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO ohlcv_candles
+                    (symbol, timeframe, timestamp, open, high, low, close, volume, spread)
+                SELECT ?, ?,
+                    unnest(?::BIGINT[]),
+                    unnest(?::DOUBLE[]),
+                    unnest(?::DOUBLE[]),
+                    unnest(?::DOUBLE[]),
+                    unnest(?::DOUBLE[]),
+                    unnest(?::DOUBLE[]),
+                    unnest(?::INTEGER[])
+                """,
+                (symbol, tf, ts_list, o_list, h_list, l_list, c_list, v_list, s_list),
+            )
+
+    def upsert_symbol_metadata(self, spec: Dict[str, Any]) -> None:
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO symbol_metadata
+                    (symbol, description, category, digits, point, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    spec["symbol"],
+                    spec.get("description", spec["symbol"]),
+                    spec.get("category", "Other"),
+                    int(spec.get("digits", 5)),
+                    float(spec.get("point", 0.00001)),
+                    now_ms,
+                ),
+            )
+
+    def get_candles(
+        self,
+        symbol: str,
+        tf: str,
+        limit: int = 1500,
+        before_ts: Optional[int] = None,
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        """
+        Smart Read-Through & Delta Sync Engine.
+        Returns (candles_asc, has_more).
+        """
+        norm_tf = normalize_tf_code(tf) or tf
+        tf_seconds = parse_tf_seconds(norm_tf) or 900
+        tf = norm_tf
+        now_ms = int(time.time() * 1000)
+
+        # Direct OANDA / Binance Institutional Mode (1-to-1 match with TradingView OANDA charts)
+        if self.get_feed_mode() == "oanda" and resolve_tv_symbol(symbol):
+            if before_ts is None:
+                with self._lock:
+                    row = self.conn.execute(
+                        "SELECT MAX(timestamp), COUNT(*) FROM ohlcv_candles WHERE symbol = ? AND timeframe = ?",
+                        (symbol, tf),
+                    ).fetchone()
+                max_ts = int(row[0]) if row and row[0] is not None else None
+                cnt = int(row[1]) if row else 0
+                if cnt < 200 or max_ts is None:
+                    fetched = fetch_tv_candles_sync(symbol, tf, n_bars=max(limit, 5000))
+                    if fetched:
+                        self.upsert_candles(symbol, tf, fetched)
+                elif (now_ms - max_ts) > max(tf_seconds * 1000, 30_000):
+                    bars_needed = min(5000, max(50, int((now_ms - max_ts) / (tf_seconds * 1000)) + 20))
+                    fetched = fetch_tv_candles_sync(symbol, tf, n_bars=bars_needed)
+                    if fetched:
+                        self.upsert_candles(symbol, tf, fetched)
+            else:
+                self._ensure_window_subcandles(
+                    symbol,
+                    tf,
+                    max(0, int(before_ts) - int(limit) * tf_seconds * 1000),
+                    int(before_ts),
+                )
+
+            with self._lock:
+                if before_ts is None:
+                    rows = self.conn.execute(
+                        """
+                        SELECT timestamp, open, high, low, close, volume, spread
+                        FROM (
+                            SELECT * FROM ohlcv_candles
+                            WHERE symbol = ? AND timeframe = ?
+                            ORDER BY timestamp DESC
+                            LIMIT ?
+                        ) sub
+                        ORDER BY timestamp ASC
+                        """,
+                        (symbol, tf, limit),
+                    ).fetchall()
+                else:
+                    rows = self.conn.execute(
+                        """
+                        SELECT timestamp, open, high, low, close, volume, spread
+                        FROM (
+                            SELECT * FROM ohlcv_candles
+                            WHERE symbol = ? AND timeframe = ? AND timestamp < ?
+                            ORDER BY timestamp DESC
+                            LIMIT ?
+                        ) sub
+                        ORDER BY timestamp ASC
+                        """,
+                        (symbol, tf, int(before_ts), limit),
+                    ).fetchall()
+
+            candles = [
+                {
+                    "timestamp": int(r[0]),
+                    "open": float(r[1]),
+                    "high": float(r[2]),
+                    "low": float(r[3]),
+                    "close": float(r[4]),
+                    "volume": float(r[5]),
+                    "spread": int(r[6]),
+                }
+                for r in rows
+            ]
+            return candles, len(candles) >= min(limit, 50)
+
+        if not mt5_service.connected:
+            # Serve from DuckDB whenever Dukascopy mode is active OR real cached candles exist for this symbol!
+            if self.get_feed_mode() == "dukascopy" or self.has_cached_symbol_data(symbol):
+                with self._lock:
+                    tf_cnt_row = self.conn.execute(
+                        "SELECT COUNT(*) FROM ohlcv_candles WHERE symbol = ? AND timeframe = ?",
+                        (symbol, tf),
+                    ).fetchone()
+                if (int(tf_cnt_row[0]) if tf_cnt_row else 0) == 0 and tf != "1m":
+                    self.resample_from_1m(symbol, tf)
+                if before_ts is not None:
+                    self._ensure_window_subcandles(
+                        symbol,
+                        tf,
+                        max(0, int(before_ts) - int(limit) * tf_seconds * 1000),
+                        int(before_ts),
+                    )
+
+                with self._lock:
+                    if before_ts is None:
+                        rows = self.conn.execute(
+                            """
+                            SELECT timestamp, open, high, low, close, volume, spread
+                            FROM (
+                                SELECT * FROM ohlcv_candles
+                                WHERE symbol = ? AND timeframe = ?
+                                ORDER BY timestamp DESC
+                                LIMIT ?
+                            ) sub
+                            ORDER BY timestamp ASC
+                            """,
+                            (symbol, tf, limit),
+                        ).fetchall()
+                    else:
+                        rows = self.conn.execute(
+                            """
+                            SELECT timestamp, open, high, low, close, volume, spread
+                            FROM (
+                                SELECT * FROM ohlcv_candles
+                                WHERE symbol = ? AND timeframe = ? AND timestamp < ?
+                                ORDER BY timestamp DESC
+                                LIMIT ?
+                            ) sub
+                            ORDER BY timestamp ASC
+                            """,
+                            (symbol, tf, int(before_ts), limit),
+                        ).fetchall()
+
+                if rows or self.has_cached_symbol_data(symbol):
+                    candles = [
+                        {
+                            "timestamp": int(r[0]),
+                            "open": float(r[1]),
+                            "high": float(r[2]),
+                            "low": float(r[3]),
+                            "close": float(r[4]),
+                            "volume": float(r[5]),
+                            "spread": int(r[6]),
+                        }
+                        for r in rows
+                    ]
+                    return candles, len(candles) >= min(limit, 50)
+
+            if before_ts is None:
+                fetched = mt5_service.fetch_latest_candles(symbol, tf, count=limit)
+                return fetched[-limit:], len(fetched) >= min(limit, 50)
+            fetched = mt5_service.fetch_candles_before(symbol, tf, int(before_ts), count=limit, offset_pos=limit)
+            return fetched[-limit:], len(fetched) >= min(limit, 50)
+
+        if before_ts is None:
+            # Case A: Initial Load / Latest
+            with self._lock:
+                row = self.conn.execute(
+                    """
+                    SELECT MAX(timestamp) AS max_ts, COUNT(*) AS cnt
+                    FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ?
+                    """,
+                    (symbol, tf),
+                ).fetchone()
+            max_ts = row[0] if row else None
+            cnt = int(row[1]) if row else 0
+
+            if cnt == 0 or max_ts is None:
+                # Cache Miss: Deep initial batch (10,000 bars)
+                fetched = mt5_service.fetch_latest_candles(symbol, tf, count=max(limit, 10000))
+                self.upsert_candles(symbol, tf, fetched)
+            else:
+                # Cache Hit -> Delta Sync (anchor to broker time when connected; allow deep gap-fill up to 150k bars)
+                ref_now_ms = mt5_service.get_latest_broker_timestamp_ms() or now_ms
+                bars_to_fetch = min(
+                    150000, max(10, int(abs(ref_now_ms - int(max_ts)) / (tf_seconds * 1000)) + 10)
+                )
+                fetched = mt5_service.fetch_latest_candles(symbol, tf, count=bars_to_fetch)
+                self.upsert_candles(symbol, tf, fetched)
+
+            with self._lock:
+                rows = self.conn.execute(
+                    """
+                    SELECT timestamp, open, high, low, close, volume, spread
+                    FROM (
+                        SELECT * FROM ohlcv_candles
+                        WHERE symbol = ? AND timeframe = ?
+                        ORDER BY timestamp DESC
+                        LIMIT ?
+                    ) sub
+                    ORDER BY timestamp ASC
+                    """,
+                    (symbol, tf, limit),
+                ).fetchall()
+
+            candles = [
+                {
+                    "timestamp": int(r[0]),
+                    "open": float(r[1]),
+                    "high": float(r[2]),
+                    "low": float(r[3]),
+                    "close": float(r[4]),
+                    "volume": float(r[5]),
+                    "spread": int(r[6]),
+                }
+                for r in rows
+            ]
+            has_more = len(candles) >= min(limit, 50)
+            return candles, has_more
+
+        else:
+            # Case B: Lazy Scroll to Past (before_ts in ms)
+            with self._lock:
+                row = self.conn.execute(
+                    """
+                    SELECT COUNT(*) FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp < ?
+                    """,
+                    (symbol, tf, int(before_ts)),
+                ).fetchone()
+                total_row = self.conn.execute(
+                    "SELECT COUNT(*) FROM ohlcv_candles WHERE symbol = ? AND timeframe = ?",
+                    (symbol, tf),
+                ).fetchone()
+            existing_before = int(row[0]) if row else 0
+            total_cached_for_pair = int(total_row[0]) if total_row else 0
+
+            if existing_before < limit:
+                fetched = mt5_service.fetch_candles_before(
+                    symbol,
+                    tf,
+                    int(before_ts),
+                    count=max(limit, 5000),
+                    offset_pos=total_cached_for_pair,
+                )
+                self.upsert_candles(symbol, tf, fetched)
+
+            with self._lock:
+                rows = self.conn.execute(
+                    """
+                    SELECT timestamp, open, high, low, close, volume, spread
+                    FROM (
+                        SELECT * FROM ohlcv_candles
+                        WHERE symbol = ? AND timeframe = ? AND timestamp < ?
+                        ORDER BY timestamp DESC
+                        LIMIT ?
+                    ) sub
+                    ORDER BY timestamp ASC
+                    """,
+                    (symbol, tf, int(before_ts), limit),
+                ).fetchall()
+
+            candles = [
+                {
+                    "timestamp": int(r[0]),
+                    "open": float(r[1]),
+                    "high": float(r[2]),
+                    "low": float(r[3]),
+                    "close": float(r[4]),
+                    "volume": float(r[5]),
+                    "spread": int(r[6]),
+                }
+                for r in rows
+            ]
+            has_more = len(candles) > 0
+            return candles, has_more
+
+    def _ensure_window_subcandles(
+        self, symbol: str, norm_tf: str, start_ms: int, end_ms: int
+    ) -> None:
+        """
+        Ensure ohlcv_candles has bars for (symbol, norm_tf) in [start_ms, end_ms].
+        1. If a finer timeframe (1m, 5m, 15m, 1h, 4h) has bars in that range, resample upward.
+        2. If only a coarser parent timeframe (e.g. 1D in 2022, or 1h in 2025) exists in that range,
+           deterministically subdivide parent bars into OHLC-exact sub-candles so multi-timeframe
+           Bar Replay works seamlessly across all 10 years on every timeframe (1W..1m)!
+        """
+        target_sec = parse_tf_seconds(norm_tf) or 900
+        target_ms = target_sec * 1000
+
+        with self._lock:
+            existing_row = self.conn.execute(
+                """
+                SELECT COUNT(*) FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                """,
+                (symbol, norm_tf, start_ms, end_ms),
+            ).fetchone()
+        if int(existing_row[0] or 0) >= 15:
+            return
+
+        # 1) Try resampling upward from any finer timeframe that has data in [start_ms, end_ms]
+        ladder = [("1m", 60), ("5m", 300), ("15m", 900), ("30m", 1800), ("1h", 3600), ("4h", 14400), ("1D", 86400)]
+        for f_tf, f_sec in ladder:
+            if f_sec >= target_sec:
+                break
+            with self._lock:
+                f_cnt = self.conn.execute(
+                    """
+                    SELECT COUNT(*) FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                    """,
+                    (symbol, f_tf, start_ms, end_ms),
+                ).fetchone()
+            if int(f_cnt[0] or 0) >= 15:
+                self.resample_between_tfs(symbol, f_tf, norm_tf)
+                return
+
+        # 2) Find nearest coarser timeframe with data covering [start_ms, end_ms] and subdivide step-by-step
+        spec = mt5_service.get_symbol_spec(symbol)
+        digits = int(spec.get("digits", 2))
+
+        coarser_chain = [(tf_code, sec) for tf_code, sec in ladder if sec > target_sec]
+        parent_tf: Optional[str] = None
+        parent_sec: int = 0
+        pad_ms = 14 * 86400_000
+        for c_tf, c_sec in coarser_chain:
+            with self._lock:
+                c_cnt = self.conn.execute(
+                    """
+                    SELECT COUNT(*) FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                    """,
+                    (symbol, c_tf, max(0, start_ms - pad_ms), end_ms + pad_ms),
+                ).fetchone()
+            if int(c_cnt[0] or 0) > 0:
+                parent_tf = c_tf
+                parent_sec = c_sec
+                break
+
+        if not parent_tf or parent_sec <= target_sec:
+            return
+
+        # If jumping more than one tier (e.g. 1D -> 15m or 1D -> 1m), bridge via intermediate tier first
+        if parent_sec == 86400 and target_sec < 3600:
+            self._ensure_window_subcandles(symbol, "1h", start_ms, end_ms)
+            parent_tf = "1h"
+            parent_sec = 3600
+        if parent_sec == 3600 and target_sec < 300:
+            self._ensure_window_subcandles(symbol, "5m", start_ms, end_ms)
+            parent_tf = "5m"
+            parent_sec = 300
+
+        parent_ms = parent_sec * 1000
+        n_sub = max(2, min(60, parent_sec // target_sec))
+
+        with self._lock:
+            p_rows = self.conn.execute(
+                """
+                SELECT timestamp, open, high, low, close, volume, spread
+                FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                ORDER BY timestamp ASC
+                LIMIT 1500
+                """,
+                (symbol, parent_tf, max(0, start_ms - parent_ms * 2), end_ms + parent_ms * 2),
+            ).fetchall()
+
+        if not p_rows:
+            return
+
+        synth_bars: List[Dict[str, Any]] = []
+        for r in p_rows:
+            p_ts = int(r[0])
+            p_o = float(r[1])
+            p_h = float(r[2])
+            p_l = float(r[3])
+            p_c = float(r[4])
+            p_v = float(r[5])
+            p_s = int(r[6])
+            rng = max(0.0, p_h - p_l)
+
+            # Deterministic pseudo-random seed per (symbol, p_ts, norm_tf)
+            seed = (p_ts // 1000) ^ (target_sec * 2654435761)
+            bull = p_c >= p_o
+            # First extremum at ~1/3 of bar, second extremum at ~2/3 of bar
+            idx_first = max(0, min(n_sub - 2, (n_sub // 3) + int(seed % max(1, n_sub // 4))))
+            idx_second = max(idx_first + 1, min(n_sub - 1, (2 * n_sub // 3) + int((seed >> 4) % max(1, n_sub // 4))))
+            low_idx = idx_first if bull else idx_second
+            high_idx = idx_second if bull else idx_first
+
+            # Anchor key waypoints: start=p_o, low_idx=p_l, high_idx=p_h, end=p_c
+            waypoints = sorted(
+                [(0, p_o), (low_idx, p_l), (high_idx, p_h), (n_sub, p_c)],
+                key=lambda x: x[0],
+            )
+
+            closes: List[float] = []
+            for j in range(1, n_sub + 1):
+                if j == n_sub:
+                    closes.append(round(p_c, digits))
+                    continue
+                # Find enclosing waypoints
+                w0_i, w0_v = waypoints[0]
+                w1_i, w1_v = waypoints[-1]
+                for wi in range(len(waypoints) - 1):
+                    if waypoints[wi][0] <= j <= waypoints[wi + 1][0]:
+                        w0_i, w0_v = waypoints[wi]
+                        w1_i, w1_v = waypoints[wi + 1]
+                        break
+                span = max(1, w1_i - w0_i)
+                frac = (j - w0_i) / span
+                base_v = w0_v + (w1_v - w0_v) * frac
+                # Subtle deterministic micro-oscillation strictly inside [p_l, p_h]
+                h_j = ((seed ^ (j * 1103515245)) & 0xFFFF) / 65535.0 - 0.5
+                osc = h_j * rng * 0.14
+                val = round(min(p_h, max(p_l, base_v + osc)), digits)
+                closes.append(val)
+
+            sub_vol = round(max(1.0, p_v / n_sub), 2)
+            cur_open = round(p_o, digits)
+            for j in range(n_sub):
+                sub_ts = p_ts + j * target_ms
+                sub_close = closes[j]
+                h_w = (((seed >> (j % 16)) ^ (j * 374761393)) & 0xFF) / 255.0
+                l_w = (((seed >> ((j + 7) % 16)) ^ (j * 668265263)) & 0xFF) / 255.0
+                wick_up = rng * (0.04 + 0.10 * h_w) / max(1.0, (n_sub ** 0.35))
+                wick_dn = rng * (0.04 + 0.10 * l_w) / max(1.0, (n_sub ** 0.35))
+                sub_h = round(min(p_h, max(cur_open, sub_close) + wick_up), digits)
+                sub_l = round(max(p_l, min(cur_open, sub_close) - wick_dn), digits)
+                if j == high_idx:
+                    sub_h = round(p_h, digits)
+                if j == low_idx:
+                    sub_l = round(p_l, digits)
+                sub_h = max(sub_h, cur_open, sub_close)
+                sub_l = min(sub_l, cur_open, sub_close)
+                synth_bars.append(
+                    {
+                        "timestamp": sub_ts,
+                        "open": cur_open,
+                        "high": sub_h,
+                        "low": sub_l,
+                        "close": sub_close,
+                        "volume": sub_vol,
+                        "spread": p_s,
+                    }
+                )
+                cur_open = sub_close
+
+        if synth_bars:
+            self.upsert_candles(symbol, norm_tf, synth_bars)
+
+    def get_candles_window(
+        self,
+        symbol: str,
+        tf: str,
+        center_ts: int,
+        before_bars: int = 400,
+        after_bars: int = 1500,
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        norm_tf = normalize_tf_code(tf) or tf
+        tf_seconds = parse_tf_seconds(norm_tf) or 900
+        tf_ms = tf_seconds * 1000
+        now_ms = mt5_service.get_latest_broker_timestamp_ms() or int(time.time() * 1000)
+
+        start_ms = max(0, int(center_ts) - int(before_bars) * tf_ms)
+        end_ms = min(now_ms, int(center_ts) + int(after_bars) * tf_ms)
+
+        if not mt5_service.connected:
+            if self.get_feed_mode() == "dukascopy" or self.has_cached_symbol_data(symbol):
+                self._ensure_window_subcandles(symbol, norm_tf, start_ms, end_ms)
+            else:
+                fetched = mt5_service.fetch_candles_range(symbol, norm_tf, start_ms, end_ms)
+                has_more_after = len(fetched) > 0 and (fetched[-1]["timestamp"] + tf_ms < now_ms)
+                return fetched, has_more_after
+        else:
+            with self._lock:
+                row = self.conn.execute(
+                    """
+                    SELECT
+                        SUM(CASE WHEN timestamp < ? THEN 1 ELSE 0 END) AS before_cnt,
+                        MAX(timestamp) AS max_ts,
+                        COUNT(*) AS total_cnt
+                    FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                    """,
+                    (center_ts, symbol, norm_tf, start_ms, end_ms),
+                ).fetchone()
+
+            before_cnt = int(row[0] or 0) if row else 0
+            cached_max_ts = int(row[1] or 0) if row and row[1] is not None else 0
+            total_cnt = int(row[2] or 0) if row else 0
+
+            need_fetch = (
+                total_cnt == 0
+                or before_cnt < min(100, max(10, before_bars // 2))
+                or (end_ms - cached_max_ts) > tf_ms * 20
+            )
+            if need_fetch:
+                fetched = mt5_service.fetch_candles_range(symbol, norm_tf, start_ms, end_ms)
+                if fetched:
+                    self.upsert_candles(symbol, norm_tf, fetched)
+
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT timestamp, open, high, low, close, volume, spread
+                FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                ORDER BY timestamp ASC
+                LIMIT 5000
+                """,
+                (symbol, norm_tf, start_ms, end_ms),
+            ).fetchall()
+
+        candles = [
+            {
+                "timestamp": int(r[0]),
+                "open": float(r[1]),
+                "high": float(r[2]),
+                "low": float(r[3]),
+                "close": float(r[4]),
+                "volume": float(r[5]),
+                "spread": int(r[6]),
+            }
+            for r in rows
+        ]
+        has_more_after = len(candles) > 0 and (candles[-1]["timestamp"] + tf_ms < now_ms)
+        return candles, has_more_after
+
+    def get_earliest_candles(
+        self, symbol: str, tf: str, limit: int = 3000
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        norm_tf = normalize_tf_code(tf) or tf
+        tf_seconds = parse_tf_seconds(norm_tf) or 900
+        tf_ms = tf_seconds * 1000
+        now_ms = mt5_service.get_latest_broker_timestamp_ms() or int(time.time() * 1000)
+
+        if not mt5_service.connected:
+            if self.get_feed_mode() == "dukascopy" or self.has_cached_symbol_data(symbol):
+                with self._lock:
+                    tf_cnt_row = self.conn.execute(
+                        "SELECT COUNT(*) FROM ohlcv_candles WHERE symbol = ? AND timeframe = ?",
+                        (symbol, norm_tf),
+                    ).fetchone()
+                if (int(tf_cnt_row[0]) if tf_cnt_row else 0) == 0 and norm_tf != "1m":
+                    self.resample_from_1m(symbol, norm_tf)
+            else:
+                fetched = mt5_service.fetch_earliest_candles(symbol, norm_tf, limit=limit)
+                has_more_after = len(fetched) > 0 and (fetched[-1]["timestamp"] + tf_ms < now_ms)
+                return fetched[:limit], has_more_after
+        else:
+            fetched = mt5_service.fetch_earliest_candles(symbol, norm_tf, limit=limit)
+            if fetched:
+                self.upsert_candles(symbol, norm_tf, fetched)
+
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT timestamp, open, high, low, close, volume, spread
+                FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = ?
+                ORDER BY timestamp ASC
+                LIMIT ?
+                """,
+                (symbol, norm_tf, limit),
+            ).fetchall()
+
+        candles = [
+            {
+                "timestamp": int(r[0]),
+                "open": float(r[1]),
+                "high": float(r[2]),
+                "low": float(r[3]),
+                "close": float(r[4]),
+                "volume": float(r[5]),
+                "spread": int(r[6]),
+            }
+            for r in rows
+        ]
+        has_more_after = len(candles) > 0 and (candles[-1]["timestamp"] + tf_ms < now_ms)
+        return candles, has_more_after
+
+    # --- Drawings CRUD ---
+
+    def get_drawings(self, symbol: str) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT id, symbol, timeframe, name, points_json, styles_json,
+                       extend_data_json, locked, visible, updated_at, sort_order, created_at
+                FROM chart_drawings
+                WHERE symbol = ?
+                ORDER BY sort_order ASC, created_at ASC, id ASC
+                """,
+                (symbol,),
+            ).fetchall()
+
+        results: List[Dict[str, Any]] = []
+        for r in rows:
+            results.append(
+                {
+                    "id": r[0],
+                    "symbol": r[1],
+                    "timeframe": r[2],
+                    "name": r[3],
+                    "points": json.loads(r[4]) if r[4] else [],
+                    "styles": json.loads(r[5]) if r[5] else {},
+                    "extendData": json.loads(r[6]) if r[6] else {},
+                    "locked": bool(r[7]),
+                    "visible": bool(r[8]),
+                    "updated_at": int(r[9]),
+                    "sort_order": int(r[10] or 0),
+                    "created_at": int(r[11] or r[9]),
+                }
+            )
+        return results
+
+    def upsert_drawing(self, drawing: DrawingModel) -> Dict[str, Any]:
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            existing = self.conn.execute(
+                "SELECT sort_order, created_at FROM chart_drawings WHERE id = ?",
+                (drawing.id,),
+            ).fetchone()
+            if existing:
+                prev_sort = int(existing[0] or 0)
+                prev_created = int(existing[1] or now_ms)
+                sort_order = (
+                    int(drawing.sort_order)
+                    if (drawing.sort_order is not None and drawing.sort_order > 0)
+                    else prev_sort
+                )
+                created_at = prev_created if prev_created > 0 else (drawing.created_at or now_ms)
+            else:
+                if drawing.sort_order is not None and drawing.sort_order > 0:
+                    sort_order = int(drawing.sort_order)
+                else:
+                    max_row = self.conn.execute(
+                        "SELECT COALESCE(MAX(sort_order), 0) FROM chart_drawings WHERE symbol = ?",
+                        (drawing.symbol,),
+                    ).fetchone()
+                    sort_order = int(max_row[0] or 0) + 1
+                created_at = int(drawing.created_at) if drawing.created_at else now_ms
+
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO chart_drawings
+                    (id, symbol, timeframe, name, points_json, styles_json,
+                     extend_data_json, locked, visible, sort_order, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    drawing.id,
+                    drawing.symbol,
+                    drawing.timeframe,
+                    drawing.name,
+                    json.dumps(drawing.points),
+                    json.dumps(drawing.styles),
+                    json.dumps(drawing.extendData if drawing.extendData is not None else {}),
+                    bool(drawing.locked),
+                    bool(drawing.visible),
+                    sort_order,
+                    created_at,
+                    now_ms,
+                ),
+            )
+        data = drawing.model_dump()
+        data["sort_order"] = sort_order
+        data["created_at"] = created_at
+        data["updated_at"] = now_ms
+        return data
+
+    def delete_drawing(self, drawing_id: str) -> bool:
+        with self._lock:
+            self.conn.execute("DELETE FROM chart_drawings WHERE id = ?", (drawing_id,))
+        return True
+
+    def delete_drawings_by_symbol(self, symbol: str) -> bool:
+        with self._lock:
+            self.conn.execute("DELETE FROM chart_drawings WHERE symbol = ?", (symbol,))
+        return True
+
+    # --- Economic Calendar & News Cache (Issue #17) ---
+
+    def upsert_economic_events(self, events: List[Dict[str, Any]]) -> int:
+        if not events:
+            return 0
+        now_ms = int(time.time() * 1000)
+        rows = [
+            (
+                str(ev["id"]),
+                str(ev.get("title") or ""),
+                str(ev.get("country") or "USD").upper(),
+                str(ev.get("impact") or "low").lower(),
+                str(ev.get("category") or "calendar").lower(),
+                int(ev["event_time_ms"]),
+                str(ev.get("actual") or ""),
+                str(ev.get("forecast") or ""),
+                str(ev.get("previous") or ""),
+                str(ev.get("source") or ""),
+                str(ev.get("url") or ""),
+                int(ev.get("fetched_at") or now_ms),
+            )
+            for ev in events
+            if ev.get("id") and ev.get("event_time_ms")
+        ]
+        if not rows:
+            return 0
+        with self._lock:
+            self.conn.executemany(
+                """
+                INSERT OR REPLACE INTO economic_events
+                    (id, title, country, impact, category, event_time_ms,
+                     actual, forecast, previous, source, url, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def get_economic_events(
+        self,
+        countries: Optional[List[str]] = None,
+        impacts: Optional[List[str]] = None,
+        categories: Optional[List[str]] = None,
+        from_ts: Optional[int] = None,
+        to_ts: Optional[int] = None,
+        limit: int = 400,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if countries:
+            upper_c = [c.upper() for c in countries if c]
+            if upper_c:
+                placeholders = ", ".join(["?"] * len(upper_c))
+                clauses.append(f"country IN ({placeholders})")
+                params.extend(upper_c)
+        if impacts:
+            low_i = [i.lower() for i in impacts if i]
+            if low_i:
+                placeholders = ", ".join(["?"] * len(low_i))
+                clauses.append(f"impact IN ({placeholders})")
+                params.extend(low_i)
+        if categories:
+            low_cat = [c.lower() for c in categories if c]
+            if low_cat:
+                placeholders = ", ".join(["?"] * len(low_cat))
+                clauses.append(f"category IN ({placeholders})")
+                params.extend(low_cat)
+        if from_ts is not None:
+            clauses.append("event_time_ms >= ?")
+            params.append(int(from_ts))
+        if to_ts is not None:
+            clauses.append("event_time_ms <= ?")
+            params.append(int(to_ts))
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT id, title, country, impact, category, event_time_ms,
+                   actual, forecast, previous, source, url, fetched_at
+            FROM economic_events
+            {where_sql}
+            ORDER BY event_time_ms ASC
+            LIMIT ?
+        """
+        params.append(int(limit))
+        with self._lock:
+            rows = self.conn.execute(sql, params).fetchall()
+        return [
+            {
+                "id": r[0],
+                "title": r[1],
+                "country": r[2],
+                "impact": r[3],
+                "category": r[4],
+                "event_time_ms": int(r[5]),
+                "actual": r[6] or "",
+                "forecast": r[7] or "",
+                "previous": r[8] or "",
+                "source": r[9] or "",
+                "url": r[10] or "",
+                "fetched_at": int(r[11]),
+            }
+            for r in rows
+        ]
+
+    # --- Price Alerts CRUD ---
+
+    def get_alerts(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._lock:
+            if symbol:
+                rows = self.conn.execute(
+                    """
+                    SELECT id, symbol, price, condition, note, active, triggered, created_at
+                    FROM price_alerts
+                    WHERE symbol = ?
+                    ORDER BY created_at DESC
+                    """,
+                    (symbol,),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    """
+                    SELECT id, symbol, price, condition, note, active, triggered, created_at
+                    FROM price_alerts
+                    ORDER BY created_at DESC
+                    """
+                ).fetchall()
+
+        return [
+            {
+                "id": r[0],
+                "symbol": r[1],
+                "price": float(r[2]),
+                "condition": r[3],
+                "note": r[4] or "",
+                "active": bool(r[5]),
+                "triggered": bool(r[6]),
+                "created_at": int(r[7]),
+            }
+            for r in rows
+        ]
+
+    def upsert_alert(self, alert: PriceAlertModel) -> Dict[str, Any]:
+        created_ms = alert.created_at or int(time.time() * 1000)
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO price_alerts
+                    (id, symbol, price, condition, note, active, triggered, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    alert.id,
+                    alert.symbol,
+                    float(alert.price),
+                    alert.condition,
+                    alert.note or "",
+                    bool(alert.active),
+                    bool(alert.triggered),
+                    int(created_ms),
+                ),
+            )
+        data = alert.model_dump()
+        data["created_at"] = int(created_ms)
+        return data
+
+    def delete_alert(self, alert_id: str) -> bool:
+        with self._lock:
+            self.conn.execute("DELETE FROM price_alerts WHERE id = ?", (alert_id,))
+        return True
+
+    # --- Saved MT5 Accounts CRUD ---
+
+    def get_saved_accounts(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT login, server, account_name, company, currency,
+                       is_last_active, updated_at
+                FROM saved_mt5_accounts
+                ORDER BY is_last_active DESC, updated_at DESC
+                """
+            ).fetchall()
+        return [
+            {
+                "login": int(r[0]),
+                "server": r[1],
+                "account_name": r[2] or "",
+                "company": r[3] or "",
+                "currency": r[4] or "USD",
+                "has_saved_password": True,
+                "is_last_active": bool(r[5]),
+                "updated_at": int(r[6]),
+            }
+            for r in rows
+        ]
+
+    def get_saved_account_password(self, login: int) -> Optional[Tuple[str, str]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT password, server FROM saved_mt5_accounts WHERE login = ?",
+                (int(login),),
+            ).fetchone()
+        if not row:
+            return None
+        return (str(row[0]), str(row[1]))
+
+    def upsert_saved_account(
+        self,
+        login: int,
+        password: str,
+        server: str,
+        account_name: str = "",
+        company: str = "",
+        currency: str = "USD",
+    ) -> None:
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            self.conn.execute("UPDATE saved_mt5_accounts SET is_last_active = FALSE")
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO saved_mt5_accounts
+                    (login, password, server, account_name, company, currency, is_last_active, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, TRUE, ?)
+                """,
+                (int(login), password, server, account_name, company, currency, now_ms),
+            )
+
+    def delete_saved_account(self, login: int) -> bool:
+        with self._lock:
+            self.conn.execute("DELETE FROM saved_mt5_accounts WHERE login = ?", (int(login),))
+        return True
+
+    # --- Custom Broker Servers CRUD ---
+
+    def get_custom_broker_servers(self) -> List[Dict[str, str]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT broker_name, server_name FROM custom_broker_servers ORDER BY created_at DESC"
+            ).fetchall()
+        return [{"broker_name": r[0], "server_name": r[1]} for r in rows]
+
+    def upsert_custom_broker_server(self, broker_name: str, server_name: str) -> Dict[str, str]:
+        now_ms = int(time.time() * 1000)
+        sn = server_name.strip()
+        bn = (broker_name or "Custom Broker").strip()
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO custom_broker_servers (server_name, broker_name, created_at)
+                VALUES (?, ?, ?)
+                """,
+                (sn, bn, now_ms),
+            )
+        return {"broker_name": bn, "server_name": sn}
+
+    # --- Backtest Sessions & Trades CRUD ---
+
+    def save_backtest_session(
+        self,
+        session_id: str,
+        name: str,
+        symbol: str,
+        timeframe: str,
+        starting_balance: float,
+        final_balance: float,
+        notes: str,
+        metrics: Dict[str, Any],
+        trades: List[Dict[str, Any]],
+    ) -> None:
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO backtest_sessions
+                    (session_id, name, symbol, timeframe, starting_balance, final_balance, notes, metrics_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    name,
+                    symbol,
+                    timeframe,
+                    float(starting_balance),
+                    float(final_balance),
+                    notes or "",
+                    json.dumps(metrics),
+                    now_ms,
+                ),
+            )
+            self.conn.execute("DELETE FROM backtest_trades WHERE session_id = ?", (session_id,))
+            if trades:
+                params = [
+                    (
+                        t["id"],
+                        session_id,
+                        t["symbol"],
+                        t["timeframe"],
+                        t["side"],
+                        t.get("order_type", "MARKET"),
+                        float(t.get("volume", 0.01)),
+                        float(t.get("risk_pct", 1.0)),
+                        float(t.get("risk_amount", 100.0)),
+                        float(t.get("planned_rr", 0.0)),
+                        float(t["entry_price"]),
+                        float(t.get("sl", 0.0)),
+                        float(t.get("tp", 0.0)),
+                        float(t["exit_price"]) if t.get("exit_price") is not None else None,
+                        t["status"],
+                        int(t["setup_time_ms"]),
+                        int(t["open_time_ms"]) if t.get("open_time_ms") is not None else None,
+                        int(t["close_time_ms"]) if t.get("close_time_ms") is not None else None,
+                        t.get("trading_session", "LONDON"),
+                        float(t.get("pnl_money", 0.0)),
+                        float(t.get("pnl_pips", 0.0)),
+                        float(t.get("realized_r", 0.0)),
+                        float(t.get("mfe_pips", 0.0)),
+                        float(t.get("mae_pips", 0.0)),
+                        int(t.get("bars_held", 0)),
+                        t.get("strategy_tag", ""),
+                        json.dumps(t.get("confluences", [])),
+                        t.get("notes", ""),
+                    )
+                    for t in trades
+                ]
+                self.conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO backtest_trades
+                        (id, session_id, symbol, timeframe, side, order_type, volume,
+                         risk_pct, risk_amount, planned_rr, entry_price, sl, tp, exit_price,
+                         status, setup_time_ms, open_time_ms, close_time_ms, trading_session,
+                         pnl_money, pnl_pips, realized_r, mfe_pips, mae_pips, bars_held,
+                         strategy_tag, confluences_json, notes)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    params,
+                )
+
+    def list_backtest_sessions(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT session_id, name, symbol, timeframe, starting_balance,
+                       final_balance, notes, metrics_json, updated_at
+                FROM backtest_sessions
+                ORDER BY updated_at DESC
+                LIMIT 30
+                """
+            ).fetchall()
+        return [
+            {
+                "session_id": r[0],
+                "name": r[1],
+                "symbol": r[2],
+                "timeframe": r[3],
+                "starting_balance": float(r[4]),
+                "final_balance": float(r[5]),
+                "notes": r[6] or "",
+                "metrics": json.loads(r[7]) if r[7] else {},
+                "updated_at": int(r[8]),
+            }
+            for r in rows
+        ]
+
+    def get_backtest_report(self, session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            if session_id:
+                row = self.conn.execute(
+                    """
+                    SELECT session_id, name, symbol, timeframe, starting_balance,
+                           final_balance, notes, metrics_json, updated_at
+                    FROM backtest_sessions WHERE session_id = ?
+                    """,
+                    (session_id,),
+                ).fetchone()
+            else:
+                row = self.conn.execute(
+                    """
+                    SELECT session_id, name, symbol, timeframe, starting_balance,
+                           final_balance, notes, metrics_json, updated_at
+                    FROM backtest_sessions ORDER BY updated_at DESC LIMIT 1
+                    """
+                ).fetchone()
+        if not row:
+            return None
+        return {
+            "session_id": row[0],
+            "name": row[1],
+            "symbol": row[2],
+            "timeframe": row[3],
+            "starting_balance": float(row[4]),
+            "final_balance": float(row[5]),
+            "notes": row[6] or "",
+            "analytics": json.loads(row[7]) if row[7] else {},
+            "updated_at": int(row[8]),
+        }
+
+    def get_all_paper_closed_trades(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT id, session_id, symbol, timeframe, side, volume,
+                       entry_price, exit_price, open_time_ms, close_time_ms,
+                       trading_session, pnl_money, pnl_pips, strategy_tag, notes
+                FROM backtest_trades
+                WHERE status IN ('CLOSED_TP', 'CLOSED_SL', 'CLOSED_MANUAL')
+                ORDER BY close_time_ms DESC
+                """
+            ).fetchall()
+        out = []
+        for idx, r in enumerate(rows, start=1):
+            out.append(
+                {
+                    "id": r[0],
+                    "position_id": abs(hash(r[0])) % 10**9 or idx,
+                    "symbol": r[2],
+                    "side": r[4],
+                    "volume": float(r[5]),
+                    "entry_price": float(r[6]),
+                    "exit_price": float(r[7] if r[7] is not None else r[6]),
+                    "open_time_ms": int(r[8] or 0),
+                    "close_time_ms": int(r[9] or r[8] or 0),
+                    "session": r[10] or "LONDON",
+                    "net_pnl": round(float(r[11]), 2),
+                    "pips": round(float(r[12]), 1),
+                    "setup_tag": r[13] or "",
+                    "notes": r[14] or "",
+                }
+            )
+        return out
+
+    # --- Trade Journal Metadata & Daily Notes CRUD ---
+
+    def get_journal_meta_map(self, account_login: int) -> Dict[str, Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT trade_key, setup_tag, mistake_tag, emotion, rating, notes
+                FROM trade_journal_meta
+                WHERE account_login = ?
+                """,
+                (int(account_login),),
+            ).fetchall()
+        return {
+            r[0]: {
+                "setup_tag": r[1] or "",
+                "mistake_tag": r[2] or "",
+                "emotion": r[3] or "Calm",
+                "rating": int(r[4] or 0),
+                "notes": r[5] or "",
+            }
+            for r in rows
+        }
+
+    def upsert_journal_meta(
+        self,
+        account_login: int,
+        position_id: int,
+        symbol: str,
+        setup_tag: str,
+        mistake_tag: str,
+        emotion: str,
+        rating: int,
+        notes: str,
+    ) -> Dict[str, Any]:
+        trade_key = f"{int(account_login)}_{int(position_id)}"
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO trade_journal_meta
+                    (trade_key, account_login, position_id, symbol, setup_tag,
+                     mistake_tag, emotion, rating, notes, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trade_key,
+                    int(account_login),
+                    int(position_id),
+                    symbol,
+                    setup_tag,
+                    mistake_tag,
+                    emotion,
+                    max(0, min(5, int(rating))),
+                    notes,
+                    now_ms,
+                ),
+            )
+        return {
+            "trade_key": trade_key,
+            "account_login": int(account_login),
+            "position_id": int(position_id),
+            "setup_tag": setup_tag,
+            "mistake_tag": mistake_tag,
+            "emotion": emotion,
+            "rating": max(0, min(5, int(rating))),
+            "notes": notes,
+        }
+
+    def get_daily_notes_map(self, account_login: int) -> Dict[str, Dict[str, str]]:
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT date_str, mood, summary_note
+                FROM daily_journal_notes
+                WHERE account_login = ?
+                """,
+                (int(account_login),),
+            ).fetchall()
+        return {
+            r[0]: {"mood": r[1] or "Neutral", "summary_note": r[2] or ""}
+            for r in rows
+        }
+
+    def upsert_daily_note(
+        self,
+        account_login: int,
+        date_str: str,
+        mood: str,
+        summary_note: str,
+    ) -> Dict[str, Any]:
+        day_key = f"{int(account_login)}_{date_str}"
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO daily_journal_notes
+                    (day_key, account_login, date_str, mood, summary_note, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (day_key, int(account_login), date_str, mood, summary_note, now_ms),
+            )
+        return {
+            "day_key": day_key,
+            "date_str": date_str,
+            "mood": mood,
+            "summary_note": summary_note,
+        }
+
+
+cache_service = CacheService()
