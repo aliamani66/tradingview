@@ -53,9 +53,15 @@ from dukascopy_service import DukascopyService
 from mt5_service import mt5_service, normalize_tf_code, parse_tf_seconds
 from news_service import NewsService
 from flagpro_service import flagpro_router
+import backtest_api
+from backtest_import_service import BacktestImportService
+from backtest_store import BacktestStore
 
 news_service = NewsService(cache_service=cache_service)
 dukascopy_service = DukascopyService(cache_service=cache_service)
+backtest_store = BacktestStore()
+backtest_import_service = BacktestImportService(backtest_store, cache_service)
+backtest_api.configure(backtest_store, backtest_import_service)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -71,6 +77,7 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down Forex Chart Backend Engine...")
     mt5_service.shutdown()
     cache_service.close()
+    backtest_store.close()
 
 
 app = FastAPI(
@@ -88,6 +95,7 @@ app.add_middleware(
 )
 
 app.include_router(flagpro_router)
+app.include_router(backtest_api.backtest_router)
 
 
 @app.get("/api/mt5/status", response_model=MT5StatusResponse)
