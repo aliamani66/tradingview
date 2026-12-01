@@ -8,7 +8,7 @@ import {
   TF_TOP_DOWN_ORDER,
 } from '../types';
 import type { EdgeBreakEvent } from './edgeBreakEngine';
-import { buildNodeIdentity, formatNodeName } from './nodeIdentity';
+import { buildNodeIdentity, formatNodeName, resolveTradeDirection } from './nodeIdentity';
 
 /**
  * Timeframes whose node-edge breaks can have a mouth (spec 6.4): both ticks on (`useAsIndepPivot` and
@@ -31,10 +31,10 @@ export function getMouthCandidateTimeframes(settings: FlagProSettings, chartTf: 
 }
 
 /**
- * Mouth (spec 6.4): for each edge-break event of a mouth parent, the lower-timeframe node that straddles
- * the broken edge price at the break time — finest timeframe first, then the formation closest to the
- * break, then the smallest box. At most one mouth per event. Returns the boxes that became a mouth;
- * the trade direction is never touched.
+ * Mouth (spec 6.4): for each mouth-edge break event of a mouth parent (top edge for a bullish parent,
+ * bottom edge for a bearish parent), the same-direction lower-timeframe node that straddles the broken
+ * edge price at the break time — finest timeframe first, then the formation closest to the break, then
+ * the smallest box. At most one mouth per event. Returns the boxes that became a mouth.
  */
 export function assignMouthLinks(params: {
   events: EdgeBreakEvent[];
@@ -54,12 +54,15 @@ export function assignMouthLinks(params: {
 
   for (const ev of events) {
     if (!parents.has(ev.parentTf)) continue;
+    const wantBull = ev.edge === 'top';
+    if ((ev.breakDir === 'up') !== wantBull) continue;
     const parentSec = FLAGPRO_TF_SECONDS[ev.parentTf];
 
     let best: FlagBoxItem | null = null;
     for (const b of boxes) {
       const sec = FLAGPRO_TF_SECONDS[b.tf];
       if (sec >= parentSec) continue;
+      if (b.isBullish !== wantBull || resolveTradeDirection(b, settings) !== wantBull) continue;
       if (!(b.bottom < ev.edgePrice && ev.edgePrice < b.top)) continue;
       // Two candles of the node's own timeframe: the break time is the bar-open time of the finest series
       const tol = 2 * sec * 1000;

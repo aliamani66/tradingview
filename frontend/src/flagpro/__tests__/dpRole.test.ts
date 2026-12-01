@@ -154,30 +154,56 @@ describe('DP role on the spec 6.1 scenario', () => {
 describe('edge-break events', () => {
   const T0 = 1_700_006_400_000;
 
-  it('an outside bar breaking both edges yields two events with the same breakTimeMs', () => {
-    // 4h parent box: top 110 at bar 2, bottom 100 at bar 5 (formation), outside bar at 8
+  it('emits only the upper-edge event for a bullish parent and only the lower-edge event for a bearish parent', () => {
+    // 4h parent box: top 110 at bar 2, bottom 100 at bar 5 (formation), outside bar at 8 breaking both edges
     const c1 = candlesFrom(T0, 60_000, [
       [105, 104], [108, 106], [110, 107], [108, 105], [104, 102],
       [103, 100], [104, 101], [106, 103], [112, 98], [107, 104],
     ]);
-    const parent = makeBox({
-      id: 'p', tf: '4h', top: 110, bottom: 100,
+    const bullParent = makeBox({
+      id: 'p_bull', tf: '4h', isBullish: true, top: 110, bottom: 100,
       topPivotTimeMs: T0 + 2 * 60_000, bottomPivotTimeMs: T0 + 5 * 60_000, formationTimeMs: T0 + 5 * 60_000,
     });
-    const events = computeEdgeBreakEvents({
-      boxes: [parent],
+    const bearParent = makeBox({
+      id: 'p_bear', tf: '4h', isBullish: false, top: 110, bottom: 100,
+      topPivotTimeMs: T0 + 2 * 60_000, bottomPivotTimeMs: T0 + 5 * 60_000, formationTimeMs: T0 + 5 * 60_000,
+    });
+
+    const bullEvents = computeEdgeBreakEvents({
+      boxes: [bullParent],
       chartCandles: c1,
       chartTf: '1',
       mtfCandles: { '1m': c1 },
       settings: DEFAULT_FLAGPRO_SETTINGS,
     });
-    expect(events).toHaveLength(2);
-    const top = events.find((e) => e.edge === 'top')!;
-    const bottom = events.find((e) => e.edge === 'bottom')!;
-    expect(top.breakTimeMs).toBe(T0 + 8 * 60_000);
-    expect(bottom.breakTimeMs).toBe(T0 + 8 * 60_000);
-    expect(top).toMatchObject({ breakDir: 'up', edgePrice: 110, legStartPrice: 100, legStartTimeMs: T0 + 5 * 60_000 });
-    expect(bottom).toMatchObject({ breakDir: 'down', edgePrice: 100, legStartPrice: 106, legStartTimeMs: T0 + 7 * 60_000 });
+    expect(bullEvents).toHaveLength(1);
+    expect(bullEvents[0]).toMatchObject({
+      parentBoxId: 'p_bull',
+      edge: 'top',
+      breakDir: 'up',
+      edgePrice: 110,
+      breakTimeMs: T0 + 8 * 60_000,
+      legStartPrice: 100,
+      legStartTimeMs: T0 + 5 * 60_000,
+    });
+
+    const bearEvents = computeEdgeBreakEvents({
+      boxes: [bearParent],
+      chartCandles: c1,
+      chartTf: '1',
+      mtfCandles: { '1m': c1 },
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+    });
+    expect(bearEvents).toHaveLength(1);
+    expect(bearEvents[0]).toMatchObject({
+      parentBoxId: 'p_bear',
+      edge: 'bottom',
+      breakDir: 'down',
+      edgePrice: 100,
+      breakTimeMs: T0 + 8 * 60_000,
+      legStartPrice: 106,
+      legStartTimeMs: T0 + 7 * 60_000,
+    });
   });
 
   it('when 5m candles start after the break time, no 5m DP is assigned and nothing throws', () => {

@@ -209,6 +209,12 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
 
         const latestInp = latestInputsRef.current;
         const curFocusId = useFlagProStore.getState().focusedBoxId;
+        const activeReplayTimeMs =
+          latestInp.replay?.isActive &&
+          !latestInp.replay.isSelectingCut &&
+          latestInp.replay.replayTimeMs > 0
+            ? latestInp.replay.replayTimeMs
+            : undefined;
         const snap = runFlagProPipeline({
           symbol: latestInp.symbol,
           chartTf: latestInp.timeframe,
@@ -219,6 +225,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
           pointSize: latestInp.pointSize,
           digits: latestInp.digits,
           focusedBoxId: curFocusId,
+          replayTimeMs: activeReplayTimeMs,
         });
 
         setFlagProPaneRenderPayload(latestInp.paneId, {
@@ -284,7 +291,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
 
     const structSig = `${paneId}|${symbol}|${timeframe}|${candles.length}|${firstCandleTs}|${lastCandleTs}|${
       replay?.isActive ? 1 : 0
-    }|${replay?.replayTimeMs ?? 0}|${digits}|${pointSize}|${
+    }|${replay?.isSelectingCut ? 1 : 0}|${replay?.replayTimeMs ?? 0}|${digits}|${pointSize}|${
       settings === useFlagProStore.getState().settings ? '' : 's'
     }`;
 
@@ -338,6 +345,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     lastCandle?.low,
     liveTick?.bid,
     replay?.isActive,
+    replay?.isSelectingCut,
     replay?.replayTimeMs,
     settings,
     digits,

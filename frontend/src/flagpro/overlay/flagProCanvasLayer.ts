@@ -292,8 +292,16 @@ export function ensureFlagProIndicatorRegistered(): void {
             box.pricePositionVsBox === 'inside' ||
             (box.distanceToLivePips !== undefined && box.distanceToLivePips <= 25);
 
-          // Ensure unmitigated proximity/live boxes reach live candle, and IP/reaction boxes reach their reacting pivot!
-          let effectiveT2Ms = box.t2Ms;
+          // Ensure unmitigated proximity/live boxes reach live candle, and unmitigated/confirm-only reaction boxes
+          // reach their reacting pivot — NEVER extend a broken (`isMitigated`) box past its break point!
+          const maxMitigatedEndTs =
+            box.isMitigated
+              ? box.mitigationTimeMs && box.mitigationTimeMs > 0
+                ? box.mitigationTimeMs
+                : box.t2Ms
+              : Number.POSITIVE_INFINITY;
+
+          let effectiveT2Ms = Math.min(box.t2Ms, maxMitigatedEndTs);
           if (
             !box.isMitigated &&
             (settings.extensionMode !== 'confirm_only' ||
@@ -304,11 +312,13 @@ export function ensureFlagProIndicatorRegistered(): void {
             effectiveT2Ms = liveCandleTs;
           }
           if (isReactedBox && box.lastReactionTimeMs! > effectiveT2Ms) {
-            effectiveT2Ms = box.lastReactionTimeMs!;
+            effectiveT2Ms = Math.min(maxMitigatedEndTs, box.lastReactionTimeMs!);
           }
           if (isIpSourceBox) {
             for (const rIp of box.reactedByIps!) {
-              if (rIp.timestampMs > effectiveT2Ms) effectiveT2Ms = rIp.timestampMs;
+              if (rIp.timestampMs > effectiveT2Ms) {
+                effectiveT2Ms = Math.min(maxMitigatedEndTs, rIp.timestampMs);
+              }
             }
           }
 
@@ -320,10 +330,10 @@ export function ensureFlagProIndicatorRegistered(): void {
             ? viewRight
             : tsToPixelX(effectiveT2Ms, candles, xAxis, barSpace);
 
-          // Give unmitigated zones reaching live bar a crisp 3.5-bar forward lip; give reacted boxes a 1.5-bar lip past the reaction candle
+          // Give unmitigated zones reaching live bar a crisp 3.5-bar forward lip; NEVER push a broken box past its break candle!
           if (!box.isMitigated && !extendInfinite && effectiveT2Ms >= liveCandleTs) {
             rawX2 = Math.max(rawX2, Math.min(viewRight - 4, liveRightPixel));
-          } else if (isReactedBox && !extendInfinite) {
+          } else if (!box.isMitigated && isReactedBox && !extendInfinite) {
             rawX2 = Math.max(
               rawX2,
               tsToPixelX(box.lastReactionTimeMs!, candles, xAxis, barSpace) +

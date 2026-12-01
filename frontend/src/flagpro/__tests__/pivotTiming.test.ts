@@ -300,15 +300,24 @@ describe('pending node -> independent pivots (spec 6.1 rule 2)', () => {
     expect(ipB.pending).toBeFalsy();
   });
 
-  it('if price goes below B before (3), the pivot and the Origin are gone', () => {
+  it('if price goes below B before (3), the bullish A->B node is gone and the broken B->bounce node is drawn at once', () => {
     const s = buildOriginScenario({ failBelowB: true });
     // While still pending, B was an independent pivot ...
     const before = runScenarioAt(s, s.tBRegistered);
     expect(before.independentPivots.some((p) => Math.abs(p.price - s.priceB) < 0.5 && p.fromBoxEdgeLock)).toBe(true);
-    // ... and once B is broken it is gone, together with the Origin label it gave [1].
+    // ... once B is broken the bullish A->B node never confirms ...
     const snap = runScenarioAt(s, s.tEnd);
-    expect(snap.independentPivots.some((p) => Math.abs(p.price - s.priceB) < 0.5 && p.fromBoxEdgeLock)).toBe(false);
-    expect(originOf(snap, s.box1.t1)?.isOInner ?? false).toBe(false);
+    expect(
+      snap.boxes.some((b) => b.tf === '4h' && b.isBullish && Math.abs(b.bottom - s.priceB) < 0.5)
+    ).toBe(false);
+    // ... and the bearish B->bounce node whose floor just broke is drawn immediately (no waiting for the next leg)
+    const bearNode = [...snap.boxes].find(
+      (b) => b.tf === '4h' && !b.isBullish && Math.abs(b.bottom - s.priceB) < 0.5
+    );
+    const bgHas = snap.independentPivots.some(
+      (p) => !p.isHigh && Math.abs(p.price - s.priceB) < 0.5 && p.fromBoxEdgeLock && !p.pending
+    );
+    expect(Boolean(bearNode) || bgHas).toBe(true);
   });
 
   it('with only one node, [1] is Origin(H4) from the pending moment', () => {

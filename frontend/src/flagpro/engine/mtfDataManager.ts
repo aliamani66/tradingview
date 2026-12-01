@@ -479,6 +479,39 @@ export async function loadMtfCandleBundle(params: {
         ipSrcOn
       );
 
+      // 2b. In Replay (or when viewing deep chart history), `raw` only covers recent bars near today.
+      // Fetch a cached historical window around `anchorEndTs` whenever `raw` lacks >= 80 bars before it!
+      const anchorEndTs = isReplay
+        ? replayTimeMs
+        : chartCandles.length > 0
+        ? chartCandles[chartCandles.length - 1].timestamp
+        : 0;
+      const minNeededBeforeTs = anchorEndTs > 0 ? anchorEndTs - tfSec * 1000 * 80 : 0;
+      if (
+        anchorEndTs > 0 &&
+        (raw.length === 0 || raw[0].timestamp > minNeededBeforeTs)
+      ) {
+        const winBefore = tf === '1m' ? 2500 : tf === '5m' ? 2000 : 1200;
+        const winAfter = isReplay ? 120 : 600;
+        const histWin = await fetchHistoricalWindowCached(
+          symbol,
+          tf,
+          anchorEndTs,
+          winBefore,
+          winAfter
+        );
+        if (histWin.length > 0) {
+          if (raw.length === 0 || histWin[histWin.length - 1].timestamp < raw[0].timestamp) {
+            raw = histWin;
+          } else {
+            const byTs = new Map<number, Candle>();
+            for (const c of histWin) byTs.set(c.timestamp, c);
+            for (const c of raw) byTs.set(c.timestamp, c);
+            raw = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+          }
+        }
+      }
+
       // Fallback: if backend returned empty and tf > chartTf, resample from chartCandles
       if (raw.length === 0 && tfSec > chartSec && chartCandles.length > 0) {
         raw = resampleCandles(chartCandles, tf);
@@ -489,16 +522,16 @@ export async function loadMtfCandleBundle(params: {
       // 3. Replay-safe slicing (Zero Look-Ahead!)
       if (isReplay) {
         const subSource =
-          replay?.subCandles && replay.subCandles.length > 0
-            ? replay.subCandles
-            : tfSec > chartSec
+          tfSec > chartSec
             ? chartCandles
+            : replay?.subCandles && replay.subCandles.length > 0
+            ? replay.subCandles
             : [];
         const subTf =
-          replay?.subCandles && replay.subCandles.length > 0
-            ? replay.stepTimeframe
-            : tfSec > chartSec
+          tfSec > chartSec
             ? chartTf
+            : replay?.subCandles && replay.subCandles.length > 0
+            ? replay.stepTimeframe
             : undefined;
         const sliced = sliceCandlesAtReplayTime(
           raw,

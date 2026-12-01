@@ -388,8 +388,15 @@ export function simulateFlagProTrades(params: {
     let entrySpreadPips = settings.estimatedSpreadPips;
     const maxBoxTimeMs = confirmTimeMs + tfMs * 60;
 
+    const boxBreakTs =
+      box.isMitigated && box.mitigationTimeMs && box.mitigationTimeMs > 0
+        ? box.mitigationTimeMs
+        : 0;
+
     for (let k = confirmIdx; k < refCandles.length; k++) {
       const c = refCandles[k];
+      // Once the box itself was broken on an earlier candle, it ended at `boxBreakTs` and cannot enter later
+      if (boxBreakTs > 0 && c.timestamp > boxBreakTs) break;
       if (departedBar < 0 && c.timestamp > maxBoxTimeMs) break;
 
       const barSpread =

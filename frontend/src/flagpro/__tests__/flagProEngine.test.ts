@@ -1116,4 +1116,141 @@ describe('FlagPro Isolated Engine Suite', () => {
     expect(m15IpSource!.selectionReason).toBe('ip_reaction_source');
     expect(m15IpSource!.passport!.causalChainText.includes('IP-H(H1)')).toBe(true);
   });
+
+  it('17. stops every box strictly at its break candle (including an immediate confirmIdx+1 break and any later S-Flip pullback) and never enters trades after the break', () => {
+    // Exact Image-2 & Image-1 structure:
+    // L0 (1990) -> P1 High (2025.5) -> P2 Low (2010) -> P3 LH (2025.0 < P1, locking P2!) -> P4 HL (2011 > P2)
+    // -> bar `confirmIdx` spikes above P1 (2028 > 2025.5) -> bar `confirmIdx + 1` sweeps below P2 (2008.5 < 2010)
+    // -> rockets to 2065 -> pulls back to 2025 (must NOT extend or trade!) -> drops to 1995 -> LH bounce at 2018 (must NOT S-Flip!).
+    const m15Candles = makeSyntheticTrendWithFlags(
+      1_700_000_000_000,
+      900_000,
+      [
+        { target: 1990, bars: 10 },   // L0 = 1990
+        { target: 2025.5, bars: 10 }, // P1 High = 2025.5 (bars 10..19)
+        { target: 2010, bars: 8 },    // P2 Low = 2010 (bars 20..27) -> Flag [2010..2025.5]
+        { target: 2024.5, bars: 8 },  // P3 LH = 2024.5 (< 2025.5, so box isn't confirmed yet, and P2 is locked!)
+        { target: 2011.5, bars: 8 },  // P4 HL = 2011.5 (> 2010, bars 36..43)
+        { target: 2022, bars: 4 },    // Approach (bars 44..47)
+        { target: 2065, bars: 14 },   // Rocket up after spike+sweep
+        { target: 2025, bars: 12 },   // Later return to 2025 (must NOT extend or trade the broken box!)
+        { target: 1995, bars: 14 },   // Drop below
+        { target: 2018, bars: 8 },    // LH retest from underneath into [2010..2025.5] (must NOT revive as S-Flip!)
+        { target: 1985, bars: 12 },
+      ],
+      2005
+    );
+
+    // Inject `confirmIdx` at bar 47 (high 2028 > P1) and `confirmIdx + 1` at bar 48 (low 2008 < P2)!
+    m15Candles[47] = {
+      ...m15Candles[47],
+      open: 2022,
+      high: 2028,
+      low: 2016,
+      close: 2024,
+    };
+    const expectedBreakTs = m15Candles[48].timestamp;
+    m15Candles[48] = {
+      ...m15Candles[48],
+      open: 2024,
+      high: 2024.5,
+      low: 2008,
+      close: 2023,
+    };
+
+    const settings: FlagProSettings = {
+      ...DEFAULT_FLAGPRO_SETTINGS,
+      smartDisplayMode: false,
+      removeOverlapping: false,
+      historyDaysBack: 0,
+      slMode: 'fixed_pips',
+      slFixedPips: 50, // Wide SL below 2008 sweep so only box-break enforcement prevents late entry!
+      slMaxPips: 500,
+      zigzag: { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, mode: 'flagpro_swing', swingBars: 3 },
+      timeframes: {
+        ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
+        '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: false, showBoxes: false },
+        '15m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'], showBoxes: true, useAsIndepPivot: false },
+        '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], showBoxes: false, useAsIndepPivot: false },
+      },
+    };
+
+    const snap = runFlagProPipeline({
+      symbol: 'XAUUSD',
+      chartTf: '15m',
+      chartCandles: m15Candles,
+      mtfCandles: { '15m': m15Candles },
+      settings,
+      pointSize: 0.01,
+      digits: 2,
+    });
+
+    const targetBox = snap.boxes.find(
+      (b) => b.tf === '15m' && b.isBullish && Math.abs(b.bottom - 2010) < 1.5 && Math.abs(b.top - 2025.5) < 1.5
+    );
+    expect(targetBox).toBeDefined();
+    expect(targetBox!.isMitigated).toBe(true);
+    expect(targetBox!.mitigationTimeMs).toBe(expectedBreakTs);
+    expect(targetBox!.t2Ms).toBe(expectedBreakTs);
+    expect(targetBox!.isFlipReaction).toBeFalsy();
+
+    // And no trade may enter on `targetBox` after `expectedBreakTs`!
+    const lateTrade = snap.allEvaluatedTrades.find(
+      (t) => t.boxId === targetBox!.id && t.entryTimeMs > expectedBreakTs
+    );
+    expect(lateTrade).toBeUndefined();
+  });
+
+  it('18. draws a frontier Flag box immediately once its floor breaks in replay/live without waiting for the next leg or swingBars candles', () => {
+    // Macro H1 trend with a clean Bearish Flag `Low (2010) -> High (2032)` whose floor (2010)
+    // breaks on the very last 5m candle, while the H1 bounce High (2032) only has 1 closed H1 bar after it
+    // (fewer than `swingBars = 3`!) and no subsequent leg exists yet.
+    const m5Candles = makeSyntheticTrendWithFlags(
+      1_700_000_000_000,
+      300_000,
+      [
+        { target: 2080, bars: 72 }, // 6 H1 bars up -> H0 = 2080
+        { target: 2010, bars: 72 }, // 6 H1 bars down -> p1 Low = 2010
+        { target: 2032, bars: 48 }, // 4 H1 bars bounce -> p2 High = 2032 (< 2080; p1=2010 now has 4 H1 bars!)
+        { target: 2006, bars: 12 }, // 1 H1 bar drop breaking strictly below 2010 (`p2` has < 3 H1 bars after it!)
+      ],
+      2040
+    );
+    const h1Candles = resampleCandles(m5Candles, '1h');
+
+    const settings: FlagProSettings = {
+      ...DEFAULT_FLAGPRO_SETTINGS,
+      smartDisplayMode: false,
+      historyDaysBack: 0,
+      zigzag: { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, mode: 'flagpro_swing', swingBars: 3 },
+      timeframes: {
+        ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
+        '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: false, showBoxes: false },
+        '1h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1h'], showBoxes: true, useAsIndepPivot: false },
+        '15m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'], showBoxes: false, useAsIndepPivot: false },
+        '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], showBoxes: false, useAsIndepPivot: false },
+      },
+    };
+
+    const snap = runFlagProPipeline({
+      symbol: 'XAUUSD',
+      chartTf: '5m',
+      chartCandles: m5Candles,
+      mtfCandles: { '1h': h1Candles, '5m': m5Candles },
+      settings,
+      pointSize: 0.01,
+      digits: 2,
+      replayTimeMs: m5Candles[m5Candles.length - 1].timestamp + 300_000,
+    });
+
+    const frontierBearH1 = snap.boxes.find(
+      (b) =>
+        b.tf === '1h' &&
+        !b.isBullish &&
+        Math.abs(b.bottom - 2010) < 2 &&
+        Math.abs(b.top - 2032) < 2
+    );
+    expect(frontierBearH1).toBeDefined();
+    expect(frontierBearH1!.confirmationTimeMs).toBeGreaterThan(frontierBearH1!.formationTimeMs);
+  });
 });

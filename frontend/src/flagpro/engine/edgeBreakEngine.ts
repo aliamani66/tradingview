@@ -65,8 +65,10 @@ function resolveParentTimeframes(settings: FlagProSettings): Set<FlagProTimefram
 
 /**
  * Builds the edge-break events: for each confirmed parent box, the first candle after its formation
- * candle that trades above `top` (edge `top`, up) and the first that trades below `bottom` (edge `bottom`, down).
- * One forward scan finds both breaks; the leg start is one bounded scan per event.
+ * candle that breaks its confirmation/mouth edge:
+ * - Bullish parent (`box.isBullish === true`): upper edge (`top`, `up`)
+ * - Bearish parent (`box.isBullish === false`): lower edge (`bottom`, `down`)
+ * One forward scan finds the mouth break; the leg start is one bounded scan per event.
  */
 export function computeEdgeBreakEvents(params: {
   boxes: FlagBoxItem[];
@@ -90,53 +92,50 @@ export function computeEdgeBreakEvents(params: {
     const searchCandles = pickSeries(series, parentSec, box.formationTimeMs);
     if (!searchCandles) continue;
 
-    // 1. First break of each edge strictly after the formation candle
-    let topBreakIdx = -1;
-    let bottomBreakIdx = -1;
+    // 1. First break of the parent node's mouth edge strictly after the formation candle:
+    //    bullish node -> upper edge (`top`), bearish node -> lower edge (`bottom`).
+    const isTop = box.isBullish;
+    const edge: 'top' | 'bottom' = isTop ? 'top' : 'bottom';
+    let breakIdx = -1;
     const startIdx = findBarIndexMs(searchCandles, box.formationTimeMs) + 1;
     for (let k = startIdx; k < searchCandles.length; k++) {
       const c = searchCandles[k];
-      if (topBreakIdx < 0 && c.high > box.top) topBreakIdx = k;
-      if (bottomBreakIdx < 0 && c.low < box.bottom) bottomBreakIdx = k;
-      if (topBreakIdx >= 0 && bottomBreakIdx >= 0) break;
-    }
-
-    const edges: Array<{ edge: 'top' | 'bottom'; idx: number }> = [];
-    if (topBreakIdx >= 0) edges.push({ edge: 'top', idx: topBreakIdx });
-    if (bottomBreakIdx >= 0) edges.push({ edge: 'bottom', idx: bottomBreakIdx });
-
-    for (const { edge, idx } of edges) {
-      const isTop = edge === 'top';
-      const breakTimeMs = searchCandles[idx].timestamp;
-      const pivotTimeMs = isTop ? box.topPivotTimeMs : box.bottomPivotTimeMs;
-
-      // 2. Leg start: furthest price against the break in [edge pivot, break candle)
-      const legCandles = pickSeries(series, parentSec, pivotTimeMs) ?? searchCandles;
-      const legFrom = findBarIndexMs(legCandles, pivotTimeMs);
-      const legTo = Math.max(legFrom, findBarIndexMs(legCandles, breakTimeMs - 1));
-      let legStartTimeMs = legCandles[legFrom].timestamp;
-      let legStartPrice = isTop ? legCandles[legFrom].low : legCandles[legFrom].high;
-      for (let k = legFrom + 1; k <= legTo; k++) {
-        const c = legCandles[k];
-        // `<=` / `>=`: on equal extremes the later one starts the leg
-        if (isTop ? c.low <= legStartPrice : c.high >= legStartPrice) {
-          legStartPrice = isTop ? c.low : c.high;
-          legStartTimeMs = c.timestamp;
-        }
+      if (isTop ? c.high > box.top : c.low < box.bottom) {
+        breakIdx = k;
+        break;
       }
-
-      events.push({
-        parentBoxId: box.id,
-        parentTf: box.tf,
-        parentTfTag: FLAGPRO_TF_LABELS[box.tf],
-        edge,
-        edgePrice: isTop ? box.top : box.bottom,
-        breakDir: isTop ? 'up' : 'down',
-        breakTimeMs,
-        legStartTimeMs,
-        legStartPrice,
-      });
     }
+    if (breakIdx < 0) continue;
+
+    const breakTimeMs = searchCandles[breakIdx].timestamp;
+    const pivotTimeMs = isTop ? box.topPivotTimeMs : box.bottomPivotTimeMs;
+
+    // 2. Leg start: furthest price against the break in [edge pivot, break candle)
+    const legCandles = pickSeries(series, parentSec, pivotTimeMs) ?? searchCandles;
+    const legFrom = Math.max(0, findBarIndexMs(legCandles, pivotTimeMs));
+    const legTo = Math.max(legFrom, findBarIndexMs(legCandles, breakTimeMs - 1));
+    let legStartTimeMs = legCandles[legFrom].timestamp;
+    let legStartPrice = isTop ? legCandles[legFrom].low : legCandles[legFrom].high;
+    for (let k = legFrom + 1; k <= legTo; k++) {
+      const c = legCandles[k];
+      // `<=` / `>=`: on equal extremes the later one starts the leg
+      if (isTop ? c.low <= legStartPrice : c.high >= legStartPrice) {
+        legStartPrice = isTop ? c.low : c.high;
+        legStartTimeMs = c.timestamp;
+      }
+    }
+
+    events.push({
+      parentBoxId: box.id,
+      parentTf: box.tf,
+      parentTfTag: FLAGPRO_TF_LABELS[box.tf],
+      edge,
+      edgePrice: isTop ? box.top : box.bottom,
+      breakDir: isTop ? 'up' : 'down',
+      breakTimeMs,
+      legStartTimeMs,
+      legStartPrice,
+    });
   }
   return events;
 }
@@ -177,6 +176,7 @@ export function assignDpLinks(params: {
       let best: FlagBoxItem | null = null;
       for (const b of tfBoxes) {
         if (b.isBullish !== wantBull) continue;
+        if (b.isOInner && settings.enableOInner && b.isOInnerBull !== wantBull) continue;
         if (Math.min(b.topPivotTimeMs, b.bottomPivotTimeMs) <= ev.legStartTimeMs) continue;
         if (b.confirmationTimeMs > ev.breakTimeMs) continue;
         if (!best || b.formationTimeMs > best.formationTimeMs) best = b;

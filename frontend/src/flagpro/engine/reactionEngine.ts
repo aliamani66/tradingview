@@ -163,7 +163,7 @@ function evaluateDirectNodeReaction(params: {
 
   const trueMitTs =
     b.mitigationTimeMs && b.mitigationTimeMs > 0 ? b.mitigationTimeMs : b.t2Ms;
-  if (b.isMitigated && trueMitTs < pivotTimeMs - tfMs * 2) {
+  if (b.isMitigated && trueMitTs < pivotTimeMs) {
     return { ok: false, score: 0, isSurgical: false };
   }
 
@@ -320,7 +320,7 @@ function buildLazyMicroPoolSlice(params: {
 /**
  * Tier 3A helper: finds a clean 1st-retest Swap / Flip reaction of an earlier broken opposite-polarity box.
  */
-function findBestFlipReaction(params: {
+function findBestFlipReaction(_params: {
   pool: FlagBoxItem[];
   activeIds: Set<string>;
   pivotPrice: number;
@@ -330,77 +330,8 @@ function findBestFlipReaction(params: {
   chartAtr14: number;
   pointSize: number;
 }): { box: FlagBoxItem; isActive: boolean } | null {
-  const {
-    pool,
-    activeIds,
-    pivotPrice,
-    pivotTimeMs,
-    pivotIsHigh,
-    refSeries,
-    chartAtr14,
-    pointSize,
-  } = params;
-
-  if (refSeries.length < 5) return null;
-  const pivotBarIdx = findBarIndexMs(refSeries, pivotTimeMs);
-  if (pivotBarIdx <= 0) return null;
-
-  let bestFlip: { box: FlagBoxItem; isActive: boolean; score: number } | null =
-    null;
-
-  for (const b of pool) {
-    const boxH = Math.max(pointSize * 2, b.top - b.bottom);
-    if (boxH > chartAtr14 * 4.2) continue;
-
-    const isBull = getEffectiveBoxBullish(b);
-    if (isBull !== pivotIsHigh) continue;
-
-    const flipBreakTs =
-      b.mitigationTimeMs && b.mitigationTimeMs > 0 ? b.mitigationTimeMs : b.t2Ms;
-    if (!b.isMitigated || flipBreakTs <= 0) continue;
-
-    const tfMs = FLAGPRO_TF_SECONDS[b.tf] * 1000;
-    if (pivotTimeMs <= flipBreakTs + tfMs) continue;
-
-    const insideBrokenZone = pivotIsHigh
-      ? pivotPrice >= b.bottom && pivotPrice <= b.top
-      : pivotPrice <= b.top && pivotPrice >= b.bottom;
-    if (!insideBrokenZone) continue;
-
-    const checkStartIdx = Math.max(
-      0,
-      findBarIndexMs(refSeries, flipBreakTs + tfMs * 2)
-    );
-    const checkEndIdx = findBarIndexMs(refSeries, pivotTimeMs - tfMs * 2);
-    if (checkStartIdx <= 0 && flipBreakTs < refSeries[0].timestamp) continue;
-
-    let touchedEarlier = false;
-    for (let k = checkStartIdx; k <= checkEndIdx && k < pivotBarIdx; k++) {
-      const c = refSeries[k];
-      if (c.timestamp <= flipBreakTs + tfMs * 2) continue;
-      if (c.timestamp >= pivotTimeMs - tfMs * 2) break;
-      if (pivotIsHigh && c.high >= b.bottom) {
-        touchedEarlier = true;
-        break;
-      }
-      if (!pivotIsHigh && c.low <= b.top) {
-        touchedEarlier = true;
-        break;
-      }
-    }
-    if (touchedEarlier) continue;
-
-    const score =
-      70 +
-      getReactionRoleWeight(b) +
-      (FINER_TF_BONUS[b.tf] || 0) * 0.5;
-    const isActive = activeIds.has(b.id);
-    if (!bestFlip || score > bestFlip.score) {
-      bestFlip = { box: b, isActive, score };
-    }
-  }
-
-  return bestFlip ? { box: bestFlip.box, isActive: bestFlip.isActive } : null;
+  // Broken boxes terminate strictly at their mitigation break candle and must never be revived as S-Flip reactions
+  return null;
 }
 
 /**

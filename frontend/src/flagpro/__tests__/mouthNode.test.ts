@@ -225,18 +225,36 @@ describe('assignMouthLinks', () => {
     expect(out[0].nodeTypeKey).toBe('M1 Mouth(D1) BU');
   });
 
-  it('being a mouth does not change the trade direction', () => {
-    const box = node('be', '5m', 99, 101, -20, 5, {
+  it('requires the mouth node to have the same direction as the parent node break', () => {
+    const oppositeM1 = node('m1_be', '1m', 99.5, 100.5, -3, 1, {
       isBullish: false,
+    });
+    expect(assignMouthLinks({ events: [topEvent], boxes: [oppositeM1], settings, chartTf: '5m' })).toEqual([]);
+
+    // When an opposite-direction M1 and a same-direction M5 both straddle the upper edge, the bullish M5 wins
+    const sameM5 = node('m5_bu', '5m', 99, 101, -15, 5, {
+      isBullish: true,
       isOInner: true,
-      isOInnerBull: false,
+      isOInnerBull: true,
       originSourceTfTag: 'H4',
     });
-    const out = assignMouthLinks({ events: [topEvent], boxes: [box], settings, chartTf: '5m' });
-    expect(out).toHaveLength(1);
-    expect(out[0].identity!.isBullish).toBe(false);
-    expect(out[0].nodeTypeKey).toBe('M5 Origin(H4)+Mouth(H4) BE');
-    expect(formatNodeName(buildNodeIdentity(out[0], settings), { showRefTf: true })).toBe('M5 Origin(H4)+Mouth(H4) BE');
+    const out = assignMouthLinks({ events: [topEvent], boxes: [oppositeM1, sameM5], settings, chartTf: '5m' });
+    expect(out.map((b) => b.id)).toEqual(['m5_bu']);
+    expect(out[0].identity!.isBullish).toBe(true);
+    expect(out[0].nodeTypeKey).toBe('M5 Origin(H4)+Mouth(H4) BU');
+    expect(formatNodeName(buildNodeIdentity(out[0], settings), { showRefTf: true })).toBe('M5 Origin(H4)+Mouth(H4) BU');
+
+    // Bearish mirror on the lower edge: only a bearish child node becomes a mouth
+    const bottomEvent: EdgeBreakEvent = {
+      ...topEvent,
+      edge: 'bottom',
+      breakDir: 'down',
+    };
+    const bullOnBottom = node('m1_bu', '1m', 99.5, 100.5, -3, 1, { isBullish: true });
+    const bearOnBottom = node('m5_be', '5m', 99, 101, -15, 5, { isBullish: false });
+    const bearOut = assignMouthLinks({ events: [bottomEvent], boxes: [bullOnBottom, bearOnBottom], settings, chartTf: '5m' });
+    expect(bearOut.map((b) => b.id)).toEqual(['m5_be']);
+    expect(bearOut[0].nodeTypeKey).toBe('M5 Mouth(H4) BE');
   });
 });
 

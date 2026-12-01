@@ -1,6 +1,7 @@
 import { Candle, getTimeframeSeconds } from '../../types/chart';
 import {
   DEFAULT_FLAGPRO_SETTINGS,
+  FLAGPRO_TF_SECONDS,
   FlagBoxItem,
   FlagProComputedSnapshot,
   FlagProSettings,
@@ -79,6 +80,7 @@ export function runFlagProPipeline(params: {
   digits: number;
   focusedBoxId?: string | null;
   lastBarClosed?: boolean;
+  replayTimeMs?: number;
 }): FlagProComputedSnapshot {
   const {
     symbol,
@@ -91,6 +93,7 @@ export function runFlagProPipeline(params: {
     digits,
     focusedBoxId = null,
     lastBarClosed = false,
+    replayTimeMs,
   } = params;
 
   if (!settings.enabled || chartCandles.length < 5) {
@@ -175,7 +178,16 @@ export function runFlagProPipeline(params: {
 
     if (tfSeries.length < 5) continue;
 
-    const pivots = buildAlternatingPivots(tfSeries, settings.zigzag, safePoint, { lastBarClosed });
+    const tfLastBarClosed =
+      lastBarClosed ||
+      (replayTimeMs !== undefined &&
+        replayTimeMs > 0 &&
+        tfSeries[tfSeries.length - 1].timestamp + FLAGPRO_TF_SECONDS[tf] * 1000 <=
+          replayTimeMs);
+
+    const pivots = buildAlternatingPivots(tfSeries, settings.zigzag, safePoint, {
+      lastBarClosed: tfLastBarClosed,
+    });
     pivotsByTf[tf] = pivots;
 
     if (

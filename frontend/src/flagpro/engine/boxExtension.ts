@@ -122,10 +122,15 @@ export function applyForwardExtensionAndSwaps(params: {
     const box = boxes[b];
     const tfSec = FLAGPRO_TF_SECONDS[box.tf];
     const isBull = getEffectiveBoxBullish(box);
-    const startSearchTimeMs = box.t2Ms;
+    const confirmTs =
+      box.confirmationTimeMs > 0 ? box.confirmationTimeMs : box.formationTimeMs;
+    const startSearchTimeMs = confirmTs;
     const breakPrice = isBull ? box.bottom : box.top;
 
-    let cursorTs = box.t2Ms > 0 ? box.t2Ms : box.formationTimeMs;
+    // Start scanning strictly after the confirmation candle itself (NOT `box.t2Ms`, which is
+    // `confirmIdx + 1` and would otherwise skip a break on the very next candle after confirmation!).
+    let cursorTs = confirmTs;
+    let resolvedFineConfirm = false;
     let isBroken = false;
     let breakTimeMs = globalLiveTimeMs || box.t2Ms;
     let brokenStrictlyBeforeLive = false;
@@ -137,6 +142,28 @@ export function applyForwardExtensionAndSwaps(params: {
       if (!series || series.length === 0) return false;
       const lastBarTs = series[series.length - 1].timestamp;
       if (lastBarTs <= cursorTs) return false;
+
+      // If `confirmTs` came from a coarser HTF bar (e.g. `1h` open `10:00`) and we are now scanning
+      // a finer series (`15m`/`5m`/`1m`) covering `[confirmTs, confirmTs + tfSec * 1000)`, advance
+      // `cursorTs` to the exact sub-bar that first confirmed the box so earlier pre-breakout sub-bars
+      // inside that same HTF candle are not treated as post-confirmation breaks.
+      if (!resolvedFineConfirm && series.length >= 2) {
+        const approxSeriesStepMs = Math.max(1, series[1].timestamp - series[0].timestamp);
+        const boxTfMs = tfSec * 1000;
+        if (approxSeriesStepMs < boxTfMs && series[0].timestamp <= confirmTs + boxTfMs) {
+          const cFrom = Math.max(0, findBarIndexMs(series, Math.max(box.formationTimeMs, confirmTs)));
+          for (let m = cFrom; m < series.length; m++) {
+            const sb = series[m];
+            if (sb.timestamp >= confirmTs + boxTfMs) break;
+            if (sb.timestamp <= box.formationTimeMs) continue;
+            if (box.isBullish ? sb.high > box.top : sb.low < box.bottom) {
+              if (sb.timestamp > cursorTs) cursorTs = sb.timestamp;
+              break;
+            }
+          }
+          resolvedFineConfirm = true;
+        }
+      }
 
       let startIdx = findBarIndexMs(series, cursorTs);
       if (startIdx < 0) startIdx = 0;

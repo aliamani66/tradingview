@@ -1,4 +1,4 @@
-import { Candle, getTimeframeSeconds } from '../../types/chart';
+﻿import { Candle, getTimeframeSeconds } from '../../types/chart';
 import {
   FLAGPRO_TF_LABELS,
   FLAGPRO_TF_SECONDS,
@@ -10,6 +10,87 @@ import {
 import { extendBoxBackward, findBreakoutConfirmation } from './boxExtension';
 import { IndependentPivotRegistry } from './independentPivots';
 import { findBarIndexMs, resolveExactPivotOnCandles } from './pivotTimeMapper';
+
+/**
+ * Frontier breakout recovery (live / replay right edge only).
+ *
+ * The zigzag registers a pivot only after `swingBars` closed candles of its own timeframe. A node
+ * whose newest pivot `p2` is that recent is therefore invisible, even when price has ALREADY broken
+ * the node's other edge (`p1`) and confirmed it. This adds `p2` as soon as the break happened, so the
+ * box is drawn at the break instead of waiting for the next leg.
+ *
+ * Only `p1` = the last registered pivot and `p2` = the extreme of the still-unregistered tail are
+ * considered, and the leg must still pass `isValidFlagLeg`.
+ */
+function buildPivotsWithFrontierBreakoutRecovery(params: {
+  pivots: ZigZagPivot[];
+  tf: FlagProTimeframe;
+  tfCandles: Candle[];
+  chartCandles: Candle[];
+  canMapToChart: boolean;
+  ipRegistry: IndependentPivotRegistry;
+  pointSize: number;
+  swingBars: number;
+}): ZigZagPivot[] {
+  const { pivots, tf, tfCandles, chartCandles, canMapToChart, ipRegistry, pointSize, swingBars } = params;
+  const confirmed = pivots.filter((p) => p.confirmed);
+  const n = tfCandles.length;
+  if (confirmed.length < 2 || n < 3) return pivots;
+
+  const last = confirmed[confirmed.length - 1];
+  if (last.lockedByHTF && last.lockedByHTF.length > 0) return pivots;
+  if (last.barIndex >= n - 1) return pivots;
+
+  const tfSec = FLAGPRO_TF_SECONDS[tf];
+  const fine =
+    canMapToChart && last.timestampMs >= chartCandles[0].timestamp - tfSec * 1000
+      ? chartCandles
+      : tfCandles;
+
+  const exactP1 = resolveExactPivotOnCandles(last.timestampMs, tf, last.price, last.isHigh, fine, pointSize);
+  const fromIdx = exactP1.barIndex >= 0 ? exactP1.barIndex : findBarIndexMs(fine, exactP1.timestampMs);
+  if (fromIdx < 0 || fromIdx >= fine.length - 2) return pivots;
+
+  // p1 Low  -> bounce to the highest high -> a later candle breaks below p1 (bearish node)
+  // p1 High -> pullback to the lowest low -> a later candle breaks above p1 (bullish node)
+  const wantHighP2 = !last.isHigh;
+  let extPrice = exactP1.exactPrice;
+  let extIdx = -1;
+  let broke = false;
+  for (let k = fromIdx + 1; k < fine.length; k++) {
+    const c = fine[k];
+    const breaksP1 = wantHighP2 ? c.low < exactP1.exactPrice : c.high > exactP1.exactPrice;
+    if (breaksP1) {
+      broke = extIdx >= 0;
+      break;
+    }
+    if (wantHighP2 ? c.high > extPrice : c.low < extPrice) {
+      extPrice = wantHighP2 ? c.high : c.low;
+      extIdx = k;
+    }
+  }
+  if (!broke) return pivots;
+
+  const p2TfIdx = findBarIndexMs(tfCandles, fine[extIdx].timestamp);
+  if (p2TfIdx <= last.barIndex) return pivots;
+  // Only the zone the zigzag cannot have registered yet (fewer than `swingBars` closed candles after it)
+  if (p2TfIdx < n - 1 - (Math.max(1, swingBars) + 1)) return pivots;
+
+  const p2: ZigZagPivot = {
+    barIndex: p2TfIdx,
+    timestampMs: tfCandles[p2TfIdx].timestamp,
+    price: extPrice,
+    isHigh: wantHighP2,
+    label: wantHighP2 ? 'H' : 'L',
+    confirmed: true,
+  };
+  const probe = [p2];
+  ipRegistry.applyHtfLocksToLowerTimeframePivots(probe, tf, tfCandles);
+
+  const lastIdx = pivots.lastIndexOf(last);
+  const out = [...pivots.slice(0, lastIdx + 1).map((p) => ({ ...p })), probe[0]];
+  return isValidFlagLeg(out.length - 2, out) ? out : pivots;
+}
 
 /**
  * Evaluates whether leg `(pivots[idx], pivots[idx + 1])` is a valid corrective pullback Flag leg:
@@ -52,7 +133,7 @@ export function isValidFlagLeg(idx: number, pivots: ZigZagPivot[]): boolean {
   }
 
   // 1. Corrective Drop in Uptrend (High -> Low):
-  // Standard Flag (`p2.price > prevL`) OR Engulfing Next Flag (`گره بعدی دربرگیرنده`) where `p1 >= prevH`,
+  // Standard Flag (`p2.price > prevL`) OR Engulfing Next Flag (`Ú¯Ø±Ù‡ Ø¨Ø¹Ø¯ÛŒ Ø¯Ø±Ø¨Ø±Ú¯ÛŒØ±Ù†Ø¯Ù‡`) where `p1 >= prevH`,
   // `p2` sweeps `prevL` (engulfing the earlier internal flag!) while holding strictly above the wave's origin Low!
   if (p1.isHigh && !p2.isHigh) {
     if (prevL > 0 && p2.price > prevL) return true;
@@ -78,7 +159,7 @@ export function isValidFlagLeg(idx: number, pivots: ZigZagPivot[]): boolean {
   }
 
   // 2. Corrective Rally in Downtrend (Low -> High):
-  // Standard Flag (`p2.price < prevH`) OR Engulfing Next Flag (`گره بعدی دربرگیرنده`) where `p1 <= prevL`,
+  // Standard Flag (`p2.price < prevH`) OR Engulfing Next Flag (`Ú¯Ø±Ù‡ Ø¨Ø¹Ø¯ÛŒ Ø¯Ø±Ø¨Ø±Ú¯ÛŒØ±Ù†Ø¯Ù‡`) where `p1 <= prevL`,
   // `p2` sweeps `prevH` (engulfing the earlier internal flag!) while holding strictly below the wave's origin High!
   if (!p1.isHigh && p2.isHigh) {
     if (prevH > 0 && p2.price < prevH) return true;
@@ -131,7 +212,7 @@ export function detectTimeframeFlagBoxes(params: {
 }): FlagBoxItem[] {
   const {
     tf,
-    pivots,
+    pivots: rawPivots,
     tfCandles,
     chartCandles,
     chartTf,
@@ -143,14 +224,37 @@ export function detectTimeframeFlagBoxes(params: {
     segmentIdx,
   } = params;
 
-  const count = pivots.length;
-  if (count < 2 || tfCandles.length < 3) return [];
+  if (rawPivots.length < 2 || tfCandles.length < 3) return [];
 
   const tfCfg = settings.timeframes[tf];
   if (!tfCfg) return [];
 
+  const chartSec = getTimeframeSeconds(chartTf);
+  const tfSec = FLAGPRO_TF_SECONDS[tf];
+  const canMapToChart =
+    chartCandles.length > 0 && chartSec <= tfSec;
+
   // Step 0: Mark pivots locked by higher-timeframe boxes (`useAsIndepPivot`)
-  ipRegistry.applyHtfLocksToLowerTimeframePivots(pivots, tf, tfCandles);
+  ipRegistry.applyHtfLocksToLowerTimeframePivots(rawPivots, tf, tfCandles);
+
+  // Step 0b: At the live/replay right edge, immediately recover a Flag leg whose floor/ceiling has
+  // ALREADY broken without waiting for `swingBars` future HTF bars or the next leg to finish!
+  const pivots =
+    segmentIdx === undefined
+      ? buildPivotsWithFrontierBreakoutRecovery({
+          pivots: rawPivots,
+          tf,
+          tfCandles,
+          chartCandles,
+          canMapToChart,
+          ipRegistry,
+          pointSize,
+          swingBars: settings.zigzag.swingBars,
+        })
+      : rawPivots;
+
+  const count = pivots.length;
+  if (count < 2) return [];
 
   // Step 1: Identify candidate Flag legs & mark which pivots belong to boxes
   const isLegBox = new Array<boolean>(count).fill(false);
@@ -163,11 +267,6 @@ export function detectTimeframeFlagBoxes(params: {
       pivotInBox[i + 1] = true;
     }
   }
-
-  const chartSec = getTimeframeSeconds(chartTf);
-  const tfSec = FLAGPRO_TF_SECONDS[tf];
-  const canMapToChart =
-    chartCandles.length > 0 && chartSec <= tfSec;
 
   const resolvePivotExact = (p: ZigZagPivot) => {
     if (
@@ -439,7 +538,7 @@ export function detectTimeframeFlagBoxes(params: {
         const r2 = interH / h2; // Fraction of newer `b2` covered by earlier `b1`
 
         if (r1 > thresh || r2 > thresh) {
-          // RTM Engulfing Rule: If newer box `b2` (`گره بعدی`) encompasses/covers `>= thresh` of `b1`
+          // RTM Engulfing Rule: If newer box `b2` (`Ú¯Ø±Ù‡ Ø¨Ø¹Ø¯ÛŒ`) encompasses/covers `>= thresh` of `b1`
           // (and is at least ~92% as tall or taller), `b2` absorbed `b1` => `b2` MUST replace `b1`!
           const b2EncompassesB1 = r1 > thresh && h2 >= h1 * 0.92;
 
@@ -475,7 +574,7 @@ export function detectTimeframeFlagBoxes(params: {
     survivingBoxes = survivingBoxes.filter((_, idx) => !removed.has(idx));
   }
 
-  // Step 5: NEW RULE — If `useAsIndepPivot` checkbox is checked on this timeframe (e.g. `4h` or `1h`),
+  // Step 5: NEW RULE â€” If `useAsIndepPivot` checkbox is checked on this timeframe (e.g. `4h` or `1h`),
   // OR another timeframe explicitly requested this TF as its `originIpSource`,
   // register the Top & Bottom pivots of every surviving confirmed box as Locked Independent Pivots!
   if (tfCfg.useAsIndepPivot || forceRegisterBoxEdgesAsIp) {
