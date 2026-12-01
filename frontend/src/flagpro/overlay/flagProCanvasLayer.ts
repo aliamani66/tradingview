@@ -284,6 +284,7 @@ export function ensureFlagProIndicatorRegistered(): void {
             box.selectionReason === 'proximity_radar' ||
             box.selectionReason === 'both';
           const isReactedBox = Boolean(box.hasReaction && box.lastReactionTimeMs);
+          const isMouthBox = Boolean(box.mouthLinks && box.mouthLinks.length > 0);
           const extendInfinite =
             settings.extensionMode === 'live_infinite' && !box.isMitigated;
 
@@ -368,12 +369,14 @@ export function ensureFlagProIndicatorRegistered(): void {
           ctx.strokeStyle = strokeColor;
           ctx.lineWidth = isFocused
             ? 2.8
+            : isMouthBox
+            ? Math.max(2, box.drawWidth)
             : isIpSourceBox || isReactedBox
             ? Math.max(1.8, box.drawWidth)
             : box.drawWidth;
           applyDashStyle(
             ctx,
-            isFocused
+            isFocused || isMouthBox
               ? 'solid'
               : (isIpSourceBox || isReactedBox) && box.drawStyle === 'dotted'
               ? 'dashed'
@@ -439,9 +442,9 @@ export function ensureFlagProIndicatorRegistered(): void {
               ? 'bold 10.5px "Segoe UI", Tahoma, sans-serif'
               : '600 9.5px "Segoe UI", Tahoma, sans-serif';
 
-            const baseLbl = box.isFlipReaction
-              ? `${box.tfTag} [S-Flip · ${box.conciseRoleTag}]`
-              : box.displayLabel;
+            const baseLbl =
+              (isMouthBox ? '◈ ' : '') +
+              (box.isFlipReaction ? `S-Flip ${box.displayLabel}` : box.displayLabel);
 
             let labelText = baseLbl;
             if (isIpSourceBox) {
@@ -553,20 +556,29 @@ export function ensureFlagProIndicatorRegistered(): void {
 
           const clr = ip.isHigh ? settings.indepHighColor : settings.indepLowColor;
 
-          // Outer glow halo
-          ctx.beginPath();
-          ctx.fillStyle = hexToRgba(clr, 0.25);
-          ctx.arc(x, cy, r + 3, 0, Math.PI * 2);
-          ctx.fill();
+          if (ip.pending) {
+            // Pending-node pivot: hollow circle (stroke only)
+            ctx.beginPath();
+            ctx.strokeStyle = clr;
+            ctx.lineWidth = 1.5;
+            ctx.arc(x, cy, r, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            // Outer glow halo
+            ctx.beginPath();
+            ctx.fillStyle = hexToRgba(clr, 0.25);
+            ctx.arc(x, cy, r + 3, 0, Math.PI * 2);
+            ctx.fill();
 
-          // Core circle
-          ctx.beginPath();
-          ctx.fillStyle = clr;
-          ctx.arc(x, cy, r, 0, Math.PI * 2);
-          ctx.fill();
+            // Core circle
+            ctx.beginPath();
+            ctx.fillStyle = clr;
+            ctx.arc(x, cy, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
 
           if (settings.showIndepPivotLabels) {
-            const tag = `IP-${ip.isHigh ? 'H' : 'L'} (${ip.tfTags.join('/')})`;
+            const tag = `IP-${ip.isHigh ? 'H' : 'L'} (${ip.tfTags.join('/')})${ip.pending ? '?' : ''}`;
             ctx.font = 'bold 9.5px "Segoe UI", Tahoma, sans-serif';
             ctx.fillStyle = clr;
             ctx.textAlign = 'center';
@@ -703,7 +715,7 @@ export function ensureFlagProIndicatorRegistered(): void {
           ctx.textAlign = 'left';
           ctx.textBaseline = 'bottom';
           ctx.fillText(
-            `${tr.isGoldenKing ? '👑 ' : ''}${tr.isBuy ? 'BUY' : 'SELL'} @ ${tr.entryPrice.toFixed(digits)} [${tr.roleTag}]`,
+            `${tr.isGoldenKing ? '👑 ' : ''}${tr.isBuy ? 'BUY' : 'SELL'} @ ${tr.entryPrice.toFixed(digits)} [${tr.nodeName ?? tr.roleTag}]`,
             x1 + 4,
             yEntry - 2
           );

@@ -56,6 +56,7 @@ const ROLE_CHIPS: Array<{ key: keyof BoxRoleVisibility; label: string; color: st
   { key: 'ls', label: 'LS', color: '#32cd32' },
   { key: 'rs', label: 'RS', color: '#1e90ff' },
   { key: 'swap', label: 'Swap', color: '#00ffff' },
+  { key: 'dp', label: 'DP', color: '#b388ff' },
   { key: 'flag', label: 'Flag', color: '#94a3b8' },
 ];
 
@@ -315,8 +316,9 @@ export const FlagProSidebarPanel: React.FC = () => {
               {/* Matrix Header */}
               <div className="grid grid-cols-12 items-center px-1.5 text-[10px] text-[#787b86] font-semibold">
                 <span className="col-span-3">تایم‌فریم</span>
-                <span className="col-span-3 text-center">رسم باکس</span>
-                <span className="col-span-4 text-center text-[#ff9800]">پیوت مستقل</span>
+                <span className="col-span-2 text-center">رسم باکس</span>
+                <span className="col-span-3 text-center text-[#ff9800]">پیوت مستقل</span>
+                <span className="col-span-2 text-center text-[#ffd54f]">دهانه</span>
                 <span className="col-span-2 text-left">خط</span>
               </div>
 
@@ -371,7 +373,7 @@ export const FlagProSidebarPanel: React.FC = () => {
                           </button>
                         </div>
 
-                        <div className="col-span-3 flex justify-center">
+                        <div className="col-span-2 flex justify-center">
                           <input
                             type="checkbox"
                             checked={row.showBoxes}
@@ -382,7 +384,7 @@ export const FlagProSidebarPanel: React.FC = () => {
                           />
                         </div>
 
-                        <div className="col-span-4 flex justify-center">
+                        <div className="col-span-3 flex justify-center">
                           <input
                             type="checkbox"
                             checked={row.useAsIndepPivot}
@@ -392,6 +394,23 @@ export const FlagProSidebarPanel: React.FC = () => {
                               })
                             }
                             className="w-3.5 h-3.5 accent-[#ff9800] cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="col-span-2 flex justify-center">
+                          <input
+                            type="checkbox"
+                            checked={row.showMouth && row.useAsIndepPivot}
+                            disabled={!row.useAsIndepPivot}
+                            onChange={(e) =>
+                              updateTimeframe(tf, { showMouth: e.target.checked })
+                            }
+                            title={
+                              row.useAsIndepPivot
+                                ? 'دهانه: گره تایم پایین‌تر که لبه شکسته‌شده این تایم را در لحظه شکست می‌پوشاند'
+                                : 'برای فعال شدن دهانه، پیوت مستقل همین تایم‌فریم را روشن کنید'
+                            }
+                            className="w-3.5 h-3.5 accent-[#ffd54f] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           />
                         </div>
 
@@ -445,7 +464,7 @@ export const FlagProSidebarPanel: React.FC = () => {
                             </div>
                           </div>
 
-                          {/* 5 Named Role Toggle Pills */}
+                          {/* 6 Named Role Toggle Pills */}
                           <div className="flex flex-wrap gap-1" dir="ltr">
                             {ROLE_CHIPS.map((chip) => {
                               const active = Boolean(roles[chip.key]);
@@ -1088,7 +1107,7 @@ export const FlagProSidebarPanel: React.FC = () => {
                                 dir="ltr"
                                 className="truncate text-[10.5px] font-medium text-white"
                               >
-                                {tr.tfTag} {tr.conciseRole}
+                                {tr.nodeName ?? `${tr.tfTag} ${tr.conciseRole}`}
                               </span>
                             </div>
                             <span
@@ -1424,6 +1443,34 @@ export const FlagProSidebarPanel: React.FC = () => {
                   className="w-3.5 h-3.5 accent-[#e040fb]"
                 />
               </label>
+
+              <div className="flex items-center justify-between">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.enableDP}
+                    onChange={(e) => updateSettings({ enableDP: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[#b388ff]"
+                  />
+                  <span>نقش DP (آخرین گره قبل از شکست یال تایم بالا)</span>
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="color"
+                    value={settings.dpBullColor}
+                    onChange={(e) => updateSettings({ dpBullColor: e.target.value })}
+                    title="رنگ DP صعودی"
+                    className="w-3.5 h-3.5 rounded cursor-pointer bg-transparent border-0 p-0"
+                  />
+                  <input
+                    type="color"
+                    value={settings.dpBearColor}
+                    onChange={(e) => updateSettings({ dpBearColor: e.target.value })}
+                    title="رنگ DP نزولی"
+                    className="w-3.5 h-3.5 rounded cursor-pointer bg-transparent border-0 p-0"
+                  />
+                </div>
+              </div>
             </div>
           )}
         </div>

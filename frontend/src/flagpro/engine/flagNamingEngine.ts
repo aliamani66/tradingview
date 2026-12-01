@@ -12,6 +12,7 @@ import {
   RSOriginLineItem,
   TF_TOP_DOWN_ORDER,
 } from '../types';
+import { buildNodeIdentity, formatNodeName, resolveTradeDirection } from './nodeIdentity';
 import { findBarIndexMs } from './pivotTimeMapper';
 
 /**
@@ -27,14 +28,36 @@ export function doesBoxPassRoleFilter(
   const hasLS = box.isPreIP;
   const hasRS = box.isBOFlag;
   const hasSwap = box.isSwap;
-  const isPlainFlag = !hasOrigin && !hasLS && !hasRS && !hasSwap;
+  const hasDP = Boolean(box.dpLinks?.length);
+  const isPlainFlag = !hasOrigin && !hasLS && !hasRS && !hasSwap && !hasDP;
 
   if (hasOrigin && roles.origin) return true;
   if (hasLS && roles.ls) return true;
   if (hasRS && roles.rs) return true;
   if (hasSwap && roles.swap) return true;
+  if (hasDP && roles.dp) return true;
   if (isPlainFlag && roles.flag) return true;
   return false;
+}
+
+/**
+ * Higher timeframes whose nodes anchor `Origin` / `LS` / DP on `tf` (from `originIpSource` only):
+ * the explicit timeframe, or every checked `useAsIndepPivot` higher timeframe for `'auto_htf'`.
+ * `[]` for `'self'` and for `'auto_htf'` with no checked higher timeframe.
+ */
+export function resolveAnchorTimeframes(
+  tf: FlagProTimeframe,
+  settings: FlagProSettings
+): FlagProTimeframe[] {
+  const mode = settings.timeframes[tf]?.originIpSource ?? 'auto_htf';
+  if (mode === 'self') return [];
+  if (mode !== 'auto_htf') return [mode];
+  const curSec = FLAGPRO_TF_SECONDS[tf];
+  return TF_TOP_DOWN_ORDER.filter(
+    (candTf) =>
+      FLAGPRO_TF_SECONDS[candTf] > curSec &&
+      settings.timeframes[candTf]?.useAsIndepPivot
+  );
 }
 
 /**
@@ -55,7 +78,6 @@ function resolveAnchorIpsForTimeframe(
 } {
   const tfCfg = settings.timeframes[tf];
   const mode = tfCfg?.originIpSource ?? 'auto_htf';
-  const curSec = FLAGPRO_TF_SECONDS[tf];
 
   if (mode === 'self') {
     const selfIps = indepPivots
@@ -83,11 +105,7 @@ function resolveAnchorIpsForTimeframe(
   }
 
   // 'auto_htf': find checked `useAsIndepPivot` strictly higher timeframes
-  const checkedHtfList = TF_TOP_DOWN_ORDER.filter(
-    (candTf) =>
-      FLAGPRO_TF_SECONDS[candTf] > curSec &&
-      settings.timeframes[candTf]?.useAsIndepPivot
-  );
+  const checkedHtfList = resolveAnchorTimeframes(tf, settings);
 
   if (checkedHtfList.length > 0) {
     const htfIps = indepPivots
@@ -373,11 +391,11 @@ export function finalizeBoxLabelsAndStyles(
         ? `(${box.originSourceTfTag})`
         : '';
 
+    let isOI = false;
+    let isSwap = false;
     if (box.rsTags.length > 0) {
       let isLS = false;
       let isRS = false;
-      let isOI = false;
-      let isSwap = false;
       let swapTag = '';
 
       for (const tg of box.rsTags) {
@@ -410,11 +428,7 @@ export function finalizeBoxLabelsAndStyles(
         fullRole += fullRole === '' ? fullSw : ` > ${fullSw}`;
       }
 
-      let isBull = box.isBullish;
-      if (isSwap) isBull = box.isSwapBull;
-      else if (isOI) isBull = box.isOInnerBull;
-      else if (isRS) isBull = box.isRSBull;
-      else if (isLS) isBull = box.isLSBull;
+      const isBull = resolveTradeDirection(box, settings);
 
       if (isSwap) shortRole = `${swapTag}${box.isSwapBull ? '-BU' : '-BE'}`;
       else if (isLS && isRS)
@@ -465,15 +479,25 @@ export function finalizeBoxLabelsAndStyles(
       }
     }
 
+    // DP (not part of the legacy role tags): own colour unless Origin or Swap already styles the node
+    if (settings.enableDP && box.dpLinks && box.dpLinks.length > 0 && !isOI && !isSwap) {
+      drawColor = resolveTradeDirection(box, settings) ? settings.dpBullColor : settings.dpBearColor;
+      drawWidth = 2;
+      drawStyle = 'dashed';
+    }
+
     const baseRole = box.isBullish ? 'Flag-BU' : 'Flag-BE';
     box.conciseRoleTag = shortRole || baseRole;
     box.fullChainRoleTag = fullRole || baseRole;
 
-    const chosenTag =
-      settings.labelFormat === 'concise'
-        ? box.conciseRoleTag
-        : box.fullChainRoleTag;
-    box.displayLabel = `${box.tfTag} [${chosenTag}]`;
+    // The chain engine rebuilds this identity with the real swap generation
+    const identity = buildNodeIdentity(box, settings, 0);
+    box.identity = identity;
+    box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
+    box.displayLabel = formatNodeName(identity, {
+      showRefTf: settings.showOriginSourceTag,
+      separator: settings.labelFormat === 'full_chain' ? ' > ' : '+',
+    });
     box.drawColor = drawColor;
     box.drawWidth = drawWidth;
     box.drawStyle = drawStyle;

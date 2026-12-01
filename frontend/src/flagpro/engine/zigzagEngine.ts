@@ -127,7 +127,8 @@ function appendDevelopingLegIfEnabled(
 export function computeTradingViewZigZag(
   candles: Candle[],
   cfg: ZigZagEngineConfig,
-  pointSize = 0.0001
+  pointSize = 0.0001,
+  lastBarClosed = false
 ): ZigZagPivot[] {
   const n = candles.length;
   const halfDepth = Math.max(1, Math.floor(Math.max(2, cfg.depth) / 2));
@@ -195,7 +196,9 @@ export function computeTradingViewZigZag(
     });
   };
 
-  for (let i = halfDepth * 2; i < n; i++) {
+  // A forming last candle cannot be part of the right side of a fractal.
+  const scanEnd = n - (lastBarClosed ? 0 : 1);
+  for (let i = halfDepth * 2; i < scanEnd; i++) {
     const p = i - halfDepth;
     let isH = true;
     let isL = true;
@@ -236,14 +239,16 @@ export function computeTradingViewZigZag(
 export function computeFlagProSwings(
   candles: Candle[],
   cfg: ZigZagEngineConfig,
-  pointSize = 0.0001
+  pointSize = 0.0001,
+  lastBarClosed = false
 ): ZigZagPivot[] {
   const n = candles.length;
   const sBars = Math.max(1, Math.round(cfg.swingBars || 6));
   if (n < sBars * 2 + 5) return [];
 
   const startBar = sBars;
-  const endBar = n - sBars - 1;
+  // A forming last candle cannot be part of the right side of a fractal.
+  const endBar = n - sBars - 1 - (lastBarClosed ? 0 : 1);
 
   interface RawPivot {
     bar: number;
@@ -433,11 +438,13 @@ export function computeFlagProSwings(
 export function buildAlternatingPivots(
   candles: Candle[],
   cfg: ZigZagEngineConfig,
-  pointSize = 0.0001
+  pointSize = 0.0001,
+  opts: { lastBarClosed?: boolean } = {}
 ): ZigZagPivot[] {
   if (!candles || candles.length < 5) return [];
+  const lastBarClosed = opts.lastBarClosed ?? false;
   if (cfg.mode === 'flagpro_swing') {
-    return computeFlagProSwings(candles, cfg, pointSize);
+    return computeFlagProSwings(candles, cfg, pointSize, lastBarClosed);
   }
-  return computeTradingViewZigZag(candles, cfg, pointSize);
+  return computeTradingViewZigZag(candles, cfg, pointSize, lastBarClosed);
 }

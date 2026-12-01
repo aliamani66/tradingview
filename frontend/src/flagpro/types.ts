@@ -1,4 +1,5 @@
 import { Candle } from '../types/chart';
+import type { NodeIdentity } from './engine/nodeIdentity';
 
 export type FlagProTimeframe = '1W' | '1D' | '4h' | '1h' | '15m' | '5m' | '1m';
 
@@ -49,6 +50,7 @@ export type BoxSelectionReason =
   | 'proximity_radar'
   | 'reacted_node'
   | 'ip_reaction_source'
+  | 'mouth'
   | 'both'
   | 'classic';
 
@@ -69,7 +71,8 @@ export interface BoxRoleVisibility {
   ls: boolean;     // LS (Pre-IP): last box before an Independent Pivot
   rs: boolean;     // RS: breakout / confluence box
   swap: boolean;   // Swap: S-Flag / S-LS / S-Origin / S-RS
-  flag: boolean;   // Plain corrective Flag (without Origin/LS/RS/Swap tags)
+  dp: boolean;     // DP: last node before the first break of a higher-timeframe node edge
+  flag: boolean;   // Plain corrective Flag (without Origin/LS/RS/Swap/DP tags)
 }
 
 /**
@@ -110,6 +113,11 @@ export interface TimeframeBoxSetting {
    * from drawing corrective boxes on those major peaks/troughs and serving as Origin anchors.
    */
   useAsIndepPivot: boolean;
+  /**
+   * Mouth: when `useAsIndepPivot` is also on, the finest lower-timeframe node that straddles a
+   * broken edge of this timeframe's nodes at the break is marked as `Mouth(<tf>)`.
+   */
+  showMouth: boolean;
   /** Granular per-timeframe selection of which named boxes are displayed & traded */
   visibleRoles: BoxRoleVisibility;
   /** Which Independent Pivot timeframe anchors `Origin` & `LS` on this timeframe */
@@ -124,6 +132,7 @@ export const ALL_ROLES_VISIBLE: BoxRoleVisibility = {
   ls: true,
   rs: true,
   swap: true,
+  dp: true,
   flag: true,
 };
 
@@ -132,6 +141,7 @@ export const ONLY_ORIGIN_VISIBLE: BoxRoleVisibility = {
   ls: false,
   rs: false,
   swap: false,
+  dp: false,
   flag: false,
 };
 
@@ -142,6 +152,8 @@ export interface IndependentPivotItem {
   isHigh: boolean;
   hasIP: boolean;
   fromBoxEdgeLock: boolean;
+  /** True while the lock comes only from pending nodes (valid leg, both ends registered, no edge broken yet). */
+  pending?: boolean;
   tfTags: string[]; // e.g. ['H4', 'H1']
   sourceTfs: FlagProTimeframe[];
   color: string;
@@ -192,6 +204,10 @@ export interface BoxNodePassport {
   } | null;
   /** Which checked Independent Pivots (`IP-H` / `IP-L`) reacted to THIS node (all the way down to 1m!) */
   reactedByIps?: IpReactionLink[];
+  /** Higher-timeframe edge breaks this node is the DP of */
+  dpLinks?: EdgeBreakLink[];
+  /** Higher-timeframe edge breaks this node is the mouth of */
+  mouthLinks?: EdgeBreakLink[];
 
   // 1. Single-Node Chronological Evolution Chain
   evolutionChain: EvolutionChainStep[];
@@ -207,6 +223,17 @@ export interface BoxNodePassport {
   fractalParents: FractalParentNode[];
   fractalChainText: string;
   mtfAlignment: MtfAlignmentStatus;
+}
+
+/** A break of one edge of a higher-timeframe box that a lower-timeframe node is linked to. */
+export interface EdgeBreakLink {
+  parentBoxId: string;
+  parentTf: FlagProTimeframe;
+  parentTfTag: string;
+  edge: 'top' | 'bottom';
+  edgePrice: number;
+  breakDir: 'up' | 'down';
+  breakTimeMs: number;
 }
 
 export interface FlagBoxItem {
@@ -260,7 +287,14 @@ export interface FlagBoxItem {
   rsTags: string[]; // e.g. ['LS', 'Origin', 'RS', 'S-LS']
   conciseRoleTag: string; // e.g. 'Origin-BE ⬅ H1', 'LS-BU ➔ H4'
   fullChainRoleTag: string; // e.g. 'LS-BU > RS-BU > S-LS-BE'
-  displayLabel: string; // e.g. 'M5 [LS-BU ➔ H4]'
+  displayLabel: string; // e.g. 'M5 LS(H4) BU' (formatted from `identity`)
+  /** Structured role identity; the single source of the label, passport title and trade name */
+  identity?: NodeIdentity;
+  /** Name with every reference timeframe, independent of `showOriginSourceTag` (e.g. 'M5 Origin(H4) BU') */
+  nodeTypeKey?: string;
+  /** Higher-timeframe edge breaks this node is a DP / mouth of (filled by the DP / mouth detection) */
+  dpLinks?: EdgeBreakLink[];
+  mouthLinks?: EdgeBreakLink[];
   drawColor: string;
   drawWidth: number;
   drawStyle: FlagLineStyle;
@@ -366,6 +400,10 @@ export interface SimulatedTradeSetup {
   rejectedByChartFilter: string | null;
   /** True if this box's role is ticked in `timeframes[tf].visibleRoles` */
   passesRoleFilter: boolean;
+  /** Same name the chart label shows for this node (`M5 Origin(H4) BU`) */
+  nodeName?: string;
+  nodeTypeKey?: string;
+  identity?: NodeIdentity;
   /** Parallel simulation across all 4 Stop-Loss modes for Dashboard SL Battle Lab */
   slModes: Record<StopLossMode, SingleSlModeOutcome>;
   /** Complete Node Passport & 3-Dimensional Chains attached to this setup */
@@ -427,7 +465,7 @@ export interface FlagProSettings {
   showMiddleLine: boolean;
   showBoxLabels: boolean;
   labelFormat: LabelFormatMode;
-  showOriginSourceTag: boolean; // e.g. M5 [Origin-BE (H1)]
+  showOriginSourceTag: boolean; // e.g. M5 Origin(H1) BE
 
   // Role calculation toggles & palette
   enableLS: boolean;
@@ -442,6 +480,9 @@ export interface FlagProSettings {
   comboBullColor: string;
   comboBearColor: string;
   enableSwap: boolean;
+  enableDP: boolean;
+  dpBullColor: string;
+  dpBearColor: string;
   swapBullColor: string;
   swapBearColor: string;
   enableOriginLines: boolean;
@@ -505,6 +546,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
       tf: '1W',
       showBoxes: false,
       useAsIndepPivot: false,
+      showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#2962ff',
@@ -515,6 +557,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
       tf: '1D',
       showBoxes: false,
       useAsIndepPivot: false,
+      showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#e040fb',
@@ -525,6 +568,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
       tf: '4h',
       showBoxes: false,
       useAsIndepPivot: true,
+      showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#ffffff',
@@ -535,6 +579,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
       tf: '1h',
       showBoxes: false,
       useAsIndepPivot: false,
+      showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#f59e0b',
@@ -545,6 +590,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
       tf: '15m',
       showBoxes: true,
       useAsIndepPivot: false,
+      showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#00e676',
@@ -555,6 +601,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
       tf: '5m',
       showBoxes: true,
       useAsIndepPivot: false,
+      showMouth: false,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#00e5ff',
@@ -565,6 +612,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
       tf: '1m',
       showBoxes: false,
       useAsIndepPivot: false,
+      showMouth: false,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#ffeb3b',
@@ -613,6 +661,9 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   comboBullColor: '#ffd700',
   comboBearColor: '#ff00ff',
   enableSwap: true,
+  enableDP: true,
+  dpBullColor: '#b388ff',
+  dpBearColor: '#ff8a65',
   swapBullColor: '#00ffff',
   swapBearColor: '#ffa500',
   enableOriginLines: false,

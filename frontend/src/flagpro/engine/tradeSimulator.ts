@@ -11,6 +11,7 @@ import {
   STOP_LOSS_MODES_ORDER,
   StopLossMode,
 } from '../types';
+import { buildNodeIdentity, resolveTradeDirection } from './nodeIdentity';
 import { findBarIndexMs } from './pivotTimeMapper';
 import {
   calculateSmartSetupScore,
@@ -283,11 +284,10 @@ export function simulateFlagProTrades(params: {
     const role = resolveSimulationRoleTag(box);
     const isGoldenKing = isQualifiedGoldenKing(box.tf, role, settings);
 
-    let isBuy = box.isBullish;
+    const isBuy = resolveTradeDirection(box, settings);
     let oInnerPivotPrice = 0;
 
-    if (box.isOInner) {
-      isBuy = box.isOInnerBull;
+    if (box.isOInner && settings.enableOInner) {
       let closestPivotTime = 0;
       for (const ip of indepPivots) {
         if (!ip.hasIP) continue;
@@ -299,12 +299,6 @@ export function simulateFlagProTrades(params: {
           }
         }
       }
-    } else if (box.isSwap) {
-      isBuy = box.isSwapBull;
-    } else if (box.isBOFlag) {
-      isBuy = box.isRSBull;
-    } else if (box.isPreIP) {
-      isBuy = box.isLSBull;
     }
 
     const segCandles =
@@ -562,6 +556,9 @@ export function simulateFlagProTrades(params: {
       isGoldenKing,
       rejectedByChartFilter: rejectedReason,
       passesRoleFilter: box.passesRoleFilter,
+      nodeName: box.displayLabel,
+      nodeTypeKey: box.nodeTypeKey ?? box.displayLabel,
+      identity: box.identity ?? buildNodeIdentity(box, settings),
       slModes: slModesMap,
       passport: box.passport,
       color: settings.uniqueTradeColors
@@ -613,6 +610,7 @@ export function buildFlagProTradesCsv(
     'CausalChain',
     'FractalChain',
     'NodeDescriptionFa',
+    'NodeName',
   ].join(',');
 
   const rows = trades.map((t) =>
@@ -646,6 +644,7 @@ export function buildFlagProTradesCsv(
       `"${t.passport?.causalChainText || '-'}"`,
       `"${t.passport?.fractalChainText || '-'}"`,
       `"${t.passport?.descriptionFa || '-'}"`,
+      `"${t.nodeTypeKey || t.nodeName || '-'}"`,
     ].join(',')
   );
 

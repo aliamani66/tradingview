@@ -301,6 +301,24 @@ export function detectTimeframeFlagBoxes(params: {
     // Forward Breakout Confirmation
     const breakout = findBreakoutConfirmation(refCandles, idxEnd, boxTop, boxBottom);
 
+    // Pending node (spec 6.1 rule 2): both ends registered, neither edge broken yet. On an
+    // independent-pivot source TF its edges are independent pivots from now on; no box yet.
+    // A leg broken on the wrong side registers nothing (the pipeline recomputes every run).
+    // A deep historical segment ends before "now", so its unbroken legs are not pending.
+    if (!breakout.brokeUp && !breakout.brokeDown) {
+      if ((tfCfg.useAsIndepPivot || forceRegisterBoxEdgesAsIp) && segmentIdx === undefined) {
+        ipRegistry.registerBoxEdgesAsIndependentPivots({
+          tf,
+          topPivotTimeMs,
+          topPrice: boxTop,
+          bottomPivotTimeMs,
+          bottomPrice: boxBottom,
+          pending: true,
+        });
+      }
+      continue;
+    }
+
     // Fundamental RTM / FlagPro Confirmation Rule:
     // Drop (High -> Low) MUST break above `boxTop` to confirm Bullish Flag.
     // Rally (Low -> High) MUST break below `boxBottom` to confirm Bearish Flag.
@@ -377,7 +395,7 @@ export function detectTimeframeFlagBoxes(params: {
       rsTags,
       conciseRoleTag: '',
       fullChainRoleTag: '',
-      displayLabel: `${tfTag} [${isBullish ? 'Flag-BU' : 'Flag-BE'}]`,
+      displayLabel: `${tfTag} ${isBullish ? 'BU' : 'BE'}`,
       drawColor: tfCfg.color,
       drawWidth: tfCfg.lineWidth,
       drawStyle: tfCfg.lineStyle,

@@ -15,6 +15,7 @@ import {
   MtfHistoricalSegmentsMap,
   TF_TOP_DOWN_ORDER,
 } from '../types';
+import { getMouthCandidateTimeframes } from './mouthEngine';
 import {
   computeLiveProximityMetrics,
   findUnmitigatedHistoricalFrontierCenters,
@@ -342,6 +343,9 @@ export function getRequiredTimeframes(
       needed.add(cTf);
     }
   }
+
+  // Mouth: a timeframe with `پیوت مستقل` + `دهانه` needs every lower timeframe down to `1m` to find its mouth
+  for (const tf of getMouthCandidateTimeframes(settings, chartTf)) needed.add(tf);
 
   const chartSec = getTimeframeSeconds(chartTf);
   const anyCheckedIndepPivot = TF_TOP_DOWN_ORDER.some(

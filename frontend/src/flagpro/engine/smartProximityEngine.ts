@@ -185,6 +185,8 @@ function getRolePriorityScore(box: FlagBoxItem): number {
 export function selectSmartVisibleBoxes(params: {
   activeBoxes: FlagBoxItem[];
   promotedReactionBoxes?: FlagBoxItem[];
+  /** Boxes that became a mouth (may live outside `activeBoxes`): always visible, outside every cap */
+  mouthBoxes?: FlagBoxItem[];
   backgroundProximityPool?: FlagBoxItem[];
   chartCandles: Candle[];
   chartTf: string;
@@ -202,6 +204,7 @@ export function selectSmartVisibleBoxes(params: {
   const {
     activeBoxes,
     promotedReactionBoxes = [],
+    mouthBoxes = [],
     backgroundProximityPool = [],
     chartCandles,
     chartTf,
@@ -220,6 +223,7 @@ export function selectSmartVisibleBoxes(params: {
   const allToAnnotate = [
     ...activeBoxes,
     ...promotedReactionBoxes,
+    ...mouthBoxes,
     ...backgroundProximityPool,
   ];
   for (const b of allToAnnotate) {
@@ -299,8 +303,17 @@ export function selectSmartVisibleBoxes(params: {
         rb.selectionReason = 'reacted_node';
       }
     }
+    // Mouth nodes are always shown (the role filter and the display filter do not apply)
+    const shownIds = new Set([...classicIds, ...extraPromoted.map((b) => b.id)]);
+    const extraMouth: FlagBoxItem[] = [];
+    for (const b of mouthBoxes) {
+      if (shownIds.has(b.id)) continue;
+      shownIds.add(b.id);
+      b.selectionReason = 'mouth';
+      extraMouth.push(b);
+    }
     return {
-      visibleBoxes: [...classic, ...extraPromoted],
+      visibleBoxes: [...classic, ...extraPromoted, ...extraMouth],
       proximityRadarCount: 0,
       reactedRadarCount:
         extraPromoted.filter((b) => !b.reactedByIps?.length).length +
@@ -490,6 +503,17 @@ export function selectSmartVisibleBoxes(params: {
     }
   }
 
+  // Window E: GUARANTEED mouth nodes (outside the recent / radar / reaction caps)
+  const mouthIds = new Set<string>();
+  for (const b of mouthBoxes) {
+    selectedIds.add(b.id);
+    mouthIds.add(b.id);
+    if (!inCombinedIds.has(b.id)) {
+      inCombinedIds.add(b.id);
+      combinedCandidatePool.push(b);
+    }
+  }
+
   if (settings.enableReactionRadar) {
     const maxReacted = Math.max(0, Math.floor(settings.maxReactedBoxes ?? 2));
     if (maxReacted > 0) {
@@ -498,7 +522,7 @@ export function selectSmartVisibleBoxes(params: {
       for (const b of allReactedSourcePool) {
         if (!b.hasReaction || !b.lastReactionTimeMs) continue;
         // Do not consume general reaction slots with IP-Source nodes already guaranteed by Window D
-        if (ipSourceIds.has(b.id)) continue;
+        if (ipSourceIds.has(b.id) || mouthIds.has(b.id)) continue;
         const rTs = b.lastReactionTimeMs;
         const existing = bestByReactionPivot.get(rTs);
         if (!existing) {
@@ -563,6 +587,8 @@ export function selectSmartVisibleBoxes(params: {
     } else if (inRadar) {
       b.selectionReason = 'proximity_radar';
       proximityRadarCount++;
+    } else if (mouthIds.has(b.id) && !inRecent) {
+      b.selectionReason = 'mouth';
     } else {
       b.selectionReason = 'recent';
     }

@@ -35,6 +35,8 @@ export class IndependentPivotRegistry {
 
   /**
    * Registers or merges an Independent Pivot (deduplicating nearby cross-TF peaks/troughs).
+   * `pending` is given only by node-edge registrations: once any non-pending node edge hits
+   * a locked item it stays non-pending. Registrations without `pending` leave it untouched.
    */
   public upsertPivot(params: {
     timestampMs: number;
@@ -43,8 +45,9 @@ export class IndependentPivotRegistry {
     tf: FlagProTimeframe;
     hasIP: boolean;
     fromBoxEdgeLock: boolean;
+    pending?: boolean;
   }): IndependentPivotItem {
-    const { timestampMs, price, isHigh, tf, hasIP, fromBoxEdgeLock } = params;
+    const { timestampMs, price, isHigh, tf, hasIP, fromBoxEdgeLock, pending } = params;
     const tfTag = FLAGPRO_TF_LABELS[tf];
     const timeTolMs = Math.max(FLAGPRO_TF_SECONDS[tf] * 1000, 2 * 3600 * 1000);
     const priceTol = Math.max(this.pointSize * 12, Math.abs(price) * 0.00012);
@@ -64,6 +67,12 @@ export class IndependentPivotRegistry {
 
     if (found) {
       if (hasIP) found.hasIP = true;
+      if (pending !== undefined) {
+        // A lock that only now arrives decides alone; an existing lock is kept non-pending.
+        found.pending = found.fromBoxEdgeLock
+          ? Boolean(found.pending) && pending
+          : pending;
+      }
       if (fromBoxEdgeLock) found.fromBoxEdgeLock = true;
       if (!found.tfTags.includes(tfTag)) {
         found.tfTags.push(tfTag);
@@ -86,6 +95,7 @@ export class IndependentPivotRegistry {
       isHigh,
       hasIP,
       fromBoxEdgeLock,
+      pending: pending === true ? true : undefined,
       tfTags: [tfTag],
       sourceTfs: [tf],
       color: isHigh ? this.settings.indepHighColor : this.settings.indepLowColor,
@@ -97,6 +107,7 @@ export class IndependentPivotRegistry {
   /**
    * Registers BOTH the Top Edge Pivot (`IP-H`) and Bottom Edge Pivot (`IP-L`)
    * of a confirmed Flag Box when `useAsIndepPivot` is enabled on `tf` (e.g. `4h`).
+   * `pending: true` marks the edges of a pending node (no edge broken yet).
    */
   public registerBoxEdgesAsIndependentPivots(params: {
     tf: FlagProTimeframe;
@@ -104,8 +115,10 @@ export class IndependentPivotRegistry {
     topPrice: number;
     bottomPivotTimeMs: number;
     bottomPrice: number;
+    pending?: boolean;
   }): void {
     const { tf, topPivotTimeMs, topPrice, bottomPivotTimeMs, bottomPrice } = params;
+    const pending = Boolean(params.pending);
     this.upsertPivot({
       timestampMs: topPivotTimeMs,
       price: topPrice,
@@ -113,6 +126,7 @@ export class IndependentPivotRegistry {
       tf,
       hasIP: true,
       fromBoxEdgeLock: true,
+      pending,
     });
     this.upsertPivot({
       timestampMs: bottomPivotTimeMs,
@@ -121,6 +135,7 @@ export class IndependentPivotRegistry {
       tf,
       hasIP: true,
       fromBoxEdgeLock: true,
+      pending,
     });
   }
 

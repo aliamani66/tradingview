@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { Candle } from '../../types/chart';
 import { buildAlternatingPivots } from '../engine/zigzagEngine';
 import { runFlagProPipeline } from '../engine/pipeline';
 import { resampleCandles } from '../engine/mtfDataManager';
@@ -8,51 +7,21 @@ import { calculateSetupStopLoss } from '../engine/tradeStopLoss';
 import { isQualifiedGoldenKing, isToxicPattern } from '../engine/tradeFilters';
 import { buildFlagProTradesCsv } from '../engine/tradeSimulator';
 import {
+  makeSyntheticTrendWithFlags,
+  runPassportPipeline,
+  runVisibleRolesPipeline,
+} from './fixtures/legacyPipelines';
+import {
   buildChainAnalytics,
   buildFourSlModeBattle,
   buildPatternKingsLeaderboard,
   computePortfolioSimulation,
 } from '../dashboard/analyticsEngine';
 import {
-  ALL_ROLES_VISIBLE,
   DEFAULT_FLAGPRO_SETTINGS,
   FlagProSettings,
   ONLY_ORIGIN_VISIBLE,
 } from '../types';
-
-function makeSyntheticTrendWithFlags(
-  startTsMs: number,
-  stepMs: number,
-  legs: Array<{ target: number; bars: number }>,
-  startPrice = 2000
-): Candle[] {
-  const out: Candle[] = [];
-  let curPrice = startPrice;
-  let ts = startTsMs;
-
-  for (const leg of legs) {
-    const delta = (leg.target - curPrice) / leg.bars;
-    for (let i = 0; i < leg.bars; i++) {
-      const open = curPrice;
-      const close = curPrice + delta;
-      const wick = Math.abs(delta) * 0.25 + 0.2;
-      const high = Math.max(open, close) + wick;
-      const low = Math.min(open, close) - wick;
-      out.push({
-        timestamp: ts,
-        open: Number(open.toFixed(2)),
-        high: Number(high.toFixed(2)),
-        low: Number(low.toFixed(2)),
-        close: Number(close.toFixed(2)),
-        volume: 100,
-        spread: 15,
-      });
-      curPrice = close;
-      ts += stepMs;
-    }
-  }
-  return out;
-}
 
 describe('FlagPro Isolated Engine Suite', () => {
   it('1. guarantees 100% strict High <-> Low alternation in both ZigZag modes with zero consecutive same-polarity pivots', () => {
@@ -148,7 +117,7 @@ describe('FlagPro Isolated Engine Suite', () => {
 
     expect(snap.boxes.length).toBeGreaterThanOrEqual(2);
     expect(snap.boxes.some((b) => b.isMitigated)).toBe(true);
-    expect(snap.boxes.every((b) => b.displayLabel.startsWith('M15 ['))).toBe(true);
+    expect(snap.boxes.every((b) => b.displayLabel.startsWith('M15 ') && !b.displayLabel.includes('['))).toBe(true);
   });
 
   it('3. locks 4h Box Top/Bottom as Independent Pivots (when 4h useAsIndepPivot is checked) and suppresses 15m corrective boxes on those exact 4h pivots', () => {
@@ -307,51 +276,7 @@ describe('FlagPro Isolated Engine Suite', () => {
   });
 
   it('5. supports per-timeframe visibleRoles (e.g. ONLY Origin on 15m, ALL on 5m) and cross-TF 5m Origin for 1h Independent Pivots', () => {
-    const m5Candles = makeSyntheticTrendWithFlags(1_700_000_000_000, 300_000, [
-      { target: 1960, bars: 60 },
-      { target: 2050, bars: 84 }, // H1 High 1
-      { target: 2010, bars: 60 }, // H1 Higher Low (confirms H1 Flag -> locks IP-H & IP-L!)
-      { target: 2100, bars: 96 }, // Breakout above 2050 + internal M5 pullbacks
-      { target: 2080, bars: 12 }, // M5 pullback after peak
-      { target: 2060, bars: 16 }, // Bearish break -> M5 Origin-BE!
-      { target: 2070, bars: 10 }, // Second M5 pullback (non-Origin plain Flag)
-      { target: 2040, bars: 18 },
-    ]);
-    const m15Candles = resampleCandles(m5Candles, '15m');
-    const h1Candles = resampleCandles(m5Candles, '1h');
-
-    const settings: FlagProSettings = {
-      ...DEFAULT_FLAGPRO_SETTINGS,
-      historyDaysBack: 0,
-      zigzag: { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, depth: 6, backstep: 2 },
-      timeframes: {
-        ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
-        '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: false, showBoxes: false },
-        '1h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1h'], useAsIndepPivot: true, showBoxes: false },
-        '15m': {
-          ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'],
-          showBoxes: true,
-          visibleRoles: { ...ONLY_ORIGIN_VISIBLE },
-          originIpSource: '1h',
-        },
-        '5m': {
-          ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'],
-          showBoxes: true,
-          visibleRoles: { ...ALL_ROLES_VISIBLE },
-          originIpSource: '1h',
-        },
-      },
-    };
-
-    const snap = runFlagProPipeline({
-      symbol: 'EURUSD',
-      chartTf: '5m',
-      chartCandles: m5Candles,
-      mtfCandles: { '1h': h1Candles, '15m': m15Candles, '5m': m5Candles },
-      settings,
-      pointSize: 0.01,
-      digits: 2,
-    });
+    const snap = runVisibleRolesPipeline();
 
     // Every visible 15m box MUST be an Origin box (`isOInner === true`)!
     const visibleM15 = snap.visibleBoxes.filter((b) => b.tf === '15m');
@@ -413,58 +338,7 @@ describe('FlagPro Isolated Engine Suite', () => {
   it('7. builds Two-Layer Node Passports (LS ➔ H4 / Origin ⬅ H4 + Persian description) and all 3 Structural Chains (Evolution, Causal/Swap Gen, Fractal HTF ⊃ LTF)', () => {
     // Macro H4 structure (48 M5 bars = 1 H4 bar; 8..10 H4 bars per macro leg = 384..480 M5 bars)
     // with internal M15 & M5 flags, pullbacks into unmitigated H4 Flag zone, and swap breaks!
-    const m5Candles = makeSyntheticTrendWithFlags(1_700_000_000_000, 300_000, [
-      { target: 1940, bars: 384 }, // 8 H4 bars -> Macro Low @ 1940
-      { target: 2060, bars: 480 }, // 10 H4 bars -> Macro High 1 (locks H4 IP-H @ ~2060)
-      { target: 2010, bars: 384 }, // 8 H4 bars -> Macro Higher Low (locks H4 IP-L @ ~2010)
-      { target: 2035, bars: 20 },  // M5 rally inside H4 Flag zone
-      { target: 2022, bars: 14 },  // M5 Higher Low inside H4 Flag zone!
-      { target: 2115, bars: 480 }, // 10 H4 bars -> Breakout above 2060 confirms H4 Flag!
-      { target: 2092, bars: 18 },  // M5 pullback after 2115 peak
-      { target: 2075, bars: 22 },  // Bearish break -> M5 Origin / Flag
-      { target: 2088, bars: 14 },  // M5 pullback
-      { target: 2018, bars: 192 }, // 4 H4 bars -> Drop into unmitigated H4 Flag zone (2010..2060), creating Swap!
-      { target: 2042, bars: 20 },  // M5 bounce inside H4 Flag
-      { target: 2026, bars: 14 },  // M5 HL inside H4 Flag!
-      { target: 2075, bars: 96 },  // Bullish break -> M5 Flag nested inside H4[Flag-BU]!
-    ]);
-    const m15Candles = resampleCandles(m5Candles, '15m');
-    const h4Candles = resampleCandles(m5Candles, '4h');
-
-    const settings: FlagProSettings = {
-      ...DEFAULT_FLAGPRO_SETTINGS,
-      historyDaysBack: 0,
-      zigzag: { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, depth: 6, backstep: 2 },
-      removeOverlapping: false,
-      timeframes: {
-        ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
-        '4h': {
-          ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'],
-          showBoxes: false, // Hidden on chart, yet still powers IP locks AND Fractal Nesting!
-          useAsIndepPivot: true,
-        },
-        '15m': {
-          ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'],
-          showBoxes: true,
-          useAsIndepPivot: false,
-        },
-        '5m': {
-          ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'],
-          showBoxes: true,
-          useAsIndepPivot: false,
-        },
-      },
-    };
-
-    const snap = runFlagProPipeline({
-      symbol: 'XAUUSD',
-      chartTf: '5m',
-      chartCandles: m5Candles,
-      mtfCandles: { '4h': h4Candles, '15m': m15Candles, '5m': m5Candles },
-      settings,
-      pointSize: 0.01,
-      digits: 2,
-    });
+    const snap = runPassportPipeline();
 
     expect(snap.boxes.length).toBeGreaterThan(0);
     // Every active box must carry a populated `passport`
@@ -476,9 +350,7 @@ describe('FlagPro Isolated Engine Suite', () => {
     );
     expect(h4LinkedBoxes.length).toBeGreaterThanOrEqual(1);
     for (const b of h4LinkedBoxes) {
-      expect(
-        b.displayLabel.includes('➔ H4') || b.displayLabel.includes('⬅ H4')
-      ).toBe(true);
+      expect(b.displayLabel.includes('(H4)')).toBe(true);
       expect(b.passport!.descriptionFa.includes('تایم H4')).toBe(true);
       expect(b.passport!.evolutionChain.length).toBeGreaterThanOrEqual(2);
     }
@@ -676,6 +548,42 @@ describe('FlagPro Isolated Engine Suite', () => {
       (b) => b.tf === '1m' && b.segmentIdx === 0 && b.bottom > 2035
     );
     expect(brokenBoxBVisible).toBeUndefined();
+  });
+
+  it('9b. treats the last bar of a deep historical segment as closed, so the pivot it confirms is kept', () => {
+    const t0 = 1_700_000_000_000;
+    const full = makeSyntheticTrendWithFlags(t0, 60_000, [
+      { target: 1995, bars: 12 },
+      { target: 2018, bars: 14 },
+      { target: 2012, bars: 10 },
+      { target: 2044, bars: 16 },
+    ]);
+    // Cut right where the confirming pivot sits on the final bar: only a closed last bar confirms it
+    const segment = full.slice(0, 40);
+    const tail = makeSyntheticTrendWithFlags(t0 + 30 * 86_400_000, 60_000, [
+      { target: 2050, bars: 30 },
+      { target: 2060, bars: 30 },
+    ], 2050);
+    const settings: FlagProSettings = {
+      ...DEFAULT_FLAGPRO_SETTINGS,
+      zigzag: { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, depth: 6, backstep: 2 },
+      timeframes: {
+        ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
+        '1m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1m'], showBoxes: true, useAsIndepPivot: false },
+      },
+    };
+    const snap = runFlagProPipeline({
+      symbol: 'XAUUSD',
+      chartTf: '1m',
+      chartCandles: tail,
+      mtfCandles: { '1m': tail },
+      historicalSegments: { '1m': [segment] },
+      settings,
+      pointSize: 0.01,
+      digits: 2,
+    });
+    const segBoxes = snap.boxes.filter((b) => b.tf === '1m' && b.segmentIdx === 0);
+    expect(segBoxes.some((b) => b.bottom < 2015 && b.top > 2015)).toBe(true);
   });
 
   it('10. auto-reveals the exact 1m node that caused an HH pivot reaction (even when 1m showBoxes is off and price already crashed far away) without cluttering other 1m boxes', () => {

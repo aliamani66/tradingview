@@ -606,6 +606,7 @@ export const FlagProChartHud: React.FC<{
     (s) => s.hoveredBoxByPane[resolvedPaneId] ?? null
   );
   const storeFocusedBoxId = useFlagProStore((s) => s.focusedBoxId);
+  const timeframeSettings = useFlagProStore((s) => s.settings.timeframes);
 
   const hoveredBox = propHoveredBox ?? storeHoveredBox;
   const focusedBoxId = propFocusedBoxId ?? storeFocusedBoxId;
@@ -745,6 +746,36 @@ export const FlagProChartHud: React.FC<{
             </span>
           </div>
 
+          {passport?.dpLinks?.map((link) => (
+            <div
+              key={`dp_${link.parentBoxId}_${link.edge}`}
+              className="flex justify-between text-[#9598a1] text-[10.5px]"
+            >
+              <span>DP شکست {link.edge === 'top' ? 'سقف' : 'کف'} {link.parentTfTag}:</span>
+              <span dir="ltr" className="font-mono text-[#b388ff]">
+                {link.edgePrice.toFixed(digits)} @{' '}
+                {new Date(link.breakTimeMs).toISOString().slice(5, 16).replace('T', ' ')}
+              </span>
+            </div>
+          ))}
+
+          {passport?.mouthLinks?.map((link) => (
+            <div
+              key={`mouth_${link.parentBoxId}_${link.edge}`}
+              className="flex justify-between text-[#9598a1] text-[10.5px]"
+            >
+              <span>دهانه شکست {link.edge === 'top' ? 'سقف' : 'کف'} {link.parentTfTag}:</span>
+              <span
+                dir="ltr"
+                className="font-mono"
+                style={{ color: timeframeSettings[link.parentTf]?.color ?? '#ffffff' }}
+              >
+                {link.edgePrice.toFixed(digits)} @{' '}
+                {new Date(link.breakTimeMs).toISOString().slice(5, 16).replace('T', ' ')}
+              </span>
+            </div>
+          ))}
+
           {hoveredBox.box.distanceToLivePips !== undefined && (
             <div className="flex items-center justify-between text-[10.5px]">
               <span className="text-[#9598a1]">
@@ -814,7 +845,7 @@ export const FlagProChartHud: React.FC<{
             <div className="flex justify-between text-[#9598a1]">
               <span>زنجیره ساختار:</span>
               <span dir="ltr" className="text-[#d1d4dc] font-medium">
-                {hoveredBox.box.fullChainRoleTag}
+                {hoveredBox.box.displayLabel || hoveredBox.box.fullChainRoleTag}
               </span>
             </div>
           )}

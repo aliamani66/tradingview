@@ -7,12 +7,20 @@ import {
   FractalParentNode,
   MtfAlignmentStatus,
 } from '../types';
-import { getEffectiveBoxBullish } from './boxExtension';
+import { buildNodeIdentity, formatNodeName, resolveTradeDirection } from './nodeIdentity';
 
 function fmtTimeShort(tsMs: number): string {
   if (!tsMs || tsMs <= 0) return '--:--';
   const iso = new Date(tsMs).toISOString();
   return `${iso.slice(5, 10)} ${iso.slice(11, 16)}`;
+}
+
+function dpDescriptionFa(edge: 'top' | 'bottom', parentTfTag: string): string {
+  return `گره شکست (DP) برای شکست ${edge === 'top' ? 'سقف' : 'کف'} گره ${parentTfTag}`;
+}
+
+function mouthDescriptionFa(edge: 'top' | 'bottom', parentTfTag: string): string {
+  return `دهانه‌ی شکست ${edge === 'top' ? 'سقف' : 'کف'} گره ${parentTfTag}`;
 }
 
 /**
@@ -70,7 +78,7 @@ export function buildBoxPassportsAndChains(params: {
   };
 
   for (const box of activeBoxes) {
-    const isBull = getEffectiveBoxBullish(box);
+    const isBull = resolveTradeDirection(box, settings);
     const boxSec = FLAGPRO_TF_SECONDS[box.tf];
 
     // =========================================================================
@@ -128,6 +136,24 @@ export function buildBoxPassportsAndChains(params: {
         role: `LS-${box.isLSBull ? 'BU' : 'BE'} ➔ ${srcTf}`,
         timestampMs: box.targetIPTimeMs || box.confirmationTimeMs,
         noteFa: `تثبیت به عنوان گره پرتاب ماقبل ${ipTypeFa} ${srcTf}`,
+      });
+    }
+
+    const dpLinks = settings.enableDP && box.dpLinks && box.dpLinks.length > 0 ? box.dpLinks : [];
+    for (const link of dpLinks) {
+      evoSteps.push({
+        role: 'DP',
+        timestampMs: link.breakTimeMs,
+        noteFa: dpDescriptionFa(link.edge, link.parentTfTag),
+      });
+    }
+
+    const mouthLinks = box.mouthLinks && box.mouthLinks.length > 0 ? box.mouthLinks : [];
+    for (const link of mouthLinks) {
+      evoSteps.push({
+        role: 'Mouth',
+        timestampMs: link.breakTimeMs,
+        noteFa: mouthDescriptionFa(link.edge, link.parentTfTag),
       });
     }
 
@@ -235,7 +261,7 @@ export function buildBoxPassportsAndChains(params: {
       const overlapBot = Math.max(htfBox.bottom, box.bottom);
       if (overlapTop <= overlapBot) continue;
 
-      const htfBull = getEffectiveBoxBullish(htfBox);
+      const htfBull = resolveTradeDirection(htfBox, settings);
       const htfRole =
         htfBox.conciseRoleTag ||
         (htfBox.isOInner
@@ -279,41 +305,18 @@ export function buildBoxPassportsAndChains(params: {
     // =========================================================================
     // 5. CLEAN TWO-LAYER CHART TITLE & PERSIAN NODE DESCRIPTION
     // =========================================================================
-    let cleanShortRole = box.conciseRoleTag.replace(/\([^)]*\)/g, '');
-    if (
-      settings.showOriginSourceTag &&
-      anchorIp &&
-      anchorIp.tfLabel &&
-      anchorIp.tfLabel !== box.tfTag
-    ) {
-      // LS -> HTF (leads into HTF IP) | Origin <- HTF (born after HTF IP)
-      cleanShortRole =
-        anchorIp.relation === 'LS_BEFORE_IP'
-          ? `${cleanShortRole} ➔ ${anchorIp.tfLabel}`
-          : `${cleanShortRole} ⬅ ${anchorIp.tfLabel}`;
+    // One name for chart label and passport title, built from the identity with the real swap generation.
+    // FTR base nodes carry no role identity: they keep the label made by the reaction engine.
+    if (!box.rsTags.includes('FTR')) {
+      const identity = buildNodeIdentity(box, settings, swapInfo.gen);
+      box.identity = identity;
+      box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
+      box.displayLabel = formatNodeName(identity, {
+        showRefTf: settings.showOriginSourceTag,
+        separator: settings.labelFormat === 'full_chain' ? ' > ' : '+',
+      });
     }
-    if (box.isSwap && swapInfo.gen >= 1) {
-      cleanShortRole = `${cleanShortRole} · G${swapInfo.gen}`;
-    }
-
-    const shortChartTitle = `${box.tfTag} [${cleanShortRole}]`;
-    if (settings.labelFormat === 'concise') {
-      box.displayLabel = shortChartTitle;
-    } else {
-      const cleanFull = box.fullChainRoleTag.replace(/\([^)]*\)/g, '');
-      const htfSuffix =
-        settings.showOriginSourceTag &&
-        anchorIp &&
-        anchorIp.tfLabel &&
-        anchorIp.tfLabel !== box.tfTag
-          ? anchorIp.relation === 'LS_BEFORE_IP'
-            ? ` ➔ ${anchorIp.tfLabel}`
-            : ` ⬅ ${anchorIp.tfLabel}`
-          : '';
-      const genSuffix =
-        box.isSwap && swapInfo.gen >= 1 ? ` · G${swapInfo.gen}` : '';
-      box.displayLabel = `${box.tfTag} [${cleanFull}${htfSuffix}${genSuffix}]`;
-    }
+    const shortChartTitle = box.displayLabel;
 
     // Build human-readable Persian Node Description
     const dirFa = isBull ? 'صعودی (تقاضا)' : 'نزولی (عرضه)';
@@ -340,8 +343,14 @@ export function buildBoxPassportsAndChains(params: {
       descParts.push('گره شکست خط منشأ ساختار (RS)');
     } else if (box.rsTags.includes('FTR')) {
       descParts.push('گره بیس/مکث دست‌نخورده (FTR Base)');
-    } else if (!anchorIp) {
+    } else if (!anchorIp && dpLinks.length === 0) {
       descParts.push('فلگ اصلاحی میانی روند');
+    }
+    for (const link of dpLinks) {
+      descParts.push(dpDescriptionFa(link.edge, link.parentTfTag));
+    }
+    for (const link of mouthLinks) {
+      descParts.push(mouthDescriptionFa(link.edge, link.parentTfTag));
     }
 
     if (box.reactedByIps && box.reactedByIps.length > 0) {
@@ -370,6 +379,8 @@ export function buildBoxPassportsAndChains(params: {
       descriptionFa: descParts.join(' — '),
       anchorIp,
       reactedByIps: box.reactedByIps ? [...box.reactedByIps] : undefined,
+      dpLinks: dpLinks.length > 0 ? dpLinks.map((l) => ({ ...l })) : undefined,
+      mouthLinks: mouthLinks.length > 0 ? mouthLinks.map((l) => ({ ...l })) : undefined,
       evolutionChain: evoSteps,
       evolutionChainText,
       swapGeneration: box.isSwap ? Math.max(1, swapInfo.gen) : 0,

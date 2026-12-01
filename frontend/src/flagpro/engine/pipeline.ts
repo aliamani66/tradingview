@@ -13,12 +13,14 @@ import {
 import { detectTimeframeFlagBoxes } from './boxDetector';
 import { applyForwardExtensionAndSwaps } from './boxExtension';
 import { buildBoxPassportsAndChains } from './chainEngine';
+import { assignDpLinks, computeEdgeBreakEvents } from './edgeBreakEngine';
 import {
   finalizeBoxLabelsAndStyles,
   processOriginAndLSBoxes,
   processRSLinesAndTags,
 } from './flagNamingEngine';
 import { IndependentPivotRegistry } from './independentPivots';
+import { assignMouthLinks, getMouthCandidateTimeframes } from './mouthEngine';
 import {
   detectBoxStructuralReactions,
   resolveIndepPivotSourceNodes,
@@ -76,6 +78,7 @@ export function runFlagProPipeline(params: {
   pointSize: number;
   digits: number;
   focusedBoxId?: string | null;
+  lastBarClosed?: boolean;
 }): FlagProComputedSnapshot {
   const {
     symbol,
@@ -87,6 +90,7 @@ export function runFlagProPipeline(params: {
     pointSize,
     digits,
     focusedBoxId = null,
+    lastBarClosed = false,
   } = params;
 
   if (!settings.enabled || chartCandles.length < 5) {
@@ -135,6 +139,9 @@ export function runFlagProPipeline(params: {
     Boolean(settings.enableReactionRadar && settings.autoRevealM1Reactions) &&
     chartSec <= 3600;
 
+  // Mouth: with a mouth parent every lower timeframe down to 1m is computed in the background
+  const mouthCandidateTfs = new Set<FlagProTimeframe>(getMouthCandidateTimeframes(settings, chartTf));
+
   // 1. Strict Top-Down MTF Cascade: 1W -> 1D -> 4h -> 1h -> 15m -> 5m -> 1m
   for (const tf of TF_TOP_DOWN_ORDER) {
     const tfCfg = settings.timeframes[tf];
@@ -146,7 +153,8 @@ export function runFlagProPipeline(params: {
       (isIntradayChartForMicroReactions &&
         (tf === '1m' || (chartSec >= 900 && tf === '5m'))) ||
       (ipSourceLookupActive &&
-        (tf === '1m' || tf === '5m' || tf === '15m' || tf === '1h'));
+        (tf === '1m' || tf === '5m' || tf === '15m' || tf === '1h')) ||
+      mouthCandidateTfs.has(tf);
     const needsCompute =
       tfCfg.showBoxes ||
       tfCfg.useAsIndepPivot ||
@@ -167,7 +175,7 @@ export function runFlagProPipeline(params: {
 
     if (tfSeries.length < 5) continue;
 
-    const pivots = buildAlternatingPivots(tfSeries, settings.zigzag, safePoint);
+    const pivots = buildAlternatingPivots(tfSeries, settings.zigzag, safePoint, { lastBarClosed });
     pivotsByTf[tf] = pivots;
 
     if (
@@ -192,7 +200,9 @@ export function runFlagProPipeline(params: {
         const segPivots = buildAlternatingPivots(
           segSeries,
           settings.zigzag,
-          safePoint
+          safePoint,
+          // A historical segment's last bar lies in the past and is closed, unlike the live chart's last bar
+          { lastBarClosed: true }
         );
         const segBoxes = detectTimeframeFlagBoxes({
           tf,
@@ -253,7 +263,8 @@ export function runFlagProPipeline(params: {
       chartZigZag = buildAlternatingPivots(
         chartCandles,
         settings.zigzag,
-        safePoint
+        safePoint,
+        { lastBarClosed }
       );
     }
   }
@@ -266,14 +277,30 @@ export function runFlagProPipeline(params: {
     settings,
   });
 
-  // Also resolve mitigation & naming on background HTF boxes (e.g. H4 when `showBoxes` is off)
-  // so Fractal Multi-Timeframe Nesting Chains (`H4 ⊃ H1 ⊃ M5`) remain 100% aware of live parent HTF zones!
   if (backgroundBoxes.length > 0) {
     processOriginAndLSBoxes({
       boxes: backgroundBoxes,
       indepPivots: allIndepPivots,
       settings,
     });
+  }
+
+  // 2.5. Edge-break events (spec 6.3) over every computed box (the parent is usually a background H4),
+  // then DP — before either finalize call, so the role filter, colours and names include it.
+  // `edgeBreakEvents` also feeds the mouth node.
+  const edgeBreakBoxes = [...activeBoxes, ...backgroundBoxes];
+  const edgeBreakEvents = computeEdgeBreakEvents({
+    boxes: edgeBreakBoxes,
+    chartCandles,
+    chartTf,
+    mtfCandles,
+    settings,
+  });
+  assignDpLinks({ events: edgeBreakEvents, boxes: edgeBreakBoxes, settings });
+
+  // Also resolve mitigation & naming on background HTF boxes (e.g. H4 when `showBoxes` is off)
+  // so Fractal Multi-Timeframe Nesting Chains (`H4 ⊃ H1 ⊃ M5`) remain 100% aware of live parent HTF zones!
+  if (backgroundBoxes.length > 0) {
     applyForwardExtensionAndSwaps({
       boxes: backgroundBoxes,
       chartCandles,
@@ -309,6 +336,15 @@ export function runFlagProPipeline(params: {
   // 5. Final Role Naming (`Origin`, `LS`, `RS`, `Swap`, `Flag`) + Per-TF `visibleRoles` Check
   finalizeBoxLabelsAndStyles(activeBoxes, settings);
 
+  // 5.4. Mouth (spec 6.4): the node straddling each broken edge at the break; names are rebuilt here,
+  // before the passports. Mouth boxes that only exist in the background are promoted so they get passports.
+  const mouthBoxes = assignMouthLinks({
+    events: edgeBreakEvents,
+    boxes: edgeBreakBoxes,
+    settings,
+    chartTf,
+  });
+
   // 5.5. Structural Independent-Pivot Source Node Resolution (`پیوت مستقل ➔ گره واکنش تا 1m`)
   // Resolved BEFORE Passports so every box's Node Passport & Chains include IP reactions!
   const promotedIpSourceBoxes = resolveIndepPivotSourceNodes({
@@ -330,7 +366,7 @@ export function runFlagProPipeline(params: {
       : (TF_TOP_DOWN_ORDER as string[]).includes(chartTf) &&
         (pivotsByTf[chartTf as FlagProTimeframe]?.length ?? 0) >= 2
       ? pivotsByTf[chartTf as FlagProTimeframe]!
-      : buildAlternatingPivots(chartCandles, settings.zigzag, safePoint);
+      : buildAlternatingPivots(chartCandles, settings.zigzag, safePoint, { lastBarClosed });
 
   const microReactionPool = isIntradayChartForMicroReactions
     ? backgroundBoxes.filter((b) => b.tf === '1m' || b.tf === '5m')
@@ -353,6 +389,9 @@ export function runFlagProPipeline(params: {
   for (const b of promotedIpSourceBoxes) promotedMap.set(b.id, b);
   for (const b of promotedReactionBoxes) {
     if (!promotedMap.has(b.id)) promotedMap.set(b.id, b);
+  }
+  for (const b of mouthBoxes) {
+    if (!promotedMap.has(b.id) && !activeBoxes.includes(b)) promotedMap.set(b.id, b);
   }
   const allPromotedBoxes = Array.from(promotedMap.values());
 
@@ -390,6 +429,7 @@ export function runFlagProPipeline(params: {
     selectSmartVisibleBoxes({
       activeBoxes,
       promotedReactionBoxes: allPromotedBoxes,
+      mouthBoxes,
       backgroundProximityPool: bgMicroProximityPool,
       chartCandles,
       chartTf,

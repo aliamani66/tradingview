@@ -36,7 +36,7 @@ function structuredCloneSettings(s: FlagProSettings): FlagProSettings {
   return JSON.parse(JSON.stringify(s));
 }
 
-function mergeLoadedSettings(raw: any): FlagProSettings {
+export function mergeLoadedSettings(raw: any): FlagProSettings {
   if (!raw || typeof raw !== 'object') {
     return structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
   }
