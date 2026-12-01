@@ -66,7 +66,10 @@ export function assignMouthLinks(params: {
       if (!(b.bottom < ev.edgePrice && ev.edgePrice < b.top)) continue;
       // Two candles of the node's own timeframe: the break time is the bar-open time of the finest series
       const tol = 2 * sec * 1000;
-      if (!(b.t1Ms - tol <= ev.breakTimeMs && ev.breakTimeMs <= b.confirmationTimeMs + tol)) continue;
+      // `shapeStartMs`, not `t1Ms`: a left edge inherited from an absorbed earlier node does not make this
+      // node exist at the break
+      const startMs = b.shapeStartMs ?? b.t1Ms;
+      if (!(startMs - tol <= ev.breakTimeMs && ev.breakTimeMs <= b.confirmationTimeMs + tol)) continue;
 
       if (!best) {
         best = b;

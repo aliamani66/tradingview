@@ -7,6 +7,7 @@ import {
   FlagProComputedSnapshot,
   FlagProSettings,
 } from '../types';
+import { resolveBoxDrawExtent } from './boxDrawExtent';
 
 export const FLAGPRO_INDICATOR_NAME = 'FLAGPRO_CANVAS_ENGINE';
 
@@ -277,7 +278,8 @@ export function ensureFlagProIndicatorRegistered(): void {
         for (const box of boxesToRender) {
           const isFocused = focusedBoxId === box.id;
           // In Focus Mode, dim non-focused boxes subtly so user keeps context without clutter
-          const dimmed = Boolean(focusedBoxId && !isFocused);
+          // A frozen trade node (kept only because a trade entered on it) is always drawn faint
+          const dimmed = Boolean(focusedBoxId && !isFocused) || Boolean(box.isFrozenTradeBox && !isFocused);
 
           const isIpSourceBox = Boolean(box.reactedByIps && box.reactedByIps.length > 0);
           const isRadarBox =
@@ -285,42 +287,13 @@ export function ensureFlagProIndicatorRegistered(): void {
             box.selectionReason === 'both';
           const isReactedBox = Boolean(box.hasReaction && box.lastReactionTimeMs);
           const isMouthBox = Boolean(box.mouthLinks && box.mouthLinks.length > 0);
-          const extendInfinite =
-            settings.extensionMode === 'live_infinite' && !box.isMitigated;
 
-          const isNearOrInsideLive =
-            box.pricePositionVsBox === 'inside' ||
-            (box.distanceToLivePips !== undefined && box.distanceToLivePips <= 25);
-
-          // Ensure unmitigated proximity/live boxes reach live candle, and unmitigated/confirm-only reaction boxes
-          // reach their reacting pivot — NEVER extend a broken (`isMitigated`) box past its break point!
-          const maxMitigatedEndTs =
-            box.isMitigated
-              ? box.mitigationTimeMs && box.mitigationTimeMs > 0
-                ? box.mitigationTimeMs
-                : box.t2Ms
-              : Number.POSITIVE_INFINITY;
-
-          let effectiveT2Ms = Math.min(box.t2Ms, maxMitigatedEndTs);
-          if (
-            !box.isMitigated &&
-            (settings.extensionMode !== 'confirm_only' ||
-              isRadarBox ||
-              isNearOrInsideLive) &&
-            liveCandleTs > effectiveT2Ms
-          ) {
-            effectiveT2Ms = liveCandleTs;
-          }
-          if (isReactedBox && box.lastReactionTimeMs! > effectiveT2Ms) {
-            effectiveT2Ms = Math.min(maxMitigatedEndTs, box.lastReactionTimeMs!);
-          }
-          if (isIpSourceBox) {
-            for (const rIp of box.reactedByIps!) {
-              if (rIp.timestampMs > effectiveT2Ms) {
-                effectiveT2Ms = Math.min(maxMitigatedEndTs, rIp.timestampMs);
-              }
-            }
-          }
+          const { effectiveT2Ms, extendInfinite, reachesLiveCandle } = resolveBoxDrawExtent({
+            box,
+            extensionMode: settings.extensionMode,
+            liveCandleTs,
+            snapshotMaxTimeMs: snapshot.maxTimeMs,
+          });
 
           if (!extendInfinite && effectiveT2Ms < visStartTs) continue;
           if (box.t1Ms > visEndTs) continue;
@@ -331,7 +304,7 @@ export function ensureFlagProIndicatorRegistered(): void {
             : tsToPixelX(effectiveT2Ms, candles, xAxis, barSpace);
 
           // Give unmitigated zones reaching live bar a crisp 3.5-bar forward lip; NEVER push a broken box past its break candle!
-          if (!box.isMitigated && !extendInfinite && effectiveT2Ms >= liveCandleTs) {
+          if (reachesLiveCandle) {
             rawX2 = Math.max(rawX2, Math.min(viewRight - 4, liveRightPixel));
           } else if (!box.isMitigated && isReactedBox && !extendInfinite) {
             rawX2 = Math.max(
@@ -446,7 +419,7 @@ export function ensureFlagProIndicatorRegistered(): void {
           }
 
           // Structural Label Badge (Right-anchored near live price or reaction pivot when historical origin is off-screen!)
-          if (settings.showBoxLabels && (!dimmed || isFocused)) {
+          if (settings.showBoxLabels && (!dimmed || isFocused || box.isFrozenTradeBox)) {
             ctx.setLineDash([]);
             ctx.font = isFocused
               ? 'bold 10.5px "Segoe UI", Tahoma, sans-serif'
@@ -472,6 +445,9 @@ export function ensureFlagProIndicatorRegistered(): void {
                     : ` · ${box.distanceToLivePips}p`
                   : '';
               labelText = `📍 ${baseLbl}${distSuffix}`;
+            }
+            if (box.isFrozenTradeBox) {
+              labelText = `✂ ${box.displayLabel} · گره بعداً حذف شد، معامله انجام شده`;
             }
 
             const textMetrics = ctx.measureText(labelText);

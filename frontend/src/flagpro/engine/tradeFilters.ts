@@ -5,6 +5,13 @@ import {
 } from '../types';
 
 /**
+ * Master switch for the kings-only lock and the anti-SL trade filters. Off for now: the kings will be
+ * picked from the dashboard's measured win rates, not from the old hard-coded list, so until then every
+ * entered trade counts whatever the saved settings say.
+ */
+export const TRADE_FILTERS_ACTIVE = false;
+
+/**
  * Normalizes `Origin(...)` aliases to canonical `OInner` for MT5 Golden Kings & Toxic Chain matching,
  * so `Origin(H1)-BU` and `OInner-BU` match identically!
  */
@@ -147,6 +154,7 @@ export function evaluateSetupFilterRejection(
   riskPips: number,
   settings: FlagProSettings
 ): string | null {
+  if (!TRADE_FILTERS_ACTIVE) return null;
   if (isRewardLessThanFriction(riskPips, settings)) {
     return 'فیلتر اصطکاک (سود TP1 کمتر از کمیسیون و اسپرد)';
   }

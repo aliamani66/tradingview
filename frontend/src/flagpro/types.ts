@@ -243,6 +243,8 @@ export interface FlagBoxItem {
   tfTag: string; // 'M1', 'M5', 'M15', 'H1', 'H4', 'D1', 'W1'
   swingIdx: number;
   t1Ms: number;
+  /** The node's own left edge; `t1Ms` can reach further back when it absorbed an earlier overlapping node */
+  shapeStartMs?: number;
   t2Ms: number;
   formationTimeMs: number;
   confirmationTimeMs: number;
@@ -301,6 +303,10 @@ export interface FlagBoxItem {
   isMacro: boolean;
   hasTradeEntered: boolean;
   passesRoleFilter: boolean;
+  /** The engine no longer builds this node; it is kept as it was last seen because a trade entered on it */
+  isFrozenTradeBox?: boolean;
+  /** Market time at which the engine stopped building this node (set with `isFrozenTradeBox`) */
+  removedAtMs?: number;
   /** Index into `historicalSegments[tf]` when discovered on a deep historical swing leg */
   segmentIdx?: number;
   /** Why this box was selected for chart rendering (`recent`, `proximity_radar`, `both`, `classic`) */
@@ -409,6 +415,8 @@ export interface SimulatedTradeSetup {
   /** Complete Node Passport & 3-Dimensional Chains attached to this setup */
   passport?: BoxNodePassport;
   color: string;
+  /** Set when the trade's node was removed by the engine after the trade had entered (market time of the removal) */
+  nodeRemovedAtMs?: number;
 }
 
 export interface FlagProSettings {

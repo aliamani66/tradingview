@@ -465,6 +465,7 @@ export function detectTimeframeFlagBoxes(params: {
       swingIdx: i,
       segmentIdx,
       t1Ms,
+      shapeStartMs: t1Ms,
       t2Ms,
       formationTimeMs,
       confirmationTimeMs,
@@ -512,6 +513,20 @@ export function detectTimeframeFlagBoxes(params: {
     const removed = new Set<number>();
     const thresh = Math.max(0.5, Math.min(0.99, settings.overlapThreshold || 0.8));
 
+    // A node whose far edge (top of a bearish node, bottom of a bullish one) was broken before the
+    // newer node started is dead: the two are separate zones, neither absorbs the other.
+    const wasBrokenBefore = (b: FlagBoxItem, untilTs: number): boolean => {
+      const series =
+        canMapToChart && b.confirmationTimeMs >= chartCandles[0].timestamp ? chartCandles : tfCandles;
+      for (let k = Math.max(0, findBarIndexMs(series, b.confirmationTimeMs)); k < series.length; k++) {
+        const c = series[k];
+        if (c.timestamp <= b.confirmationTimeMs) continue;
+        if (c.timestamp >= untilTs) break;
+        if (b.isBullish ? c.low < b.bottom : c.high > b.top) return true;
+      }
+      return false;
+    };
+
     for (let i = 0; i < survivingBoxes.length; i++) {
       if (removed.has(i)) continue;
       const b1 = survivingBoxes[i];
@@ -536,6 +551,13 @@ export function detectTimeframeFlagBoxes(params: {
         const interH = interTop - interBot;
         const r1 = interH / h1; // Fraction of earlier `b1` covered by newer `b2`
         const r2 = interH / h2; // Fraction of newer `b2` covered by earlier `b1`
+
+        if (
+          (r1 > thresh || r2 > thresh) &&
+          wasBrokenBefore(b1, Math.min(b2.topPivotTimeMs, b2.bottomPivotTimeMs))
+        ) {
+          continue;
+        }
 
         if (r1 > thresh || r2 > thresh) {
           // RTM Engulfing Rule: If newer box `b2` (`Ú¯Ø±Ù‡ Ø¨Ø¹Ø¯ÛŒ`) encompasses/covers `>= thresh` of `b1`

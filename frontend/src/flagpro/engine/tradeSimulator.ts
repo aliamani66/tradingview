@@ -17,6 +17,7 @@ import {
   calculateSmartSetupScore,
   evaluateSetupFilterRejection,
   isQualifiedGoldenKing,
+  TRADE_FILTERS_ACTIVE,
 } from './tradeFilters';
 import {
   calculateSetupStopLoss,
@@ -222,6 +223,67 @@ function simulateSingleModeLifecycle(params: {
       outcomeLabel,
     },
     tpTimes,
+  };
+}
+
+/**
+ * Carries an already-entered trade forward on `exitSeries` with its entry, stop loss and targets
+ * unchanged. Used for a trade whose node the engine no longer builds: the position is still open in the
+ * market, so its outcome keeps following price. A closed trade is returned as is.
+ */
+export function advanceEnteredTrade(params: {
+  trade: SimulatedTradeSetup;
+  exitSeries: Candle[];
+  settings: FlagProSettings;
+  pointSize: number;
+  pipSize: number;
+}): SimulatedTradeSetup {
+  const { trade, exitSeries, settings, pointSize, pipSize } = params;
+  if (trade.isClosed || exitSeries.length === 0) return trade;
+
+  const safePip = pipSize > 0 ? pipSize : pointSize * 10;
+  const fallbackSpread = Math.max(0, settings.estimatedSpreadPips * safePip);
+  const exitStartIdx = Math.max(0, findBarIndexMs(exitSeries, trade.entryTimeMs) + 1);
+
+  const slModes = { ...trade.slModes };
+  let tpTimes: [number, number, number, number] | null = null;
+  let active: SingleSlModeOutcome | null = null;
+
+  for (const mode of STOP_LOSS_MODES_ORDER) {
+    const prev = trade.slModes[mode];
+    if (!prev) continue;
+    const sim = simulateSingleModeLifecycle({
+      mode,
+      isBuy: trade.isBuy,
+      entryPrice: trade.entryPrice,
+      slPrice: prev.slPrice,
+      risk: prev.riskPrice,
+      riskPips: prev.riskPips,
+      exitSeries,
+      exitStartIdx,
+      pointSize,
+      fallbackSpread,
+    });
+    slModes[mode] = sim.outcome;
+    if (prev.slPrice === trade.slPrice && (!active || mode === settings.slMode)) {
+      active = sim.outcome;
+      tpTimes = sim.tpTimes;
+    }
+  }
+  if (!active || !tpTimes) return trade;
+
+  return {
+    ...trade,
+    slModes,
+    tp1TimeMs: tpTimes[0],
+    tp2TimeMs: tpTimes[1],
+    tp3TimeMs: tpTimes[2],
+    tp4TimeMs: tpTimes[3],
+    hitTP: active.hitTP,
+    isClosed: active.isClosed,
+    exitTimeMs: active.exitTimeMs,
+    realizedR: active.standardR,
+    scaleOutAvgR: active.scaleOutAvgR,
   };
 }
 
@@ -523,7 +585,7 @@ export function simulateFlagProTrades(params: {
       activeRiskPips,
       settings
     );
-    if (!rejectedReason && settings.onlyTradeKings && !isGoldenKing) {
+    if (TRADE_FILTERS_ACTIVE && !rejectedReason && settings.onlyTradeKings && !isGoldenKing) {
       rejectedReason = 'خارج از لیست سلاطین برگزیده (Kings Only)';
     }
 

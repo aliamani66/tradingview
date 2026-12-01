@@ -20,6 +20,7 @@ import {
   Radar,
 } from 'lucide-react';
 import { useChartStore } from '../../store/useChartStore';
+import { TRADE_FILTERS_ACTIVE } from '../engine/tradeFilters';
 import { buildFlagProTradesCsv } from '../engine/tradeSimulator';
 import { FlagProPresetId, useFlagProStore } from '../store/useFlagProStore';
 import { openFlagProDashboardTab } from '../sync/flagProSyncBus';
@@ -986,7 +987,16 @@ export const FlagProSidebarPanel: React.FC = () => {
               </div>
 
               {/* Golden Kings & Smart Anti-SL Filters */}
-              <div className="pt-1.5 border-t border-[#2a2e39] space-y-1.5">
+              {!TRADE_FILTERS_ACTIVE && (
+                <div className="pt-1.5 border-t border-[#2a2e39] text-[10px] text-[#f59e0b]">
+                  قفل سلاطین و فیلترهای ضد استاپ فعلاً غیرفعال‌اند؛ همه‌ی معامله‌های واردشده حساب می‌شوند.
+                </div>
+              )}
+              <div
+                className={`pt-1.5 border-t border-[#2a2e39] space-y-1.5 ${
+                  TRADE_FILTERS_ACTIVE ? '' : 'opacity-40 pointer-events-none'
+                }`}
+              >
                 <label className="flex items-center justify-between cursor-pointer font-semibold text-[#ffd700]">
                   <span>👑 قفل انحصاری ۱۸ سلطان طلایی (Kings Only)</span>
                   <input

@@ -5,6 +5,12 @@ import { sliceCandlesAtReplayTime } from '../../services/replayEngine';
 import { Candle, LiveTick, ReplayState, SymbolInfo } from '../../types/chart';
 import { loadMtfCandleBundle } from '../engine/mtfDataManager';
 import { emptyFlagProSnapshot, runFlagProPipeline } from '../engine/pipeline';
+import {
+  applyTradeLedger,
+  createTradeLedger,
+  TradeLedger,
+  tradeLedgerScopeKey,
+} from '../engine/tradeLedger';
 import { HoveredFlagBoxState, useFlagProStore } from '../store/useFlagProStore';
 import {
   publishFlagProSnapshot,
@@ -55,6 +61,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
   const settings = useFlagProStore((s) => s.settings);
 
   const renderNonceRef = useRef<number>(1);
+  const tradeLedgerRef = useRef<TradeLedger>(createTradeLedger());
   const mountedOnChartInstanceRef = useRef<Chart | null>(null);
 
   // Latest inputs & throttling refs for ultra-smooth zero-lag live tick updates
@@ -215,7 +222,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
           latestInp.replay.replayTimeMs > 0
             ? latestInp.replay.replayTimeMs
             : undefined;
-        const snap = runFlagProPipeline({
+        const computed = runFlagProPipeline({
           symbol: latestInp.symbol,
           chartTf: latestInp.timeframe,
           chartCandles: effectiveCandles,
@@ -227,6 +234,28 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
           focusedBoxId: curFocusId,
           replayTimeMs: activeReplayTimeMs,
         });
+
+        // Entered trades are kept across recomputations. While the replay cut point is being picked
+        // the chart shows candles after the replay clock, so nothing is recorded then.
+        const isPickingCut = Boolean(latestInp.replay?.isActive && latestInp.replay.isSelectingCut);
+        const m1Candles = mtfCandles['1m'];
+        const snap = isPickingCut
+          ? computed
+          : applyTradeLedger({
+              ledger: tradeLedgerRef.current,
+              snapshot: computed,
+              nowMs: computed.maxTimeMs,
+              scopeKey: tradeLedgerScopeKey(
+                latestInp.symbol,
+                latestInp.timeframe,
+                latestInp.settings,
+                Boolean(latestInp.replay?.isActive)
+              ),
+              exitCandles: m1Candles && m1Candles.length > 2 ? m1Candles : effectiveCandles,
+              settings: latestInp.settings,
+              pointSize: computed.pointSize,
+              pipSize: computed.pipSize,
+            });
 
         setFlagProPaneRenderPayload(latestInp.paneId, {
           snapshot: snap,
@@ -665,6 +694,12 @@ export const FlagProChartHud: React.FC<{
             </button>
           </div>
 
+          {focusedBox?.isFrozenTradeBox && (
+            <div className="text-[10.5px] text-[#f59e0b] border-t border-[#2a2e39] pt-1">
+              ✂ این گره بعداً حذف شد، ولی معامله‌اش قبل از حذف انجام شده است.
+            </div>
+          )}
+
           {focusedPassport && (
             <div className="text-[10.5px] leading-relaxed border-t border-[#2a2e39] pt-1 space-y-0.5">
               <div className="text-white font-medium">
@@ -733,11 +768,28 @@ export const FlagProChartHud: React.FC<{
                   : 'bg-[#089981]/20 text-[#089981]'
               }`}
             >
-              {hoveredBox.box.isMitigated
+              {hoveredBox.box.isFrozenTradeBox
+                ? 'حذف‌شده'
+                : hoveredBox.box.isMitigated
                 ? 'مصرف‌شده (Mitigated)'
                 : 'تازه (Fresh)'}
             </span>
           </div>
+
+          {hoveredBox.box.isFrozenTradeBox && (
+            <div className="rounded bg-[#f59e0b]/10 border border-[#f59e0b]/40 px-2 py-1 text-[10.5px] leading-relaxed text-[#f59e0b]">
+              ✂ این گره بعداً حذف شد
+              {hoveredBox.box.removedAtMs ? (
+                <>
+                  {' '}
+                  (<bdi dir="ltr" className="font-mono">
+                    {new Date(hoveredBox.box.removedAtMs).toISOString().slice(5, 16).replace('T', ' ')}
+                  </bdi>)
+                </>
+              ) : null}
+              ، ولی معامله‌اش قبل از حذف انجام شده است.
+            </div>
+          )}
 
           {/* Layer 2: Full Persian Node Passport Description */}
           {passport && (

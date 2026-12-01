@@ -97,6 +97,14 @@ function node(
 
 const settings = scenarioSettings();
 
+describe('mouth timing', () => {
+  it('a node whose own shape starts after the break is not a mouth, even with a left edge inherited from an absorbed node', () => {
+    // Left edge 10 minutes before the break (inherited), own pivots 19 minutes after it
+    const late = node('late', '1m', 99.5, 100.5, -10, 30, { shapeStartMs: T + 19 * MIN });
+    expect(assignMouthLinks({ events: [topEvent], boxes: [late], settings, chartTf: '5m' })).toEqual([]);
+  });
+});
+
 describe('mouth settings and parents', () => {
   it('default showMouth is true except 1m and 5m', () => {
     const tfs = DEFAULT_FLAGPRO_SETTINGS.timeframes;
