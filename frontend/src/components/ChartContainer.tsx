@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { init, dispose, Chart, ActionType, OverlayEvent } from 'klinecharts';
 import { Scissors, Loader2, Settings, X, Crosshair, GripHorizontal, ChevronsRight } from 'lucide-react';
 import { api } from '../services/api';
+import { applyNewDataKeepingView } from '../services/replayChartView';
 import { marketWs } from '../services/ws';
 import { playAlertSound } from '../services/sound';
 import {
@@ -1100,7 +1101,8 @@ export const ChartContainer: React.FC = () => {
         }
       },
       restoreAllCandles: (all) => {
-        chart.applyNewData(transformForChartType(all), true);
+        // `all` also holds the candles after the replay point: stay on the bars the user was looking at
+        applyNewDataKeepingView(chart, transformForChartType(all), true);
       },
       captureChartBaseImage: () => {
         try {

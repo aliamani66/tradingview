@@ -1867,7 +1867,17 @@ export const useChartStore = create<ChartStore>((set, get) => ({
     }));
 
     try {
-      const res = await api.getCandlesWindow(state.symbol, tf, anchorMs, 400, 1500);
+      // History is fetched by bar count: the window endpoint spans a fixed stretch of time, so weekends and
+      // session gaps would leave only a handful of bars on screen after the switch.
+      const [histRes, res] = await Promise.all([
+        api.getCandles(state.symbol, tf, 1500, anchorMs).catch(() => null),
+        api.getCandlesWindow(state.symbol, tf, anchorMs, 400, 1500),
+      ]);
+      const windowStartTs = res.candles[0]?.timestamp ?? Number.POSITIVE_INFINITY;
+      const olderHistory = (histRes?.candles ?? []).filter((c) => c.timestamp < windowStartTs);
+      if (olderHistory.length > 0) {
+        res.candles = [...olderHistory, ...res.candles];
+      }
       const tfSec = getTimeframeSeconds(tf);
       const tfMs = tfSec * 1000;
       const isMidBar = anchorMs % tfMs !== 0;
