@@ -1,13 +1,24 @@
 import { api } from '../../services/api';
 import { sliceCandlesAtReplayTime } from '../../services/replayEngine';
-import { Candle, getTimeframeSeconds, LiveTick, ReplayState } from '../../types/chart';
+import {
+  Candle,
+  getTimeframeSeconds,
+  LiveTick,
+  ReplayState,
+  Timeframe,
+} from '../../types/chart';
 import {
   FLAGPRO_TF_SECONDS,
   FlagProSettings,
   FlagProTimeframe,
   MtfCandleMap,
+  MtfHistoricalSegmentsMap,
   TF_TOP_DOWN_ORDER,
 } from '../types';
+import {
+  computeLiveProximityMetrics,
+  findUnmitigatedHistoricalFrontierCenters,
+} from './smartProximityEngine';
 
 interface CacheEntry {
   candles: Candle[];
@@ -18,36 +29,62 @@ interface CacheEntry {
 const mtfCache = new Map<string, CacheEntry>();
 const inflightRequests = new Map<string, Promise<Candle[]>>();
 
+// Long-lived cache for historical swing windows (historical past bars don't mutate!)
+const histWindowCache = new Map<string, { candles: Candle[]; fetchedAtMs: number }>();
+const inflightWindowRequests = new Map<string, Promise<Candle[]>>();
+
 const CACHE_TTL_MS = 20_000;
+const HIST_WINDOW_TTL_MS = 300_000; // 5 minutes
 
 function getCacheKey(symbol: string, tf: string): string {
   return `${symbol.toUpperCase()}__${tf}`;
 }
 
-function getDefaultBarLimit(tf: FlagProTimeframe, daysBack: number): number {
+function getDefaultBarLimit(
+  tf: FlagProTimeframe,
+  daysBack: number,
+  proximityRadarEnabled: boolean,
+  ipSourceResolutionEnabled = false
+): number {
   const sec = FLAGPRO_TF_SECONDS[tf] || 900;
-  if (daysBack > 0) {
-    const needed = Math.ceil((daysBack * 86400) / sec) + 400;
-    return Math.max(500, Math.min(5000, needed));
-  }
+
+  // Lean, high-speed bar limits keeping main-thread execution fast while covering multi-day M1..HTF structure
+  let baseLimit = 1500;
   switch (tf) {
     case '1W':
-      return 300;
+      baseLimit = 300;
+      break;
     case '1D':
-      return 600;
+      baseLimit = 600;
+      break;
     case '4h':
-      return 1200;
+      baseLimit = 1200;
+      break;
     case '1h':
-      return 1800;
+      baseLimit = 1800;
+      break;
     case '15m':
-      return 2500;
+      baseLimit = 2500;
+      break;
     case '5m':
-      return 3500;
+      baseLimit = 3500;
+      break;
     case '1m':
-      return 5000;
-    default:
-      return 1500;
+      baseLimit = ipSourceResolutionEnabled ? 4500 : 3500;
+      break;
   }
+
+  if (daysBack > 0 && !proximityRadarEnabled) {
+    const needed = Math.ceil((daysBack * 86400) / sec) + 300;
+    return Math.max(600, Math.min(5000, needed));
+  }
+
+  if (daysBack > 0) {
+    const needed = Math.ceil((daysBack * 86400) / sec) + 300;
+    return Math.min(5000, Math.max(baseLimit, needed));
+  }
+
+  return baseLimit;
 }
 
 /**
@@ -145,16 +182,50 @@ export function mergeLiveTickIntoTfCandles(
 }
 
 /**
+ * Prepends deep historical cached candles (`deepHistory`) before `liveChartSeries`
+ * so even when `chartCandles` only loaded 1,500 bars on `1m` or `5m`, FlagPro sees 10,000 bars!
+ */
+function mergeDeepPrefixWithChartCandles(
+  deepHistory: Candle[],
+  liveChartSeries: Candle[]
+): Candle[] {
+  if (deepHistory.length === 0) return liveChartSeries;
+  if (liveChartSeries.length === 0) return deepHistory;
+
+  const firstChartTs = liveChartSeries[0].timestamp;
+  if (deepHistory[0].timestamp >= firstChartTs) {
+    return liveChartSeries;
+  }
+
+  const prefix: Candle[] = [];
+  for (let i = 0; i < deepHistory.length; i++) {
+    if (deepHistory[i].timestamp < firstChartTs) {
+      prefix.push(deepHistory[i]);
+    } else {
+      break;
+    }
+  }
+  return prefix.length > 0 ? [...prefix, ...liveChartSeries] : liveChartSeries;
+}
+
+/**
  * Fetches & caches raw candles for a single `(symbol, tf)` pair.
  */
 export async function fetchTfCandlesCached(
   symbol: string,
   tf: FlagProTimeframe,
   daysBack: number,
-  forceRefresh = false
+  proximityRadarEnabled = true,
+  forceRefresh = false,
+  ipSourceResolutionEnabled = true
 ): Promise<Candle[]> {
   const key = getCacheKey(symbol, tf);
-  const limit = getDefaultBarLimit(tf, daysBack);
+  const limit = getDefaultBarLimit(
+    tf,
+    daysBack,
+    proximityRadarEnabled,
+    ipSourceResolutionEnabled
+  );
   const now = Date.now();
   const hit = mtfCache.get(key);
 
@@ -173,7 +244,7 @@ export async function fetchTfCandlesCached(
   if (existingReq) return existingReq;
 
   const req = api
-    .getCandles(symbol, tf, limit)
+    .getCandles(symbol, tf as Timeframe, limit)
     .then((res) => {
       const list = Array.isArray(res?.candles) ? res.candles : [];
       mtfCache.set(key, {
@@ -194,10 +265,55 @@ export async function fetchTfCandlesCached(
 }
 
 /**
- * Determines which timeframes must be loaded based on BOTH:
+ * Fetches & caches a surgical historical window around `centerTs` (e.g. an unmitigated `1m` or `5m`
+ * swing leg from weeks ago that live price is currently approaching!).
+ */
+async function fetchHistoricalWindowCached(
+  symbol: string,
+  tf: FlagProTimeframe,
+  centerTs: number,
+  beforeBars = 850,
+  afterBars = 850
+): Promise<Candle[]> {
+  // Quantize centerTs to 1-hour grid so live tick jitter hits memory cache in 0ms
+  const quantizedTs = Math.round(centerTs / 3_600_000) * 3_600_000;
+  const key = `${symbol.toUpperCase()}__${tf}__WIN__${quantizedTs}`;
+  const now = Date.now();
+  const cached = histWindowCache.get(key);
+
+  if (cached && now - cached.fetchedAtMs < HIST_WINDOW_TTL_MS && cached.candles.length > 0) {
+    return cached.candles;
+  }
+
+  const existing = inflightWindowRequests.get(key);
+  if (existing) return existing;
+
+  const req = api
+    .getCandlesWindow(symbol, tf as Timeframe, quantizedTs, beforeBars, afterBars)
+    .then((res) => {
+      const list = Array.isArray(res?.candles) ? res.candles : [];
+      histWindowCache.set(key, {
+        candles: list,
+        fetchedAtMs: Date.now(),
+      });
+      inflightWindowRequests.delete(key);
+      return list;
+    })
+    .catch(() => {
+      inflightWindowRequests.delete(key);
+      return cached?.candles ?? [];
+    });
+
+  inflightWindowRequests.set(key, req);
+  return req;
+}
+
+/**
+ * Determines which timeframes must be loaded based on:
  * 1. `showBoxes === true`
- * 2. `useAsIndepPivot === true` (background HTF pivot lock even when `showBoxes === false`!)
- * 3. `1m` when Phase 6 M1 trade exit precision is active on intraday charts.
+ * 2. `useAsIndepPivot === true`
+ * 3. Explicit `originIpSource`
+ * 4. Lightweight `15m` Price-Corridor Scout when `1m` or `5m` Proximity Radar is active!
  */
 export function getRequiredTimeframes(
   settings: FlagProSettings,
@@ -227,13 +343,68 @@ export function getRequiredTimeframes(
     }
   }
 
+  const chartSec = getTimeframeSeconds(chartTf);
+  const anyCheckedIndepPivot = TF_TOP_DOWN_ORDER.some(
+    (tf) => settings.timeframes[tf]?.useAsIndepPivot
+  );
+
+  // When any timeframe has `پیوت مستقل` checked + `showIndepPivotSourceNodes` is ON,
+  // auto-load lower timeframes all the way down to `1m` so we can reveal which node each IP reacted to!
+  if (
+    anyCheckedIndepPivot &&
+    settings.showIndepPivotSourceNodes &&
+    chartSec <= 14400
+  ) {
+    if (chartSec <= 3600) {
+      needed.add('1m');
+      needed.add('5m');
+      needed.add('15m');
+      if (settings.timeframes['4h']?.useAsIndepPivot || settings.timeframes['1D']?.useAsIndepPivot) {
+        needed.add('1h');
+      }
+    } else {
+      // On 4h chart: resolve down through 1h/15m/5m (and 1m for most recent window)
+      needed.add('1h');
+      needed.add('15m');
+      needed.add('5m');
+      needed.add('1m');
+    }
+  }
+
+  // Auto-load `1m` (and `5m`) on intraday charts when Reaction Radar auto-reveal is active!
+  if (settings.enableReactionRadar && settings.autoRevealM1Reactions) {
+    if (chartTf === '1m' || chartTf === '5m') {
+      needed.add('1m');
+    } else if (chartTf === '15m') {
+      needed.add('5m');
+      needed.add('1m');
+    }
+  }
+
+  // Ensure a continuous multi-month scout/bridge series (`15m` or `1h`) is present
+  // whenever `1m` or `5m` boxes are active with Proximity Radar!
+  if (
+    settings.smartDisplayMode &&
+    settings.enableProximityRadar &&
+    (needed.has('1m') || needed.has('5m')) &&
+    !needed.has('15m') &&
+    !needed.has('1h')
+  ) {
+    needed.add('15m');
+  }
+
   return TF_TOP_DOWN_ORDER.filter((tf) => needed.has(tf));
 }
 
+export interface LoadedMtfBundleResult {
+  mtfCandles: MtfCandleMap;
+  historicalSegments: MtfHistoricalSegmentsMap;
+}
+
 /**
- * Builds a complete, replay-safe `MtfCandleMap` for all required timeframes.
- * In Bar Replay mode, strictly slices higher/lower timeframes at `replay.replayTimeMs`
- * so zero future candles ever leak into ZigZag or Independent Pivot calculations.
+ * Builds a complete, replay-safe `MtfCandleMap` + `historicalSegments` for all required timeframes.
+ * Includes Coarse-to-Fine Historical Price-Corridor Window Discovery so even `1m` and `5m` boxes
+ * from weeks ago on prior unmitigated swing legs are discovered when live price approaches them!
  */
 export async function loadMtfCandleBundle(params: {
   symbol: string;
@@ -242,27 +413,67 @@ export async function loadMtfCandleBundle(params: {
   settings: FlagProSettings;
   liveTick: LiveTick | null;
   replay?: ReplayState | null;
-}): Promise<MtfCandleMap> {
-  const { symbol, chartTf, chartCandles, settings, liveTick, replay } = params;
+  pointSize?: number;
+}): Promise<LoadedMtfBundleResult> {
+  const {
+    symbol,
+    chartTf,
+    chartCandles,
+    settings,
+    liveTick,
+    replay,
+    pointSize = 0.01,
+  } = params;
   const requiredTfs = getRequiredTimeframes(settings, chartTf);
   const chartSec = getTimeframeSeconds(chartTf);
   const isReplay = Boolean(replay?.isActive && replay.replayTimeMs > 0);
   const replayTimeMs = isReplay && replay ? replay.replayTimeMs : 0;
+  const radarOn = Boolean(settings.smartDisplayMode && settings.enableProximityRadar);
+  const ipSrcOn = Boolean(settings.showIndepPivotSourceNodes);
 
   const entries = await Promise.all(
     requiredTfs.map(async (tf): Promise<[FlagProTimeframe, Candle[]]> => {
       const tfSec = FLAGPRO_TF_SECONDS[tf];
+      const targetDepth = getDefaultBarLimit(
+        tf,
+        settings.historyDaysBack,
+        radarOn,
+        ipSrcOn
+      );
 
-      // 1. Exact match with current chart timeframe: reuse visible chartCandles directly!
+      // 1. Exact match with current chart timeframe: also prepend deep cached history if chartCandles is short!
       if (tf === chartTf && chartCandles.length > 0) {
-        const series = isReplay
+        const liveSeries = isReplay
           ? chartCandles
           : mergeLiveTickIntoTfCandles(chartCandles, tf, liveTick, symbol);
-        return [tf, series];
+
+        if (liveSeries.length >= targetDepth) {
+          return [tf, liveSeries];
+        }
+
+        const deepRaw = await fetchTfCandlesCached(
+          symbol,
+          tf,
+          settings.historyDaysBack,
+          radarOn,
+          false,
+          ipSrcOn
+        );
+        if (deepRaw.length === 0) return [tf, liveSeries];
+
+        const merged = mergeDeepPrefixWithChartCandles(deepRaw, liveSeries);
+        return [tf, merged];
       }
 
       // 2. Fetch cached MTF candles from backend
-      let raw = await fetchTfCandlesCached(symbol, tf, settings.historyDaysBack);
+      let raw = await fetchTfCandlesCached(
+        symbol,
+        tf,
+        settings.historyDaysBack,
+        radarOn,
+        false,
+        ipSrcOn
+      );
 
       // Fallback: if backend returned empty and tf > chartTf, resample from chartCandles
       if (raw.length === 0 && tfSec > chartSec && chartCandles.length > 0) {
@@ -285,7 +496,13 @@ export async function loadMtfCandleBundle(params: {
             : tfSec > chartSec
             ? chartTf
             : undefined;
-        const sliced = sliceCandlesAtReplayTime(raw, tf, replayTimeMs, subSource, subTf);
+        const sliced = sliceCandlesAtReplayTime(
+          raw,
+          tf,
+          replayTimeMs,
+          subSource,
+          subTf
+        );
         return [tf, sliced.visible];
       }
 
@@ -300,9 +517,82 @@ export async function loadMtfCandleBundle(params: {
       map[tf] = list;
     }
   }
-  return map;
+
+  // 5. Coarse-to-Fine Deep Historical Price-Corridor Window Discovery for `1m` & `5m`
+  const historicalSegments: MtfHistoricalSegmentsMap = {};
+
+  if (radarOn && chartCandles.length > 0) {
+    const scoutSeries =
+      map['15m'] && map['15m']!.length > 20
+        ? map['15m']!
+        : map['1h'] && map['1h']!.length > 20
+        ? map['1h']!
+        : null;
+
+    if (scoutSeries) {
+      const proxMetrics = computeLiveProximityMetrics(
+        chartCandles,
+        settings,
+        pointSize
+      );
+      const fineTfs: FlagProTimeframe[] = ['5m', '1m'];
+
+      await Promise.all(
+        fineTfs.map(async (fineTf) => {
+          const tfCfg = settings.timeframes[fineTf];
+          if (!tfCfg || (!tfCfg.showBoxes && !tfCfg.useAsIndepPivot)) return;
+
+          const tail = map[fineTf];
+          if (!tail || tail.length === 0) return;
+
+          const tailOldestTs = tail[0].timestamp;
+          if (scoutSeries[0].timestamp >= tailOldestTs) return;
+
+          const minSepMs =
+            fineTf === '1m' ? 18 * 3_600_000 : 72 * 3_600_000;
+          const centers = findUnmitigatedHistoricalFrontierCenters({
+            scoutCandles: scoutSeries,
+            olderThanTsMs: tailOldestTs,
+            livePrice: proxMetrics.livePrice,
+            corridorRadius: proxMetrics.baseProximityRadius * 1.25,
+            minClusterSeparationMs: minSepMs,
+            maxWindows: 1,
+          });
+
+          if (centers.length === 0) return;
+
+          const rawWindows = await Promise.all(
+            centers.map((cTs) =>
+              fetchHistoricalWindowCached(symbol, fineTf, cTs, 500, 500)
+            )
+          );
+
+          const validSegments: Candle[][] = [];
+          for (const win of rawWindows) {
+            if (win.length < 15) continue;
+            // Strictly trim any bar overlapping `tail` or `replayTimeMs`
+            const maxAllowedTs = isReplay
+              ? Math.min(tailOldestTs, replayTimeMs)
+              : tailOldestTs;
+            const trimmed = win.filter((c) => c.timestamp < maxAllowedTs);
+            if (trimmed.length >= 15) {
+              validSegments.push(trimmed);
+            }
+          }
+
+          if (validSegments.length > 0) {
+            validSegments.sort((a, b) => a[0].timestamp - b[0].timestamp);
+            historicalSegments[fineTf] = validSegments;
+          }
+        })
+      );
+    }
+  }
+
+  return { mtfCandles: map, historicalSegments };
 }
 
 export function clearFlagProMtfCache(): void {
   mtfCache.clear();
+  histWindowCache.clear();
 }

@@ -17,6 +17,7 @@ import {
   ExternalLink,
   BarChart3,
   Target,
+  Radar,
 } from 'lucide-react';
 import { useChartStore } from '../../store/useChartStore';
 import { buildFlagProTradesCsv } from '../engine/tradeSimulator';
@@ -89,6 +90,7 @@ export const FlagProSidebarPanel: React.FC = () => {
 
   const [openSec, setOpenSec] = useState<Record<string, boolean>>({
     tf_matrix: true,
+    proximity_radar: true,
     trades_kings: true,
     zigzag: false,
     boxes_naming: false,
@@ -233,22 +235,30 @@ export const FlagProSidebarPanel: React.FC = () => {
         </button>
 
         {/* Live Telemetry Summary Strip */}
-        <div className="grid grid-cols-3 gap-1 text-center">
+        <div className="grid grid-cols-4 gap-1 text-center">
           <div className="rounded bg-[#1e222d] border border-[#2a2e39] py-1 px-1">
-            <div className="text-[9.5px] text-[#787b86]">باکس‌های چارت</div>
-            <div dir="ltr" className="font-bold text-[11.5px] text-white">
+            <div className="text-[9px] text-[#787b86]">باکس چارت</div>
+            <div dir="ltr" className="font-bold text-[11px] text-white">
               {snap ? `${snap.stats.visibleBoxes}/${snap.stats.totalBoxes}` : '0'}
             </div>
           </div>
+          <div className="rounded bg-[#1e222d] border border-[#38bdf8]/35 py-1 px-1">
+            <div className="text-[9px] text-[#38bdf8]">رادار / واکنش</div>
+            <div dir="ltr" className="font-bold text-[11px] text-[#38bdf8]">
+              {snap
+                ? `${snap.stats.proximityRadarBoxes ?? 0} / ⚡${snap.stats.reactedRadarBoxes ?? 0}`
+                : '0'}
+            </div>
+          </div>
           <div className="rounded bg-[#1e222d] border border-[#2a2e39] py-1 px-1">
-            <div className="text-[9.5px] text-[#787b86]">پیوت مستقل قفل</div>
-            <div dir="ltr" className="font-bold text-[11.5px] text-[#ff9800]">
+            <div className="text-[9px] text-[#787b86]">پیوت مستقل</div>
+            <div dir="ltr" className="font-bold text-[11px] text-[#ff9800]">
               {snap ? snap.stats.lockedIndepPivots : 0}
             </div>
           </div>
           <div className="rounded bg-[#1e222d] border border-[#2a2e39] py-1 px-1">
-            <div className="text-[9.5px] text-[#787b86]">معاملات چارت</div>
-            <div dir="ltr" className="font-bold text-[11.5px] text-[#00e676]">
+            <div className="text-[9px] text-[#787b86]">معاملات</div>
+            <div dir="ltr" className="font-bold text-[11px] text-[#00e676]">
               {snap && snap.stats.totalTrades > 0
                 ? `${snap.stats.totalTrades} (${snap.stats.winRate}%)`
                 : '0'}
@@ -548,6 +558,283 @@ export const FlagProSidebarPanel: React.FC = () => {
         </div>
 
         {/* ===================================================================== */}
+        {/* SECTION 1.5: SMART PRICE-PROXIMITY HISTORICAL RADAR & ANTI-CLUTTER    */}
+        {/* ===================================================================== */}
+        <div>
+          <button
+            type="button"
+            onClick={() => toggleSec('proximity_radar')}
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
+              <Radar className="w-3.5 h-3.5 text-[#38bdf8]" />
+              <span>رادار هوشمند مجاورت قیمت (ضد شلوغی چارت)</span>
+            </div>
+            {openSec.proximity_radar ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[#787b86]" />
+            ) : (
+              <ChevronLeft className="w-3.5 h-3.5 text-[#787b86]" />
+            )}
+          </button>
+
+          {openSec.proximity_radar && (
+            <div className="p-2.5 space-y-2 bg-[#1e222d]">
+              <label className="flex items-center justify-between cursor-pointer font-semibold text-[#ff9800]">
+                <span>🎯 نمایش گره واکنشِ پیوت‌های مستقل (تا 1m) + شناسنامه</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showIndepPivotSourceNodes}
+                  onChange={(e) =>
+                    updateSettings({ showIndepPivotSourceNodes: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#ff9800]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer font-semibold text-white">
+                <span>فیلتر فوق‌خلوت (فقط باکس اخیر + نزدیک قیمت + IP)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.smartDisplayMode}
+                  onChange={(e) =>
+                    updateSettings({ smartDisplayMode: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 accent-[#38bdf8]"
+                />
+              </label>
+
+              {settings.smartDisplayMode && (
+                <>
+                  <label className="flex items-center justify-between cursor-pointer text-[#38bdf8]">
+                    <span>📍 واکشی خودکار باکس‌های تاریخی نزدیک قیمت (تا 1m)</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.enableProximityRadar}
+                      onChange={(e) =>
+                        updateSettings({ enableProximityRadar: e.target.checked })
+                      }
+                      className="w-3.5 h-3.5 accent-[#38bdf8]"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between cursor-pointer text-[#ffd700] font-semibold">
+                    <span>⚡ نمایش گره‌های دارای واکنش HH/LL (حتی 1m مخفی)</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.enableReactionRadar}
+                      onChange={(e) =>
+                        updateSettings({
+                          enableReactionRadar: e.target.checked,
+                          autoRevealM1Reactions: e.target.checked,
+                        })
+                      }
+                      className="w-3.5 h-3.5 accent-[#ffd700]"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-4 gap-1 pt-0.5">
+                    <div>
+                      <label className="block text-[9px] text-[#94a3b8] mb-0.5 truncate">
+                        باکس اخیر
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        value={settings.recentBoxesPerTf}
+                        onChange={(e) =>
+                          updateSettings({
+                            recentBoxesPerTf: Math.max(
+                              0,
+                              Math.min(30, Number(e.target.value) || 0)
+                            ),
+                          })
+                        }
+                        dir="ltr"
+                        className="w-full px-1 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-center text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[9px] text-[#94a3b8] mb-0.5 truncate">
+                        بالا/پایین
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={settings.maxProximityBoxesPerSide}
+                        onChange={(e) =>
+                          updateSettings({
+                            maxProximityBoxesPerSide: Math.max(
+                              1,
+                              Math.min(10, Number(e.target.value) || 2)
+                            ),
+                          })
+                        }
+                        dir="ltr"
+                        className="w-full px-1 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-center text-[#38bdf8] font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[9px] text-[#94a3b8] mb-0.5 truncate">
+                        واکنش‌ها
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        value={settings.maxReactedBoxes}
+                        onChange={(e) =>
+                          updateSettings({
+                            maxReactedBoxes: Math.max(
+                              0,
+                              Math.min(20, Number(e.target.value) || 0)
+                            ),
+                          })
+                        }
+                        dir="ltr"
+                        className="w-full px-1 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-center text-[#ffd700] font-bold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[9px] text-[#94a3b8] mb-0.5 truncate">
+                        شعاع ATR
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        step={0.5}
+                        value={settings.proximityAtrMultiplier}
+                        onChange={(e) =>
+                          updateSettings({
+                            proximityAtrMultiplier: Math.max(
+                              1,
+                              Number(e.target.value) || 3.5
+                            ),
+                          })
+                        }
+                        dir="ltr"
+                        className="w-full px-1 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-center text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Live Independent-Pivot Source Nodes (with Node Passport!) & Nearby Radar List */}
+                  {snap &&
+                    snap.visibleBoxes.some(
+                      (b) =>
+                        Boolean(b.reactedByIps?.length) ||
+                        b.selectionReason === 'proximity_radar' ||
+                        b.selectionReason === 'reacted_node' ||
+                        b.selectionReason === 'ip_reaction_source' ||
+                        b.selectionReason === 'both' ||
+                        b.hasReaction
+                    ) && (
+                      <div className="pt-1.5 border-t border-[#2a2e39] space-y-1">
+                        <div className="text-[10px] font-semibold text-[#94a3b8]">
+                          🎯 گره‌های واکنشِ پیوت‌های مستقل ({snap.stats.ipSourceBoxes ?? 0}) و رادار زنده:
+                        </div>
+                        <div className="max-h-[185px] overflow-y-auto space-y-1 pr-0.5">
+                          {snap.visibleBoxes
+                            .filter(
+                              (b) =>
+                                Boolean(b.reactedByIps?.length) ||
+                                b.selectionReason === 'proximity_radar' ||
+                                b.selectionReason === 'reacted_node' ||
+                                b.selectionReason === 'ip_reaction_source' ||
+                                b.selectionReason === 'both' ||
+                                b.hasReaction
+                            )
+                            .slice()
+                            .sort(
+                              (a, b) =>
+                                (b.reactedByIps?.length ? 2 : b.hasReaction ? 1 : 0) -
+                                  (a.reactedByIps?.length ? 2 : a.hasReaction ? 1 : 0) ||
+                                (a.distanceToLivePips ?? 9999) -
+                                  (b.distanceToLivePips ?? 9999)
+                            )
+                            .slice(0, 15)
+                            .map((b) => {
+                              const focused = focusedBoxId === b.id;
+                              const hasIpReaction = Boolean(b.reactedByIps?.length);
+                              const isFromPastLeg =
+                                b.selectionReason === 'proximity_radar';
+                              const isReacted = Boolean(b.hasReaction);
+                              return (
+                                <button
+                                  key={b.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setFocusedBoxId(focused ? null : b.id)
+                                  }
+                                  className={`w-full px-2 py-1 rounded border text-right space-y-0.5 transition-colors cursor-pointer ${
+                                    focused
+                                      ? 'bg-[#ffd700]/15 border-[#ffd700]'
+                                      : hasIpReaction
+                                      ? 'bg-[#251807] border-[#ff9800]/50 hover:border-[#ff9800]'
+                                      : isReacted
+                                      ? 'bg-[#261f0d] border-[#ffd700]/40 hover:border-[#ffd700]'
+                                      : isFromPastLeg
+                                      ? 'bg-[#0c192c] border-[#38bdf8]/40 hover:border-[#38bdf8]'
+                                      : 'bg-[#131722] border-[#2a2e39] hover:border-[#434651]'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span
+                                      dir="ltr"
+                                      className="truncate text-[10px] font-semibold"
+                                      style={{ color: b.drawColor }}
+                                    >
+                                      {hasIpReaction
+                                        ? '🎯 '
+                                        : isReacted
+                                        ? '⚡ '
+                                        : isFromPastLeg
+                                        ? '📍 '
+                                        : ''}
+                                      {b.displayLabel}
+                                    </span>
+                                    <span
+                                      dir="ltr"
+                                      className={`text-[9.5px] font-mono shrink-0 ${
+                                        hasIpReaction
+                                          ? 'text-[#ff9800] font-bold'
+                                          : isReacted
+                                          ? 'text-[#ffd700] font-bold'
+                                          : (b.distanceToLivePips ?? 1) <= 0
+                                          ? 'text-[#00e676] font-bold'
+                                          : 'text-[#38bdf8]'
+                                      }`}
+                                    >
+                                      {hasIpReaction || isReacted
+                                        ? `${b.lastReactionPivotLabel || 'Pivot'} (${b.lastReactionMovePips ?? 0}p)`
+                                        : (b.distanceToLivePips ?? 0) <= 0
+                                        ? 'INSIDE 🔥'
+                                        : `${b.distanceToLivePips}p`}
+                                    </span>
+                                  </div>
+                                  {hasIpReaction && b.passport?.descriptionFa && (
+                                    <div className="text-[9.5px] text-slate-300 leading-snug line-clamp-2">
+                                      {b.passport.descriptionFa}
+                                    </div>
+                                  )}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ===================================================================== */}
         {/* SECTION 2: TRADE SIMULATOR, 4-MODE SL & GOLDEN KINGS                  */}
         {/* ===================================================================== */}
         <div>
@@ -570,7 +857,7 @@ export const FlagProSidebarPanel: React.FC = () => {
           {openSec.trades_kings && (
             <div className="p-2.5 space-y-2 bg-[#1e222d]">
               <label className="flex items-center justify-between cursor-pointer font-semibold text-white">
-                <span>رسم خطوط معاملات روی چارت (Entry / SL / TP1..4)</span>
+                <span>رسم هم‌زمان کل معاملات روی چارت (خاموش = فقط با کلیک باکس)</span>
                 <input
                   type="checkbox"
                   checked={settings.enableTradeSimulation && settings.autoDrawTrades}

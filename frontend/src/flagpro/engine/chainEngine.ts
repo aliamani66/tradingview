@@ -156,6 +156,17 @@ export function buildBoxPassportsAndChains(params: {
       });
     }
 
+    if (box.reactedByIps && box.reactedByIps.length > 0) {
+      for (const rIp of box.reactedByIps) {
+        const ipCode = `IP-${rIp.isHigh ? 'H' : 'L'}(${rIp.tfTags.join('/')})`;
+        evoSteps.push({
+          role: `🎯 واکنش ${ipCode}`,
+          timestampMs: rIp.timestampMs,
+          noteFa: `متوقف کردن قیمت و ثبت پیوت مستقل ${rIp.isHigh ? 'سقف' : 'کف'} ${rIp.tfTags.join('/')} (@ ${rIp.price.toFixed(digits)}، حرکت ${rIp.moveAfterPips}p)`,
+        });
+      }
+    }
+
     evoSteps.sort((a, b) => a.timestampMs - b.timestampMs);
     const evolutionChainText = evoSteps
       .map((s) => `${s.role} (${fmtTimeShort(s.timestampMs)})`)
@@ -190,6 +201,13 @@ export function buildBoxPassportsAndChains(params: {
           : [ipCode, `${box.tfTag}:${box.conciseRoleTag}`];
     } else {
       causalNodes = [`${box.tfTag}:${box.conciseRoleTag}`];
+    }
+
+    if (box.reactedByIps && box.reactedByIps.length > 0) {
+      const reactedTagList = box.reactedByIps
+        .map((r) => `🎯 IP-${r.isHigh ? 'H' : 'L'}(${r.tfTags.join('/')})`)
+        .join(' + ');
+      causalNodes.push(reactedTagList);
     }
 
     const causalChainText = causalNodes.join(' ➔ ');
@@ -313,14 +331,27 @@ export function buildBoxPassportsAndChains(params: {
           `نقش Origin برگشتی از ${ipNameFa} تایم ${anchorIp.tfLabel} (@ ${priceStr})`
         );
       }
-    } else if (box.isSwap) {
+    }
+    if (box.isSwap) {
       descParts.push(
         `گره سواپ نسل ${Math.max(1, swapInfo.gen)} (حاصل شکست ${box.swapSourceRole})`
       );
     } else if (box.isBOFlag) {
       descParts.push('گره شکست خط منشأ ساختار (RS)');
-    } else {
+    } else if (box.rsTags.includes('FTR')) {
+      descParts.push('گره بیس/مکث دست‌نخورده (FTR Base)');
+    } else if (!anchorIp) {
       descParts.push('فلگ اصلاحی میانی روند');
+    }
+
+    if (box.reactedByIps && box.reactedByIps.length > 0) {
+      const ipDesc = box.reactedByIps
+        .map(
+          (r) =>
+            `${r.isHigh ? 'سقف مستقل' : 'کف مستقل'} ${r.tfTags.join('/')} (@ ${r.price.toFixed(digits)}، واکنش ${r.moveAfterPips} پیپ)`
+        )
+        .join(' و ');
+      descParts.push(`🎯 گره منشأ و علت تشکیل ${ipDesc}`);
     }
 
     if (fractalParents.length > 0) {
@@ -338,6 +369,7 @@ export function buildBoxPassportsAndChains(params: {
       shortChartTitle,
       descriptionFa: descParts.join(' — '),
       anchorIp,
+      reactedByIps: box.reactedByIps ? [...box.reactedByIps] : undefined,
       evolutionChain: evoSteps,
       evolutionChainText,
       swapGeneration: box.isSwap ? Math.max(1, swapInfo.gen) : 0,

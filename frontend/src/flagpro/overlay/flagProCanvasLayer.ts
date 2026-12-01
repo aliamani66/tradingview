@@ -108,9 +108,15 @@ function tsToPixelX(
 ): number {
   const n = candles.length;
   if (n === 0) return 0;
+  const firstTs = candles[0].timestamp;
+  if (tsMs < firstTs && n >= 2) {
+    const tfStepMs = Math.max(1000, candles[1].timestamp - firstTs);
+    const missingBars = (firstTs - tsMs) / tfStepMs;
+    return xAxis.convertToPixel(0) - missingBars * barSpace;
+  }
   const lastTs = candles[n - 1].timestamp;
   if (tsMs > lastTs && n >= 2) {
-    const tfStepMs = Math.max(1000, candles[n - 1].timestamp - candles[n - 2].timestamp);
+    const tfStepMs = Math.max(1000, lastTs - candles[n - 2].timestamp);
     const extraBars = (tsMs - lastTs) / tfStepMs;
     return xAxis.convertToPixel(n - 1) + extraBars * barSpace;
   }
@@ -252,24 +258,77 @@ export function ensureFlagProIndicatorRegistered(): void {
       }
 
       // =========================================================================
-      // 3. FLAG BOXES (WITH FOCUS MODE, FILL, EQUILIBRIUM & STRUCTURAL NAMING)
+      // 3. FLAG BOXES (WITH FOCUS MODE, PROXIMITY RADAR & STRUCTURAL NAMING)
       // =========================================================================
-      if (settings.boxesVisible && snapshot.visibleBoxes.length > 0) {
-        for (const box of snapshot.visibleBoxes) {
+      if (settings.boxesVisible && (snapshot.visibleBoxes.length > 0 || focusedBoxId)) {
+        const liveCandleTs = candles[candles.length - 1]?.timestamp ?? 0;
+        const liveRightPixel =
+          xAxis.convertToPixel(candles.length - 1) + barSpace * 3.5;
+        const placedBadges: Array<{ x: number; y: number; w: number; h: number }> = [];
+
+        const boxesToRender =
+          focusedBoxId && !snapshot.visibleBoxes.some((b) => b.id === focusedBoxId)
+            ? (() => {
+                const extra = snapshot.boxes.find((b) => b.id === focusedBoxId);
+                return extra ? [...snapshot.visibleBoxes, extra] : snapshot.visibleBoxes;
+              })()
+            : snapshot.visibleBoxes;
+
+        for (const box of boxesToRender) {
           const isFocused = focusedBoxId === box.id;
           // In Focus Mode, dim non-focused boxes subtly so user keeps context without clutter
           const dimmed = Boolean(focusedBoxId && !isFocused);
 
+          const isIpSourceBox = Boolean(box.reactedByIps && box.reactedByIps.length > 0);
+          const isRadarBox =
+            box.selectionReason === 'proximity_radar' ||
+            box.selectionReason === 'both';
+          const isReactedBox = Boolean(box.hasReaction && box.lastReactionTimeMs);
           const extendInfinite =
             settings.extensionMode === 'live_infinite' && !box.isMitigated;
 
-          if (!extendInfinite && box.t2Ms < visStartTs) continue;
+          const isNearOrInsideLive =
+            box.pricePositionVsBox === 'inside' ||
+            (box.distanceToLivePips !== undefined && box.distanceToLivePips <= 25);
+
+          // Ensure unmitigated proximity/live boxes reach live candle, and IP/reaction boxes reach their reacting pivot!
+          let effectiveT2Ms = box.t2Ms;
+          if (
+            !box.isMitigated &&
+            (settings.extensionMode !== 'confirm_only' ||
+              isRadarBox ||
+              isNearOrInsideLive) &&
+            liveCandleTs > effectiveT2Ms
+          ) {
+            effectiveT2Ms = liveCandleTs;
+          }
+          if (isReactedBox && box.lastReactionTimeMs! > effectiveT2Ms) {
+            effectiveT2Ms = box.lastReactionTimeMs!;
+          }
+          if (isIpSourceBox) {
+            for (const rIp of box.reactedByIps!) {
+              if (rIp.timestampMs > effectiveT2Ms) effectiveT2Ms = rIp.timestampMs;
+            }
+          }
+
+          if (!extendInfinite && effectiveT2Ms < visStartTs) continue;
           if (box.t1Ms > visEndTs) continue;
 
           const rawX1 = tsToPixelX(box.t1Ms, candles, xAxis, barSpace);
-          const rawX2 = extendInfinite
+          let rawX2 = extendInfinite
             ? viewRight
-            : tsToPixelX(box.t2Ms, candles, xAxis, barSpace);
+            : tsToPixelX(effectiveT2Ms, candles, xAxis, barSpace);
+
+          // Give unmitigated zones reaching live bar a crisp 3.5-bar forward lip; give reacted boxes a 1.5-bar lip past the reaction candle
+          if (!box.isMitigated && !extendInfinite && effectiveT2Ms >= liveCandleTs) {
+            rawX2 = Math.max(rawX2, Math.min(viewRight - 4, liveRightPixel));
+          } else if (isReactedBox && !extendInfinite) {
+            rawX2 = Math.max(
+              rawX2,
+              tsToPixelX(box.lastReactionTimeMs!, candles, xAxis, barSpace) +
+                barSpace * 1.5
+            );
+          }
 
           if (rawX2 < viewLeft || rawX1 > viewRight) continue;
 
@@ -280,6 +339,7 @@ export function ensureFlagProIndicatorRegistered(): void {
 
           if (rectTop > viewBottom || rectTop + rectHeight < viewTop) continue;
 
+          const originOffScreenLeft = rawX1 < viewLeft - 4;
           const clampedX1 = Math.max(viewLeft - 2, rawX1);
           const clampedX2 = Math.min(viewRight + 2, Math.max(rawX1 + 4, rawX2));
           const rectWidth = Math.max(4, clampedX2 - clampedX1);
@@ -290,22 +350,35 @@ export function ensureFlagProIndicatorRegistered(): void {
             ? hexToRgba(box.drawColor, 0.22)
             : box.drawColor;
 
-          // Optional translucent fill
-          if (settings.boxFillOpacity > 0 || isFocused) {
+          // Optional translucent fill (boosted subtly for IP-Source / reacted boxes so the node stands out cleanly!)
+          if (settings.boxFillOpacity > 0 || isFocused || isReactedBox || isIpSourceBox) {
             const fillAlpha = isFocused
-              ? Math.max(0.16, settings.boxFillOpacity)
+              ? Math.max(0.18, settings.boxFillOpacity)
               : dimmed
               ? settings.boxFillOpacity * 0.25
+              : isIpSourceBox || isReactedBox
+              ? Math.max(0.14, settings.boxFillOpacity)
               : settings.boxFillOpacity;
             ctx.fillStyle = hexToRgba(isFocused ? '#ffd700' : box.drawColor, fillAlpha);
             ctx.fillRect(clampedX1, rectTop, rectWidth, rectHeight);
           }
 
-          // Border
+          // Border (crisp visibility for IP-source & reacted micro-boxes even inside shaded HTF zones!)
           ctx.beginPath();
           ctx.strokeStyle = strokeColor;
-          ctx.lineWidth = isFocused ? 2.8 : box.drawWidth;
-          applyDashStyle(ctx, isFocused ? 'solid' : box.drawStyle);
+          ctx.lineWidth = isFocused
+            ? 2.8
+            : isIpSourceBox || isReactedBox
+            ? Math.max(1.8, box.drawWidth)
+            : box.drawWidth;
+          applyDashStyle(
+            ctx,
+            isFocused
+              ? 'solid'
+              : (isIpSourceBox || isReactedBox) && box.drawStyle === 'dotted'
+              ? 'dashed'
+              : box.drawStyle
+          );
           ctx.strokeRect(
             Math.round(clampedX1) + 0.5,
             Math.round(rectTop) + 0.5,
@@ -325,33 +398,132 @@ export function ensureFlagProIndicatorRegistered(): void {
             ctx.stroke();
           }
 
-          // Structural Label Badge
+          // Draw Reaction Touch Ring (`◉`) right where the `HH / LH / HL / LL` pivot hit this box!
+          if (isReactedBox && !dimmed && box.lastReactionPrice !== undefined) {
+            const rx = tsToPixelX(
+              box.lastReactionTimeMs!,
+              candles,
+              xAxis,
+              barSpace
+            );
+            const ry = yAxis.convertToPixel(box.lastReactionPrice);
+            if (
+              rx >= viewLeft &&
+              rx <= viewRight &&
+              ry >= viewTop - 10 &&
+              ry <= viewBottom + 10
+            ) {
+              ctx.setLineDash([]);
+              ctx.beginPath();
+              ctx.fillStyle = hexToRgba(strokeColor, 0.28);
+              ctx.arc(rx, ry, 6.5, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.beginPath();
+              ctx.strokeStyle = strokeColor;
+              ctx.lineWidth = 1.6;
+              ctx.arc(rx, ry, 4, 0, Math.PI * 2);
+              ctx.stroke();
+
+              ctx.beginPath();
+              ctx.fillStyle = '#ffffff';
+              ctx.arc(rx, ry, 1.6, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          // Structural Label Badge (Right-anchored near live price or reaction pivot when historical origin is off-screen!)
           if (settings.showBoxLabels && (!dimmed || isFocused)) {
             ctx.setLineDash([]);
             ctx.font = isFocused
-              ? 'bold 11px "Segoe UI", Tahoma, sans-serif'
-              : '600 10.5px "Segoe UI", Tahoma, sans-serif';
-            const labelText = box.displayLabel;
+              ? 'bold 10.5px "Segoe UI", Tahoma, sans-serif'
+              : '600 9.5px "Segoe UI", Tahoma, sans-serif';
+
+            const baseLbl = box.isFlipReaction
+              ? `${box.tfTag} [S-Flip · ${box.conciseRoleTag}]`
+              : box.displayLabel;
+
+            let labelText = baseLbl;
+            if (isIpSourceBox) {
+              const rIp = box.reactedByIps![0];
+              const ipCode = `IP-${rIp.isHigh ? 'H' : 'L'}(${rIp.tfTags.join('/')})`;
+              labelText = `🎯 ${baseLbl} ➔ علت ${ipCode}`;
+            } else if (isReactedBox) {
+              const pivTag = box.lastReactionPivotLabel || 'Pivot';
+              labelText = `⚡ ${baseLbl} · واکنش ${pivTag}`;
+            } else if (isRadarBox) {
+              const distSuffix =
+                box.distanceToLivePips !== undefined
+                  ? box.distanceToLivePips <= 0
+                    ? ' · داخل گره'
+                    : ` · ${box.distanceToLivePips}p`
+                  : '';
+              labelText = `📍 ${baseLbl}${distSuffix}`;
+            }
+
             const textMetrics = ctx.measureText(labelText);
             const padX = 4;
             const badgeW = textMetrics.width + padX * 2;
-            const badgeH = 14;
-            const badgeX = Math.max(
-              viewLeft + 4,
-              Math.min(clampedX1 + 4, viewRight - badgeW - 6)
-            );
-            const badgeY = Math.max(viewTop + 2, rectTop - badgeH - 2);
+            const badgeH = 13;
 
-            ctx.fillStyle = 'rgba(19, 23, 34, 0.82)';
+            const anchorNearRight =
+              originOffScreenLeft &&
+              (!box.isMitigated || isReactedBox || isIpSourceBox);
+            let badgeX = anchorNearRight
+              ? Math.max(
+                  viewLeft + 4,
+                  Math.min(clampedX2 - badgeW - 4, viewRight - badgeW - 6)
+                )
+              : Math.max(
+                  viewLeft + 4,
+                  Math.min(clampedX1 + 4, viewRight - badgeW - 6)
+                );
+
+            let badgeY = Math.max(viewTop + 2, rectTop - badgeH - 2);
+            // Anti-collision stagger so badges never pile on top of each other
+            for (let step = 0; step < 3; step++) {
+              const collides = placedBadges.some(
+                (pb) =>
+                  Math.abs(pb.y - badgeY) < badgeH + 1 &&
+                  !(badgeX + badgeW < pb.x - 2 || badgeX > pb.x + pb.w + 2)
+              );
+              if (!collides) break;
+              badgeY =
+                rectTop + badgeH + 2 < viewBottom - badgeH
+                  ? Math.min(viewBottom - badgeH - 2, badgeY + badgeH + 2)
+                  : Math.max(viewTop + 2, badgeY - badgeH - 2);
+            }
+            placedBadges.push({ x: badgeX, y: badgeY, w: badgeW, h: badgeH });
+
+            ctx.fillStyle =
+              isRadarBox || isReactedBox
+                ? 'rgba(12, 22, 38, 0.78)'
+                : 'rgba(15, 23, 42, 0.70)';
             ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
-            ctx.strokeStyle = hexToRgba(strokeColor, 0.55);
-            ctx.lineWidth = 1;
-            ctx.strokeRect(badgeX + 0.5, badgeY + 0.5, badgeW, badgeH);
+            if (isFocused) {
+              ctx.strokeStyle = hexToRgba(strokeColor, 0.9);
+              ctx.lineWidth = 1;
+              ctx.strokeRect(badgeX + 0.5, badgeY + 0.5, badgeW, badgeH);
+            }
 
             ctx.fillStyle = strokeColor;
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.fillText(labelText, badgeX + padX, badgeY + badgeH * 0.5 + 0.5);
+          }
+
+          // Subtle clickable trade-ready cue dot when `autoDrawTrades === false` (click box to reveal TP1..4!)
+          if (
+            !focusedBoxId &&
+            !settings.autoDrawTrades &&
+            settings.enableTradeSimulation &&
+            box.hasTradeEntered
+          ) {
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.fillStyle = box.isBullish ? '#00e676' : '#ff5252';
+            ctx.arc(clampedX2 - 5, rectTop + 5, 2.5, 0, Math.PI * 2);
+            ctx.fill();
           }
 
           hitList.push({
@@ -405,15 +577,22 @@ export function ensureFlagProIndicatorRegistered(): void {
       }
 
       // =========================================================================
-      // 5. PHASE 6: SIMULATED TRADES (AUTO-DRAW OR FOCUSED BOX INSPECTOR)
+      // 5. PHASE 6: SIMULATED TRADES (CLICK-TO-INSPECT DEFAULT, OR AUTO-DRAW IF ENABLED)
       // =========================================================================
-      if (settings.enableTradeSimulation && snapshot.trades.length > 0) {
-        const tradesToDraw = focusedBoxId
-          ? snapshot.trades.filter((t) => t.boxId === focusedBoxId)
-          : settings.autoDrawTrades
-          ? snapshot.trades
-          : [];
+      if (settings.enableTradeSimulation) {
+        let tradesToDraw: typeof snapshot.trades = [];
+        if (focusedBoxId) {
+          tradesToDraw = snapshot.trades.filter((t) => t.boxId === focusedBoxId);
+          if (tradesToDraw.length === 0) {
+            tradesToDraw = snapshot.allEvaluatedTrades.filter(
+              (t) => t.boxId === focusedBoxId
+            );
+          }
+        } else if (settings.autoDrawTrades) {
+          tradesToDraw = snapshot.trades;
+        }
 
+        if (tradesToDraw.length > 0) {
         const liveLastTs = candles[candles.length - 1].timestamp;
 
         for (const tr of tradesToDraw) {
@@ -536,6 +715,7 @@ export function ensureFlagProIndicatorRegistered(): void {
             x1 + 4,
             ySL + 2
           );
+        }
         }
       }
 

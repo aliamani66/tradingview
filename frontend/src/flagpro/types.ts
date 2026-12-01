@@ -44,6 +44,13 @@ export type BoxDisplayFilter = 'all' | 'setups_only' | 'traded_only' | 'none';
 export type BoxExtensionMode = 'until_mitigated' | 'confirm_only' | 'live_infinite';
 export type LabelFormatMode = 'concise' | 'full_chain';
 export type StopLossMode = 'fixed_pips' | 'atr_buffer' | 'pure_atr' | 'box_percent';
+export type BoxSelectionReason =
+  | 'recent'
+  | 'proximity_radar'
+  | 'reacted_node'
+  | 'ip_reaction_source'
+  | 'both'
+  | 'classic';
 
 export const STOP_LOSS_MODES_ORDER: StopLossMode[] = [
   'fixed_pips',
@@ -155,6 +162,17 @@ export interface FractalParentNode {
   aligned: boolean;
 }
 
+export interface IpReactionLink {
+  ipId: string;
+  tfTags: string[];
+  sourceTfs: FlagProTimeframe[];
+  isHigh: boolean;
+  price: number;
+  timestampMs: number;
+  matchType: 'direct' | 'fine_m1' | 'flip_swap' | 'ftr_base';
+  moveAfterPips: number;
+}
+
 export type MtfAlignmentStatus = 'aligned' | 'counter' | 'mixed' | 'standalone';
 
 /**
@@ -172,6 +190,8 @@ export interface BoxNodePassport {
     timestampMs: number;
     relation: 'LS_BEFORE_IP' | 'ORIGIN_AFTER_IP';
   } | null;
+  /** Which checked Independent Pivots (`IP-H` / `IP-L`) reacted to THIS node (all the way down to 1m!) */
+  reactedByIps?: IpReactionLink[];
 
   // 1. Single-Node Chronological Evolution Chain
   evolutionChain: EvolutionChainStep[];
@@ -204,6 +224,8 @@ export interface FlagBoxItem {
   top: number;
   bottom: number;
   isMitigated: boolean;
+  /** Exact timestamp when box was mitigated (`0` if unmitigated), independent of `extensionMode` */
+  mitigationTimeMs?: number;
   baseColor: string;
   baseWidth: number;
   baseStyle: FlagLineStyle;
@@ -245,6 +267,26 @@ export interface FlagBoxItem {
   isMacro: boolean;
   hasTradeEntered: boolean;
   passesRoleFilter: boolean;
+  /** Index into `historicalSegments[tf]` when discovered on a deep historical swing leg */
+  segmentIdx?: number;
+  /** Why this box was selected for chart rendering (`recent`, `proximity_radar`, `both`, `classic`) */
+  selectionReason?: BoxSelectionReason;
+  /** Edge-to-live-price distance in pips (`0` when live price is currently INSIDE the box!) */
+  distanceToLivePips?: number;
+  /** Relative position of live price vs this box */
+  pricePositionVsBox?: 'inside' | 'above_box' | 'below_box';
+  /** Age of the box in hours relative to latest chart candle */
+  ageHours?: number;
+  /** Structural Pivot Reaction Telemetry (`HH / LH / HL / LL` bounce off this box) */
+  hasReaction?: boolean;
+  reactionCount?: number;
+  lastReactionTimeMs?: number;
+  lastReactionPrice?: number;
+  lastReactionPivotLabel?: string;
+  lastReactionMovePips?: number;
+  isFlipReaction?: boolean;
+  /** Independent Pivots (`IP-H` / `IP-L`) that directly bounced off THIS node */
+  reactedByIps?: IpReactionLink[];
   passport?: BoxNodePassport;
 }
 
@@ -355,12 +397,32 @@ export interface FlagProSettings {
   indepLowColor: string;
   indepMarkerRadius: number;
 
-  // 4. Boxes, Extension & Naming Settings
+  // 4. Boxes, Extension, Smart Proximity Radar & Naming Settings
   extensionMode: BoxExtensionMode;
   backwardExtension: boolean;
   removeOverlapping: boolean;
   overlapThreshold: number;
   boxDisplayFilter: BoxDisplayFilter;
+  /** Smart Dual-Window Display: Recent Tail Boxes + Historical Price-Proximity Radar (anti-clutter) */
+  smartDisplayMode: boolean;
+  /** Number of most recent allowed boxes per timeframe always shown on chart */
+  recentBoxesPerTf: number;
+  /** Automatically surface unmitigated historical boxes from prior swing legs when live price is near them */
+  enableProximityRadar: boolean;
+  /** Volatility-normalized search corridor around live price (in multiples of Chart ATR-14) */
+  proximityAtrMultiplier: number;
+  /** Max historical proximity boxes shown above & below live price per timeframe (prevents clutter) */
+  maxProximityBoxesPerSide: number;
+  /** Automatically detect & keep visible boxes that caused a real `HH/LH/HL/LL` pivot reaction */
+  enableReactionRadar: boolean;
+  /** Auto-reveal reacted `1m` / `5m` nodes on intraday charts even when full `1m` box drawing is off */
+  autoRevealM1Reactions: boolean;
+  /** Automatically find & draw the exact source node (down to 1m) that each checked Independent Pivot reacted to */
+  showIndepPivotSourceNodes: boolean;
+  /** Maximum number of checked Independent Pivots whose source reaction nodes are resolved & drawn */
+  maxIpSourceNodes: number;
+  /** Maximum number of historical reacted nodes kept visible on chart */
+  maxReactedBoxes: number;
   boxFillOpacity: number;
   showMiddleLine: boolean;
   showBoxLabels: boolean;
@@ -424,16 +486,16 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   historyDaysBack: 15,
 
   zigzag: {
-    mode: 'tv_standard',
-    depth: 12,
-    swingBars: 6,
+    mode: 'flagpro_swing',
+    depth: 6, // TV Standard: 6 => 3 bars left / 3 bars right
+    swingBars: 3, // Default Swing Bars = 3
     deviationPct: 0,
     deviationPoints: 0,
     backstep: 2,
     includeDevelopingLeg: true,
   },
   showChartZigZag: true,
-  showStructureLabels: true,
+  showStructureLabels: false,
   zigZagBullColor: '#2962ff',
   zigZagBearColor: '#f23645',
   zigZagLineWidth: 1.5,
@@ -523,6 +585,16 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   removeOverlapping: true,
   overlapThreshold: 0.8,
   boxDisplayFilter: 'all',
+  smartDisplayMode: true,
+  recentBoxesPerTf: 3,
+  enableProximityRadar: true,
+  proximityAtrMultiplier: 3.5,
+  maxProximityBoxesPerSide: 2,
+  enableReactionRadar: true,
+  autoRevealM1Reactions: true,
+  showIndepPivotSourceNodes: true,
+  maxIpSourceNodes: 15,
+  maxReactedBoxes: 2,
   boxFillOpacity: 0.08,
   showMiddleLine: false,
   showBoxLabels: true,
@@ -548,7 +620,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   originHighColor: '#ff00ff',
 
   enableTradeSimulation: true,
-  autoDrawTrades: true,
+  autoDrawTrades: false,
   showTradeShading: true,
   uniqueTradeColors: true,
   tradeMacroTFs: true,
@@ -602,6 +674,9 @@ export interface FlagProComputedSnapshot {
   stats: {
     totalBoxes: number;
     visibleBoxes: number;
+    proximityRadarBoxes?: number;
+    reactedRadarBoxes?: number;
+    ipSourceBoxes?: number;
     lockedIndepPivots: number;
     totalTrades: number;
     wins: number;
@@ -628,3 +703,4 @@ export interface SavedDashboardScenario {
 }
 
 export type MtfCandleMap = Partial<Record<FlagProTimeframe, Candle[]>>;
+export type MtfHistoricalSegmentsMap = Partial<Record<FlagProTimeframe, Candle[][]>>;

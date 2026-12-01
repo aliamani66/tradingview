@@ -37,20 +37,70 @@ export function isValidFlagLeg(idx: number, pivots: ZigZagPivot[]): boolean {
 
   let prevH = -1;
   let prevL = -1;
+  let prevHIdx = -1;
+  let prevLIdx = -1;
   for (let j = idx - 1; j >= 0; j--) {
-    if (pivots[j].isHigh && prevH < 0) prevH = pivots[j].price;
-    if (!pivots[j].isHigh && prevL < 0) prevL = pivots[j].price;
+    if (pivots[j].isHigh && prevH < 0) {
+      prevH = pivots[j].price;
+      prevHIdx = j;
+    }
+    if (!pivots[j].isHigh && prevL < 0) {
+      prevL = pivots[j].price;
+      prevLIdx = j;
+    }
     if (prevH > 0 && prevL > 0) break;
   }
 
-  // 1. Corrective Drop in Uptrend (High -> Low): p2 must stay above prevL
+  // 1. Corrective Drop in Uptrend (High -> Low):
+  // Standard Flag (`p2.price > prevL`) OR Engulfing Next Flag (`گره بعدی دربرگیرنده`) where `p1 >= prevH`,
+  // `p2` sweeps `prevL` (engulfing the earlier internal flag!) while holding strictly above the wave's origin Low!
   if (p1.isHigh && !p2.isHigh) {
-    return prevL > 0 && p2.price > prevL;
+    if (prevL > 0 && p2.price > prevL) return true;
+
+    if (prevH > 0 && p1.price >= prevH && prevLIdx >= 2) {
+      for (let k = prevLIdx - 1; k >= Math.max(0, prevLIdx - 4); k--) {
+        const pk = pivots[k];
+        if (pk.lockedByHTF && pk.lockedByHTF.length > 0) {
+          if (!pk.isHigh) {
+            return p2.price > pk.price && prevL > pk.price;
+          }
+          break;
+        }
+        if (!pk.isHigh) {
+          if (prevL > pk.price && p2.price > pk.price) {
+            return true;
+          }
+          break;
+        }
+      }
+    }
+    return false;
   }
 
-  // 2. Corrective Rally in Downtrend (Low -> High): p2 must stay below prevH
+  // 2. Corrective Rally in Downtrend (Low -> High):
+  // Standard Flag (`p2.price < prevH`) OR Engulfing Next Flag (`گره بعدی دربرگیرنده`) where `p1 <= prevL`,
+  // `p2` sweeps `prevH` (engulfing the earlier internal flag!) while holding strictly below the wave's origin High!
   if (!p1.isHigh && p2.isHigh) {
-    return prevH > 0 && p2.price < prevH;
+    if (prevH > 0 && p2.price < prevH) return true;
+
+    if (prevL > 0 && p1.price <= prevL && prevHIdx >= 2) {
+      for (let k = prevHIdx - 1; k >= Math.max(0, prevHIdx - 4); k--) {
+        const pk = pivots[k];
+        if (pk.lockedByHTF && pk.lockedByHTF.length > 0) {
+          if (pk.isHigh) {
+            return p2.price < pk.price && prevH < pk.price;
+          }
+          break;
+        }
+        if (pk.isHigh) {
+          if (prevH < pk.price && p2.price < pk.price) {
+            return true;
+          }
+          break;
+        }
+      }
+    }
+    return false;
   }
 
   return false;
@@ -76,6 +126,8 @@ export function detectTimeframeFlagBoxes(params: {
   limitStartTimeMs: number;
   /** Whether this TF is explicitly referenced as an `originIpSource` by another active TF */
   forceRegisterBoxEdgesAsIp?: boolean;
+  /** Optional index into `historicalSegments[tf]` when scanning a deep historical swing leg */
+  segmentIdx?: number;
 }): FlagBoxItem[] {
   const {
     tf,
@@ -88,6 +140,7 @@ export function detectTimeframeFlagBoxes(params: {
     pointSize,
     limitStartTimeMs,
     forceRegisterBoxEdgesAsIp = false,
+    segmentIdx,
   } = params;
 
   const count = pivots.length;
@@ -190,7 +243,14 @@ export function detectTimeframeFlagBoxes(params: {
     const p1 = pivots[i];
     const p2 = pivots[i + 1];
 
-    if (limitStartTimeMs > 0 && p1.timestampMs < limitStartTimeMs) {
+    // Note: Do NOT discard boxes older than `limitStartTimeMs` here when Smart Proximity Radar is enabled,
+    // because unmitigated boxes from prior historical legs must remain discoverable when price returns to them!
+    if (
+      !settings.enableProximityRadar &&
+      !settings.smartDisplayMode &&
+      limitStartTimeMs > 0 &&
+      p1.timestampMs < limitStartTimeMs
+    ) {
       continue;
     }
 
@@ -279,12 +339,14 @@ export function detectTimeframeFlagBoxes(params: {
       rsTags.push('LS');
     }
 
+    const segPrefix = segmentIdx !== undefined ? `seg${segmentIdx}_` : '';
     const boxItem: FlagBoxItem = {
-      id: `${tf}_${boxKey}_${i}`,
+      id: `${tf}_${segPrefix}${boxKey}_${i}`,
       boxName,
       tf,
       tfTag,
       swingIdx: i,
+      segmentIdx,
       t1Ms,
       t2Ms,
       formationTimeMs,
@@ -346,24 +408,47 @@ export function detectTimeframeFlagBoxes(params: {
         if (h2 <= 0) continue;
 
         const timeOverlap = !(b1.t2Ms < b2.t1Ms || b2.t2Ms < b1.t1Ms);
-        if (!timeOverlap) continue;
+        const adjacentSameDirWave =
+          b1.isBullish === b2.isBullish && b2.swingIdx - b1.swingIdx <= 4;
+        if (!timeOverlap && !adjacentSameDirWave) continue;
 
         const interTop = Math.min(b1.top, b2.top);
         const interBot = Math.max(b1.bottom, b2.bottom);
         if (interTop <= interBot) continue;
 
         const interH = interTop - interBot;
-        const r1 = interH / h1;
-        const r2 = interH / h2;
+        const r1 = interH / h1; // Fraction of earlier `b1` covered by newer `b2`
+        const r2 = interH / h2; // Fraction of newer `b2` covered by earlier `b1`
 
         if (r1 > thresh || r2 > thresh) {
-          if (b1.isPreIP && !b2.isPreIP) {
+          // RTM Engulfing Rule: If newer box `b2` (`گره بعدی`) encompasses/covers `>= thresh` of `b1`
+          // (and is at least ~92% as tall or taller), `b2` absorbed `b1` => `b2` MUST replace `b1`!
+          const b2EncompassesB1 = r1 > thresh && h2 >= h1 * 0.92;
+
+          if (b2EncompassesB1) {
+            if (b1.isPreIP && !b2.isPreIP && b1.targetIPTimeMs > b2.t1Ms) {
+              b2.isPreIP = true;
+              b2.isLSBull = b1.isLSBull;
+              b2.lsSourceTfTag = b1.lsSourceTfTag;
+              b2.lsAnchorIpPrice = b1.lsAnchorIpPrice;
+              b2.targetIPTimeMs = b1.targetIPTimeMs;
+              b2.targetIPIsHigh = b1.targetIPIsHigh;
+              if (!b2.rsTags.includes('LS') && settings.enableLS) {
+                b2.rsTags.push('LS');
+              }
+            }
+            if (settings.backwardExtension && b1.t1Ms < b2.t1Ms) {
+              b2.t1Ms = b1.t1Ms;
+            }
+            removed.add(i);
+            break;
+          } else if (b1.isPreIP && !b2.isPreIP) {
             removed.add(j);
           } else if (!b1.isPreIP && b2.isPreIP) {
             removed.add(i);
             break;
           } else {
-            // Preserve earlier-formed box for 100% live/historical consistency
+            // `b1` is the larger outer encompassing box (`r2 > thresh && r1 <= thresh`) => keep `b1`
             removed.add(j);
           }
         }

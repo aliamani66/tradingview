@@ -3,15 +3,26 @@ import {
   ALL_ROLES_VISIBLE,
   BoxRoleVisibility,
   DEFAULT_FLAGPRO_SETTINGS,
+  FlagBoxItem,
   FlagProComputedSnapshot,
   FlagProSettings,
   FlagProTimeframe,
   ONLY_ORIGIN_VISIBLE,
+  SimulatedTradeSetup,
   TimeframeBoxSetting,
   ZigZagEngineConfig,
 } from '../types';
 
+export interface HoveredFlagBoxState {
+  box: FlagBoxItem;
+  trade: SimulatedTradeSetup | null;
+  x: number;
+  y: number;
+}
+
 const LS_FLAGPRO_KEY = 'pro_charts_flagpro_settings_v3';
+const LS_SWING3_MIGRATED_KEY = 'pro_charts_flagpro_mig_swing3_v1';
+const LS_ULTRACLEAN_MIGRATED_KEY = 'pro_charts_flagpro_mig_ultraclean_v1';
 
 export type FlagProPresetId =
   | 'default_intraday'
@@ -63,8 +74,36 @@ function mergeLoadedSettings(raw: any): FlagProSettings {
 function loadInitialSettings(): FlagProSettings {
   try {
     const raw = localStorage.getItem(LS_FLAGPRO_KEY);
-    if (!raw) return structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
-    return mergeLoadedSettings(JSON.parse(raw));
+    if (!raw) {
+      localStorage.setItem(LS_SWING3_MIGRATED_KEY, '1');
+      localStorage.setItem(LS_ULTRACLEAN_MIGRATED_KEY, '1');
+      return structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
+    }
+    const merged = mergeLoadedSettings(JSON.parse(raw));
+    let migrated = false;
+    if (!localStorage.getItem(LS_SWING3_MIGRATED_KEY)) {
+      if (merged.zigzag.swingBars === 6) merged.zigzag.swingBars = 3;
+      if (merged.zigzag.depth === 12) merged.zigzag.depth = 6;
+      localStorage.setItem(LS_SWING3_MIGRATED_KEY, '1');
+      migrated = true;
+    }
+    if (!localStorage.getItem(LS_ULTRACLEAN_MIGRATED_KEY)) {
+      // Apply user-selected Ultra-Clean & Fast chart profile once automatically
+      merged.smartDisplayMode = true;
+      merged.recentBoxesPerTf = 3;
+      merged.maxProximityBoxesPerSide = 2;
+      merged.proximityAtrMultiplier = 3.5;
+      merged.maxReactedBoxes = 2;
+      merged.autoDrawTrades = false;
+      merged.enableTradeSimulation = true;
+      merged.showStructureLabels = false;
+      localStorage.setItem(LS_ULTRACLEAN_MIGRATED_KEY, '1');
+      migrated = true;
+    }
+    if (migrated) {
+      localStorage.setItem(LS_FLAGPRO_KEY, JSON.stringify(merged));
+    }
+    return merged;
   } catch {
     return structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
   }
@@ -79,6 +118,7 @@ function persistSettings(s: FlagProSettings): void {
 interface FlagProStoreState {
   settings: FlagProSettings;
   focusedBoxId: string | null;
+  hoveredBoxByPane: Record<string, HoveredFlagBoxState | null>;
   snapshotsByPane: Record<string, FlagProComputedSnapshot>;
   isComputingByPane: Record<string, boolean>;
 
@@ -97,6 +137,7 @@ interface FlagProStoreState {
   resetToDefaults: () => void;
   applyPreset: (preset: FlagProPresetId) => void;
   setFocusedBoxId: (boxId: string | null) => void;
+  setPaneHoveredBox: (paneId: string, hover: HoveredFlagBoxState | null) => void;
   setPaneSnapshot: (paneId: string, snap: FlagProComputedSnapshot) => void;
   setPaneComputing: (paneId: string, loading: boolean) => void;
 }
@@ -104,6 +145,7 @@ interface FlagProStoreState {
 export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
   settings: loadInitialSettings(),
   focusedBoxId: null,
+  hoveredBoxByPane: {},
   snapshotsByPane: {},
   isComputingByPane: {},
 
@@ -241,7 +283,7 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
       base.timeframes['5m'].showBoxes = false;
     } else if (preset === 'mt5_kings_sim') {
       base.zigzag.mode = 'flagpro_swing';
-      base.zigzag.swingBars = 6;
+      base.zigzag.swingBars = 3;
       base.enableTradeSimulation = true;
       base.autoDrawTrades = true;
       base.onlyTradeKings = true;
@@ -256,6 +298,17 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
   },
 
   setFocusedBoxId: (boxId) => set({ focusedBoxId: boxId }),
+
+  setPaneHoveredBox: (paneId, hover) =>
+    set((st) => {
+      if (st.hoveredBoxByPane[paneId] === hover) return st;
+      return {
+        hoveredBoxByPane: {
+          ...st.hoveredBoxByPane,
+          [paneId]: hover,
+        },
+      };
+    }),
 
   setPaneSnapshot: (paneId, snap) =>
     set((st) => ({

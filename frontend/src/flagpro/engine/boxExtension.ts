@@ -1,9 +1,10 @@
-import { Candle } from '../../types/chart';
+import { Candle, getTimeframeSeconds } from '../../types/chart';
 import {
   FLAGPRO_TF_SECONDS,
   FlagBoxItem,
   FlagProSettings,
   MtfCandleMap,
+  MtfHistoricalSegmentsMap,
 } from '../types';
 import { findBarIndexMs } from './pivotTimeMapper';
 
@@ -75,25 +76,40 @@ export function applyForwardExtensionAndSwaps(params: {
   chartCandles: Candle[];
   chartTf: string;
   mtfCandles: MtfCandleMap;
+  historicalSegments?: MtfHistoricalSegmentsMap;
   settings: FlagProSettings;
   pipSize: number;
+  /** Skip quadratic Pass 2 Swap scan for background/micro verification pools */
+  skipSwaps?: boolean;
 }): void {
-  const { boxes, chartCandles, mtfCandles, settings, pipSize } = params;
+  const {
+    boxes,
+    chartCandles,
+    chartTf,
+    mtfCandles,
+    historicalSegments,
+    settings,
+    pipSize,
+    skipSwaps = false,
+  } = params;
   if (boxes.length === 0) return;
 
-  const chooseRefCandles = (box: FlagBoxItem): Candle[] => {
-    if (
-      chartCandles.length > 0 &&
-      box.t1Ms >= chartCandles[0].timestamp - FLAGPRO_TF_SECONDS[box.tf] * 1000
-    ) {
-      return chartCandles;
-    }
-    return mtfCandles[box.tf] && mtfCandles[box.tf]!.length > 0
-      ? mtfCandles[box.tf]!
-      : chartCandles;
-  };
+  const chartSec = getTimeframeSeconds(chartTf);
+  const globalLiveTimeMs =
+    chartCandles.length > 0
+      ? chartCandles[chartCandles.length - 1].timestamp
+      : 0;
 
-  // Pass 1: Extend every box forward to mitigation break or live bar
+  // Pick finest continuous bridge series covering deep history gaps (for `1m` / `5m` historical windows)
+  const bridgeCandidates: Candle[][] = [
+    mtfCandles['5m'] || [],
+    mtfCandles['15m'] || [],
+    mtfCandles['1h'] || [],
+    mtfCandles['4h'] || [],
+    mtfCandles['1D'] || [],
+  ].filter((arr) => arr.length > 0);
+
+  // Pass 1: Extend every box forward across its full chronological timeline to mitigation break or live bar
   const breakRecords: Array<{
     isBroken: boolean;
     breakTimeMs: number;
@@ -104,60 +120,118 @@ export function applyForwardExtensionAndSwaps(params: {
 
   for (let b = 0; b < boxes.length; b++) {
     const box = boxes[b];
-    const refCandles = chooseRefCandles(box);
-    if (refCandles.length === 0) {
-      breakRecords.push({
-        isBroken: false,
-        breakTimeMs: box.t2Ms,
-        breakPrice: box.bottom,
-        isBull: box.isBullish,
-        startSearchTimeMs: box.t2Ms,
-      });
-      continue;
-    }
-
+    const tfSec = FLAGPRO_TF_SECONDS[box.tf];
     const isBull = getEffectiveBoxBullish(box);
     const startSearchTimeMs = box.t2Ms;
-    let startIdx = findBarIndexMs(refCandles, box.t2Ms);
-    if (startIdx < 0) startIdx = findBarIndexMs(refCandles, box.formationTimeMs);
-    if (startIdx < 0) startIdx = 0;
-
     const breakPrice = isBull ? box.bottom : box.top;
-    let isBroken = false;
-    let breakIdx = refCandles.length - 1;
 
-    for (let k = startIdx + 1; k < refCandles.length; k++) {
-      if (isBull) {
-        if (refCandles[k].low < breakPrice) {
-          isBroken = true;
-          breakIdx = k;
-          break;
+    let cursorTs = box.t2Ms > 0 ? box.t2Ms : box.formationTimeMs;
+    let isBroken = false;
+    let breakTimeMs = globalLiveTimeMs || box.t2Ms;
+    let brokenStrictlyBeforeLive = false;
+
+    const scanSegment = (
+      series: Candle[] | undefined,
+      stopBeforeTs = Number.POSITIVE_INFINITY
+    ): boolean => {
+      if (!series || series.length === 0) return false;
+      const lastBarTs = series[series.length - 1].timestamp;
+      if (lastBarTs <= cursorTs) return false;
+
+      let startIdx = findBarIndexMs(series, cursorTs);
+      if (startIdx < 0) startIdx = 0;
+
+      for (let k = startIdx; k < series.length; k++) {
+        const bar = series[k];
+        if (bar.timestamp <= cursorTs) continue;
+        if (bar.timestamp >= stopBeforeTs) break;
+
+        if (isBull) {
+          if (bar.low < breakPrice) {
+            isBroken = true;
+            breakTimeMs = bar.timestamp;
+            brokenStrictlyBeforeLive =
+              globalLiveTimeMs > 0
+                ? bar.timestamp < globalLiveTimeMs
+                : k < series.length - 1;
+            return true;
+          }
+        } else {
+          if (bar.high > breakPrice) {
+            isBroken = true;
+            breakTimeMs = bar.timestamp;
+            brokenStrictlyBeforeLive =
+              globalLiveTimeMs > 0
+                ? bar.timestamp < globalLiveTimeMs
+                : k < series.length - 1;
+            return true;
+          }
         }
-      } else {
-        if (refCandles[k].high > breakPrice) {
-          isBroken = true;
-          breakIdx = k;
+        cursorTs = bar.timestamp;
+      }
+      return false;
+    };
+
+    const mtfTail = mtfCandles[box.tf];
+    const mtfTailStartTs =
+      mtfTail && mtfTail.length > 0
+        ? mtfTail[0].timestamp
+        : Number.POSITIVE_INFINITY;
+
+    // 1. If box originated in a deep historical segment window (`historicalSegments`), scan it first
+    if (box.segmentIdx !== undefined) {
+      const originSeg = historicalSegments?.[box.tf]?.[box.segmentIdx];
+      scanSegment(originSeg, mtfTailStartTs);
+    }
+
+    // 2. If there is a gap before `mtfTail` starts, scan continuous OHLC bridge candles (`5m`/`15m`/`1h`)
+    if (!isBroken && cursorTs + tfSec * 2000 < mtfTailStartTs) {
+      for (const bridge of bridgeCandidates) {
+        if (bridge[0].timestamp <= cursorTs) {
+          scanSegment(bridge, mtfTailStartTs);
           break;
         }
       }
     }
 
-    const liveTimeMs = refCandles[refCandles.length - 1].timestamp;
-    let endTimeMs = isBroken ? refCandles[breakIdx].timestamp : liveTimeMs;
-    if (endTimeMs <= box.t1Ms) endTimeMs = liveTimeMs;
+    // 3. Scan `mtfCandles[box.tf]` (stopping at `chartCandles[0]` if `chartCandles` has finer/equal resolution)
+    const canHandOffToChart =
+      chartCandles.length > 0 && chartSec <= tfSec;
+    const chartStartTs =
+      canHandOffToChart && chartCandles.length > 0
+        ? chartCandles[0].timestamp
+        : Number.POSITIVE_INFINITY;
+
+    if (!isBroken && mtfTail && mtfTail.length > 0) {
+      scanSegment(mtfTail, chartStartTs);
+    }
+
+    // 4. Scan `chartCandles` up to the latest live bar
+    if (!isBroken && chartCandles.length > 0) {
+      scanSegment(chartCandles);
+    }
+
+    const fallbackLiveTs =
+      globalLiveTimeMs ||
+      (mtfTail && mtfTail.length > 0
+        ? mtfTail[mtfTail.length - 1].timestamp
+        : box.t2Ms);
+
+    let endTimeMs = isBroken ? breakTimeMs : fallbackLiveTs;
+    if (endTimeMs <= box.t1Ms) endTimeMs = fallbackLiveTs;
 
     box.isMitigated = isBroken;
+    box.mitigationTimeMs = isBroken ? breakTimeMs : 0;
 
     if (settings.extensionMode === 'confirm_only') {
       box.t2Ms = Math.max(box.t1Ms + 1000, box.confirmationTimeMs);
     } else {
-      // Both 'until_mitigated' and 'live_infinite' extend to breakTimeMs (or liveTimeMs if unbroken)
       box.t2Ms = endTimeMs;
     }
 
     breakRecords.push({
-      isBroken: isBroken && breakIdx < refCandles.length - 1,
-      breakTimeMs: isBroken ? refCandles[breakIdx].timestamp : liveTimeMs,
+      isBroken: isBroken && brokenStrictlyBeforeLive,
+      breakTimeMs: isBroken ? breakTimeMs : fallbackLiveTs,
       breakPrice,
       isBull,
       startSearchTimeMs,
@@ -166,7 +240,7 @@ export function applyForwardExtensionAndSwaps(params: {
 
   // Pass 2: Universal Swap Tagging (`S-Flag`, `S-LS`, `S-RS`, `S-Origin`, `S-Swap`)
   // Process breaks chronologically so multi-generation swaps (`Gen-1 -> Gen-2 -> Gen-3`) link cleanly!
-  if (!settings.enableSwap) return;
+  if (skipSwaps || !settings.enableSwap) return;
 
   const sortedBreakIndices = breakRecords
     .map((rec, idx) => ({ rec, idx }))

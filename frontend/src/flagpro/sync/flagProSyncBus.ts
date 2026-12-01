@@ -44,6 +44,7 @@ function getChannel(): BroadcastChannel | null {
 }
 
 let syncTimer: number | null = null;
+let broadcastTimer: number | null = null;
 
 export interface StoredSymbolSummary {
   symbol: string;
@@ -56,11 +57,12 @@ export interface StoredSymbolSummary {
 
 /**
  * Publishes a freshly computed chart snapshot BOTH:
- * 1. Immediately (< 1ms) via `BroadcastChannel` to any open Dashboard tab
- * 2. Debounced (250ms) to the SQLite backend `/api/flagpro/snapshot` + localStorage fallback
+ * 1. Debounced (350ms) via `BroadcastChannel` to any open Dashboard tab
+ * 2. Debounced (900ms) to localStorage fallback + SQLite backend `/api/flagpro/snapshot`
+ * Keeps the main chart UI thread 100% stutter-free during live tick bursts!
  */
 export function publishFlagProSnapshot(snap: FlagProComputedSnapshot): void {
-  const compact: FlagProComputedSnapshot = {
+  const buildCompact = (): FlagProComputedSnapshot => ({
     ...snap,
     // Omit heavy polygon arrays over BroadcastChannel/DB while keeping 100% of trade & setting telemetry
     chartZigZag: [],
@@ -68,37 +70,43 @@ export function publishFlagProSnapshot(snap: FlagProComputedSnapshot): void {
     visibleBoxes: [],
     independentPivots: [],
     rsLines: [],
-  };
+  });
 
-  // 1. Instant cross-tab broadcast
-  const ch = getChannel();
-  if (ch) {
-    try {
-      const msg: FlagProBroadcastMessage = {
-        type: 'snapshot_updated',
-        snapshot: compact,
-        sentAtMs: Date.now(),
-      };
-      ch.postMessage(msg);
-    } catch {}
+  // 1. Coalesced cross-tab broadcast (350ms)
+  if (broadcastTimer !== null) {
+    window.clearTimeout(broadcastTimer);
   }
+  broadcastTimer = window.setTimeout(() => {
+    broadcastTimer = null;
+    const ch = getChannel();
+    if (ch) {
+      try {
+        const msg: FlagProBroadcastMessage = {
+          type: 'snapshot_updated',
+          snapshot: buildCompact(),
+          sentAtMs: Date.now(),
+        };
+        ch.postMessage(msg);
+      } catch {}
+    }
+  }, 350);
 
-  // 2. Local fallback cache (in case backend is restarting)
-  try {
-    localStorage.setItem(LS_FALLBACK_SNAPSHOT_KEY, JSON.stringify(compact));
-  } catch {}
-
-  // 3. Debounced SQLite persistence
+  // 2. Debounced SQLite + localStorage persistence (900ms) so live ticks never block frames
   if (syncTimer !== null) {
     window.clearTimeout(syncTimer);
   }
   syncTimer = window.setTimeout(() => {
+    syncTimer = null;
+    const compact = buildCompact();
+    try {
+      localStorage.setItem(LS_FALLBACK_SNAPSHOT_KEY, JSON.stringify(compact));
+    } catch {}
     fetch(`${API_FLAGPRO}/snapshot`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(compact),
     }).catch(() => {});
-  }, 250);
+  }, 900);
 }
 
 export function sendDashboardCommandToChart(

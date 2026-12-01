@@ -5,6 +5,7 @@ import {
   FlagProSettings,
   IndependentPivotItem,
   MtfCandleMap,
+  MtfHistoricalSegmentsMap,
   SimulatedTradeSetup,
   SingleSlModeOutcome,
   STOP_LOSS_MODES_ORDER,
@@ -234,10 +235,12 @@ export function simulateFlagProTrades(params: {
   indepPivots: IndependentPivotItem[];
   chartCandles: Candle[];
   mtfCandles: MtfCandleMap;
+  historicalSegments?: MtfHistoricalSegmentsMap;
   settings: FlagProSettings;
   pointSize: number;
   pipSize: number;
   digits: number;
+  limitStartTimeMs?: number;
 }): {
   activeTrades: SimulatedTradeSetup[];
   allEvaluatedTrades: SimulatedTradeSetup[];
@@ -247,10 +250,12 @@ export function simulateFlagProTrades(params: {
     indepPivots,
     chartCandles,
     mtfCandles,
+    historicalSegments,
     settings,
     pointSize,
     pipSize,
     digits,
+    limitStartTimeMs = 0,
   } = params;
 
   for (const b of boxes) {
@@ -302,10 +307,17 @@ export function simulateFlagProTrades(params: {
       isBuy = box.isLSBull;
     }
 
+    const segCandles =
+      box.segmentIdx !== undefined
+        ? historicalSegments?.[box.tf]?.[box.segmentIdx]
+        : undefined;
+
     const refCandles =
-      chartCandles.length > 0 &&
-      box.t1Ms >=
-        chartCandles[0].timestamp - FLAGPRO_TF_SECONDS[box.tf] * 1000
+      segCandles && segCandles.length >= 5
+        ? segCandles
+        : chartCandles.length > 0 &&
+          box.t1Ms >=
+            chartCandles[0].timestamp - FLAGPRO_TF_SECONDS[box.tf] * 1000
         ? chartCandles
         : mtfCandles[box.tf] && mtfCandles[box.tf]!.length > 0
         ? mtfCandles[box.tf]!
@@ -432,6 +444,16 @@ export function simulateFlagProTrades(params: {
     }
 
     if (!isEntered || entryBarIdx < 0) continue;
+
+    // Respect `historyDaysBack` (`limitStartTimeMs`) for historical backtest scope,
+    // EXCEPT keep any trade whose entry triggered within the active window (even if the box itself formed weeks ago!)
+    if (
+      limitStartTimeMs > 0 &&
+      box.t1Ms < limitStartTimeMs &&
+      entryTimeMs < limitStartTimeMs
+    ) {
+      continue;
+    }
 
     const waitBarsToEntry = Math.max(
       1,

@@ -1,11 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Chart } from 'klinecharts';
 import { X, Crosshair, Crown } from 'lucide-react';
 import { sliceCandlesAtReplayTime } from '../../services/replayEngine';
 import { Candle, LiveTick, ReplayState, SymbolInfo } from '../../types/chart';
 import { loadMtfCandleBundle } from '../engine/mtfDataManager';
 import { emptyFlagProSnapshot, runFlagProPipeline } from '../engine/pipeline';
-import { useFlagProStore } from '../store/useFlagProStore';
+import { HoveredFlagBoxState, useFlagProStore } from '../store/useFlagProStore';
 import {
   publishFlagProSnapshot,
   subscribeFlagProSync,
@@ -32,6 +32,10 @@ interface UseFlagProChartMountParams {
   enableKeyboardShortcuts?: boolean;
 }
 
+type ClearFocusCallback = (() => void) & { __paneId?: string };
+
+const TICK_THROTTLE_MS = 950;
+
 export function useFlagProChartMount(params: UseFlagProChartMountParams) {
   const {
     paneId,
@@ -47,40 +51,83 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     enableKeyboardShortcuts = false,
   } = params;
 
+  // Subscribe ONLY to settings so ChartContainer NEVER re-renders on hover, focus, or snapshot churn!
   const settings = useFlagProStore((s) => s.settings);
-  const focusedBoxId = useFlagProStore((s) => s.focusedBoxId);
-  const setFocusedBoxId = useFlagProStore((s) => s.setFocusedBoxId);
-  const toggleBoxesVisible = useFlagProStore((s) => s.toggleBoxesVisible);
-  const setPaneSnapshot = useFlagProStore((s) => s.setPaneSnapshot);
-  const setPaneComputing = useFlagProStore((s) => s.setPaneComputing);
-
-  const [hoveredBox, setHoveredBox] = useState<{
-    box: FlagBoxItem;
-    trade: SimulatedTradeSetup | null;
-    x: number;
-    y: number;
-  } | null>(null);
 
   const renderNonceRef = useRef<number>(1);
   const mountedOnChartInstanceRef = useRef<Chart | null>(null);
 
+  // Latest inputs & throttling refs for ultra-smooth zero-lag live tick updates
+  const latestInputsRef = useRef({
+    paneId,
+    symbol,
+    timeframe,
+    candles,
+    liveTick,
+    replay,
+    settings,
+    digits: symbolInfo?.digits ?? 2,
+    pointSize:
+      symbolInfo?.point ??
+      ((symbolInfo?.digits ?? 2) === 5
+        ? 0.00001
+        : (symbolInfo?.digits ?? 2) === 3
+        ? 0.001
+        : 0.01),
+  });
+
   const digits = symbolInfo?.digits ?? 2;
-  const pointSize = symbolInfo?.point ?? (digits === 5 ? 0.00001 : digits === 3 ? 0.001 : 0.01);
+  const pointSize =
+    symbolInfo?.point ??
+    (digits === 5 ? 0.00001 : digits === 3 ? 0.001 : 0.01);
 
-  // 1. Register indicator once & manage compute + redraw lifecycle
+  latestInputsRef.current = {
+    paneId,
+    symbol,
+    timeframe,
+    candles,
+    liveTick,
+    replay,
+    settings,
+    digits,
+    pointSize,
+  };
+
+  const lastStructSigRef = useRef<string>('');
+  const lastRunAtRef = useRef<number>(0);
+  const lastRunPriceRef = useRef<number>(0);
+  const lastBarHighRef = useRef<number>(0);
+  const lastBarLowRef = useRef<number>(0);
+  const throttleTimerRef = useRef<number | null>(null);
+  const runGenerationRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+
   useEffect(() => {
-    ensureFlagProIndicatorRegistered();
-    const chart = chartRef.current;
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+    };
+  }, []);
 
+  const executePipelineRef = useRef<(showSpinner: boolean) => void>(() => {});
+
+  executePipelineRef.current = (showSpinner: boolean) => {
+    const inp = latestInputsRef.current;
+    const chart = chartRef.current;
     if (!chart) return;
 
-    // Ensure indicator is mounted on the current KLineCharts instance
+    ensureFlagProIndicatorRegistered();
+
     if (mountedOnChartInstanceRef.current !== chart) {
       try {
         chart.createIndicator(
           {
             name: FLAGPRO_INDICATOR_NAME,
-            calcParams: [paneId, renderNonceRef.current],
+            calcParams: [inp.paneId, renderNonceRef.current],
             styles: { tooltip: { showRule: 'none' } } as any,
           },
           true,
@@ -91,39 +138,44 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     }
 
     const rawSeries =
-      candles.length > 0
-        ? candles
+      inp.candles.length > 0
+        ? inp.candles
         : ((chart.getDataList?.() as unknown as Candle[]) || []);
 
     const effectiveCandles =
-      replay?.isActive &&
-      !replay.isSelectingCut &&
-      replay.replayTimeMs > 0 &&
+      inp.replay?.isActive &&
+      !inp.replay.isSelectingCut &&
+      inp.replay.replayTimeMs > 0 &&
       rawSeries.length > 0
         ? sliceCandlesAtReplayTime(
             rawSeries,
-            timeframe,
-            replay.replayTimeMs,
-            replay.subCandles,
-            replay.stepTimeframe
+            inp.timeframe,
+            inp.replay.replayTimeMs,
+            inp.replay.subCandles,
+            inp.replay.stepTimeframe
           ).visible
         : rawSeries;
 
-    if (!settings.enabled || effectiveCandles.length < 5) {
-      const empty = emptyFlagProSnapshot(symbol, timeframe);
-      setFlagProPaneRenderPayload(paneId, {
+    const focusedId = useFlagProStore.getState().focusedBoxId;
+
+    if (!inp.settings.enabled || effectiveCandles.length < 5) {
+      const empty = emptyFlagProSnapshot(inp.symbol, inp.timeframe, inp.settings);
+      setFlagProPaneRenderPayload(inp.paneId, {
         snapshot: empty,
-        settings,
-        focusedBoxId,
-        digits,
+        settings: inp.settings,
+        focusedBoxId: focusedId,
+        digits: inp.digits,
       });
-      setPaneSnapshot(paneId, empty);
+      useFlagProStore.getState().setPaneSnapshot(inp.paneId, empty);
+      if (showSpinner) {
+        useFlagProStore.getState().setPaneComputing(inp.paneId, false);
+      }
       renderNonceRef.current += 1;
       try {
         chart.overrideIndicator(
           {
             name: FLAGPRO_INDICATOR_NAME,
-            calcParams: [paneId, renderNonceRef.current],
+            calcParams: [inp.paneId, renderNonceRef.current],
             styles: { tooltip: { showRule: 'none' } } as any,
           },
           'candle_pane'
@@ -132,39 +184,56 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
       return;
     }
 
-    let cancelled = false;
-    setPaneComputing(paneId, true);
+    const gen = ++runGenerationRef.current;
+    if (showSpinner) {
+      useFlagProStore.getState().setPaneComputing(inp.paneId, true);
+    }
+
+    const lastBar = effectiveCandles[effectiveCandles.length - 1];
+    lastRunAtRef.current = Date.now();
+    lastRunPriceRef.current = inp.liveTick?.bid || lastBar.close;
+    lastBarHighRef.current = lastBar.high;
+    lastBarLowRef.current = lastBar.low;
 
     loadMtfCandleBundle({
-      symbol,
-      chartTf: timeframe,
+      symbol: inp.symbol,
+      chartTf: inp.timeframe,
       chartCandles: effectiveCandles,
-      settings,
-      liveTick,
-      replay,
+      settings: inp.settings,
+      liveTick: inp.liveTick,
+      replay: inp.replay,
+      pointSize: inp.pointSize,
     })
-      .then((mtfCandles) => {
-        if (cancelled) return;
+      .then(({ mtfCandles, historicalSegments }) => {
+        if (!isMountedRef.current || gen !== runGenerationRef.current) return;
+
+        const latestInp = latestInputsRef.current;
+        const curFocusId = useFlagProStore.getState().focusedBoxId;
         const snap = runFlagProPipeline({
-          symbol,
-          chartTf: timeframe,
+          symbol: latestInp.symbol,
+          chartTf: latestInp.timeframe,
           chartCandles: effectiveCandles,
           mtfCandles,
-          settings,
-          pointSize,
-          digits,
+          historicalSegments,
+          settings: latestInp.settings,
+          pointSize: latestInp.pointSize,
+          digits: latestInp.digits,
+          focusedBoxId: curFocusId,
         });
 
-        setFlagProPaneRenderPayload(paneId, {
+        setFlagProPaneRenderPayload(latestInp.paneId, {
           snapshot: snap,
-          settings,
-          focusedBoxId,
-          digits,
+          settings: latestInp.settings,
+          focusedBoxId: curFocusId,
+          digits: latestInp.digits,
         });
-        setPaneSnapshot(paneId, snap);
-        setPaneComputing(paneId, false);
+        const store = useFlagProStore.getState();
+        store.setPaneSnapshot(latestInp.paneId, snap);
+        if (showSpinner) {
+          store.setPaneComputing(latestInp.paneId, false);
+        }
 
-        if (paneId === 'pane-1') {
+        if (latestInp.paneId === 'pane-1') {
           publishFlagProSnapshot(snap);
         }
 
@@ -175,7 +244,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
               activeChart.createIndicator(
                 {
                   name: FLAGPRO_INDICATOR_NAME,
-                  calcParams: [paneId, renderNonceRef.current],
+                  calcParams: [latestInp.paneId, renderNonceRef.current],
                   styles: { tooltip: { showRule: 'none' } } as any,
                 },
                 true,
@@ -189,7 +258,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
             activeChart.overrideIndicator(
               {
                 name: FLAGPRO_INDICATOR_NAME,
-                calcParams: [paneId, renderNonceRef.current],
+                calcParams: [latestInp.paneId, renderNonceRef.current],
                 styles: { tooltip: { showRule: 'none' } } as any,
               },
               'candle_pane'
@@ -198,71 +267,217 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         }
       })
       .catch(() => {
-        if (!cancelled) setPaneComputing(paneId, false);
+        if (showSpinner && isMountedRef.current) {
+          useFlagProStore.getState().setPaneComputing(inp.paneId, false);
+        }
       });
+  };
 
-    return () => {
-      cancelled = true;
-    };
+  // 1. Structural vs Intra-Bar Tick Effect (instant on settings/symbol/tf/new bar; 950ms throttle on tick jitter!)
+  const firstCandleTs = candles[0]?.timestamp ?? 0;
+  const lastCandle = candles[candles.length - 1];
+  const lastCandleTs = lastCandle?.timestamp ?? 0;
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+
+    const structSig = `${paneId}|${symbol}|${timeframe}|${candles.length}|${firstCandleTs}|${lastCandleTs}|${
+      replay?.isActive ? 1 : 0
+    }|${replay?.replayTimeMs ?? 0}|${digits}|${pointSize}|${
+      settings === useFlagProStore.getState().settings ? '' : 's'
+    }`;
+
+    const structChanged = structSig !== lastStructSigRef.current;
+
+    // Also run immediately whenever settings object reference itself changed
+    if (structChanged) {
+      lastStructSigRef.current = structSig;
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      executePipelineRef.current(true);
+      return;
+    }
+
+    // Otherwise ONLY intra-bar price tick / OHLC jitter occurred!
+    const tickPrice = liveTick?.bid ?? lastCandle?.close ?? 0;
+    const barHigh = lastCandle?.high ?? tickPrice;
+    const barLow = lastCandle?.low ?? tickPrice;
+    const extremeExpanded =
+      barHigh > lastBarHighRef.current || barLow < lastBarLowRef.current;
+    const minPriceStep = Math.max(pointSize * 5, (barHigh - barLow) * 0.12);
+    const movedEnough =
+      Math.abs(tickPrice - lastRunPriceRef.current) >= minPriceStep;
+
+    if (!extremeExpanded && !movedEnough) {
+      return;
+    }
+
+    const elapsed = Date.now() - lastRunAtRef.current;
+    if (elapsed >= TICK_THROTTLE_MS && throttleTimerRef.current === null) {
+      executePipelineRef.current(false);
+    } else if (throttleTimerRef.current === null) {
+      const waitMs = Math.max(120, TICK_THROTTLE_MS - elapsed);
+      throttleTimerRef.current = window.setTimeout(() => {
+        throttleTimerRef.current = null;
+        if (isMountedRef.current) {
+          executePipelineRef.current(false);
+        }
+      }, waitMs);
+    }
   }, [
     paneId,
     symbol,
     timeframe,
-    candles,
     candles.length,
+    firstCandleTs,
+    lastCandleTs,
+    lastCandle?.high,
+    lastCandle?.low,
     liveTick?.bid,
     replay?.isActive,
     replay?.replayTimeMs,
     settings,
-    focusedBoxId,
     digits,
     pointSize,
     chartRef,
-    setPaneSnapshot,
-    setPaneComputing,
   ]);
+
+  // Also force immediate run when `settings` changes even if `structSig` didn't capture nested toggle
+  const prevSettingsRef = useRef(settings);
+  useEffect(() => {
+    if (prevSettingsRef.current !== settings) {
+      prevSettingsRef.current = settings;
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      executePipelineRef.current(true);
+    }
+  }, [settings]);
+
+  // 1b. Instant `< 1ms` Focus Redraw when user clicks a box (ZERO pipeline recomputation!)
+  useEffect(() => {
+    let prevFocus = useFlagProStore.getState().focusedBoxId;
+    const unsub = useFlagProStore.subscribe((st) => {
+      if (st.focusedBoxId === prevFocus) return;
+      prevFocus = st.focusedBoxId;
+
+      const inp = latestInputsRef.current;
+      const snap = st.snapshotsByPane[inp.paneId] ?? null;
+      setFlagProPaneRenderPayload(inp.paneId, {
+        snapshot: snap,
+        settings: st.settings,
+        focusedBoxId: st.focusedBoxId,
+        digits: inp.digits,
+      });
+
+      const chart = chartRef.current;
+      if (chart) {
+        renderNonceRef.current += 1;
+        try {
+          chart.overrideIndicator(
+            {
+              name: FLAGPRO_INDICATOR_NAME,
+              calcParams: [inp.paneId, renderNonceRef.current],
+              styles: { tooltip: { showRule: 'none' } } as any,
+            },
+            'candle_pane'
+          );
+        } catch {}
+      }
+    });
+    return unsub;
+  }, [paneId, chartRef]);
 
   // Cleanup payload when component unmounts
   useEffect(() => {
     return () => {
       setFlagProPaneRenderPayload(paneId, null);
+      useFlagProStore.getState().setPaneHoveredBox(paneId, null);
     };
   }, [paneId]);
 
-  // 2. Hover Tooltip & Click-to-Focus Box Inspector (Zero interference with drawings/panning!)
+  // 2. rAF-Coalesced Hover Tooltip & Click-to-Focus Box Inspector (Zero parent re-renders!)
   useEffect(() => {
     const el = containerRef.current;
     if (!el || !settings.enabled) {
-      setHoveredBox(null);
+      useFlagProStore.getState().setPaneHoveredBox(paneId, null);
       return;
     }
 
     let downPos: { x: number; y: number } | null = null;
+    let rafId: number | null = null;
+    let pendingEvent: { clientX: number; clientY: number } | null = null;
 
-    const onMouseMove = (e: MouseEvent) => {
+    const processHover = () => {
+      rafId = null;
+      const ev = pendingEvent;
+      if (!ev) return;
+
       if (activeTool) {
-        if (hoveredBox) setHoveredBox(null);
+        if (useFlagProStore.getState().hoveredBoxByPane[paneId]) {
+          useFlagProStore.getState().setPaneHoveredBox(paneId, null);
+        }
         return;
       }
+
       const rect = el.getBoundingClientRect();
-      const px = e.clientX - rect.left;
-      const py = e.clientY - rect.top;
+      const px = ev.clientX - rect.left;
+      const py = ev.clientY - rect.top;
       const hit = getFlagProHitBoxAtPoint(paneId, px, py);
+      const st = useFlagProStore.getState();
+      const prev = st.hoveredBoxByPane[paneId];
+
       if (!hit) {
-        setHoveredBox((prev) => (prev ? null : prev));
+        if (prev) st.setPaneHoveredBox(paneId, null);
         return;
       }
-      const snap = useFlagProStore.getState().snapshotsByPane[paneId];
-      const trade = snap?.trades.find((t) => t.boxId === hit.id) ?? null;
-      setHoveredBox({
+
+      const nextX = Math.min(rect.width - 340, Math.max(8, px + 14));
+      const nextY = Math.min(rect.height - 250, Math.max(8, py + 14));
+
+      if (
+        prev &&
+        prev.box.id === hit.id &&
+        Math.hypot(nextX - prev.x, nextY - prev.y) < 16
+      ) {
+        return;
+      }
+
+      const snap = st.snapshotsByPane[paneId];
+      const trade =
+        snap?.trades.find((t) => t.boxId === hit.id) ??
+        snap?.allEvaluatedTrades.find((t) => t.boxId === hit.id) ??
+        null;
+
+      st.setPaneHoveredBox(paneId, {
         box: hit,
         trade,
-        x: Math.min(rect.width - 340, Math.max(8, px + 14)),
-        y: Math.min(rect.height - 250, Math.max(8, py + 14)),
+        x: nextX,
+        y: nextY,
       });
     };
 
-    const onMouseLeave = () => setHoveredBox(null);
+    const onMouseMove = (e: MouseEvent) => {
+      pendingEvent = { clientX: e.clientX, clientY: e.clientY };
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(processHover);
+      }
+    };
+
+    const onMouseLeave = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      pendingEvent = null;
+      if (useFlagProStore.getState().hoveredBoxByPane[paneId]) {
+        useFlagProStore.getState().setPaneHoveredBox(paneId, null);
+      }
+    };
 
     const onMouseDown = (e: MouseEvent) => {
       if (e.button === 0 && !activeTool) {
@@ -276,15 +491,15 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
       if (!downPos || e.button !== 0 || activeTool) return;
       const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
       downPos = null;
-      if (dist > 4) return; // Ignore chart pan drags
+      if (dist > 4) return;
 
       const rect = el.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
       const hit = getFlagProHitBoxAtPoint(paneId, px, py);
       if (hit) {
-        const curFocus = useFlagProStore.getState().focusedBoxId;
-        setFocusedBoxId(curFocus === hit.id ? null : hit.id);
+        const st = useFlagProStore.getState();
+        st.setFocusedBoxId(st.focusedBoxId === hit.id ? null : hit.id);
       }
     };
 
@@ -294,12 +509,13 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     el.addEventListener('mouseup', onMouseUp);
 
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       el.removeEventListener('mousemove', onMouseMove);
       el.removeEventListener('mouseleave', onMouseLeave);
       el.removeEventListener('mousedown', onMouseDown);
       el.removeEventListener('mouseup', onMouseUp);
     };
-  }, [paneId, containerRef, settings.enabled, activeTool, setFocusedBoxId]);
+  }, [paneId, containerRef, settings.enabled, activeTool]);
 
   // 3. Keyboard Shortcut (`Alt + B` toggles boxes visibility; `Escape` exits Focus Mode)
   useEffect(() => {
@@ -316,14 +532,14 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
 
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        toggleBoxesVisible();
+        useFlagProStore.getState().toggleBoxesVisible();
       } else if (e.key === 'Escape' && useFlagProStore.getState().focusedBoxId) {
-        setFocusedBoxId(null);
+        useFlagProStore.getState().setFocusedBoxId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enableKeyboardShortcuts, toggleBoxesVisible, setFocusedBoxId]);
+  }, [enableKeyboardShortcuts]);
 
   // 4. Listen for Two-Way Live Sync Commands from the Separate Dashboard Browser Tab
   useEffect(() => {
@@ -334,7 +550,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
           .getState()
           .applyExternalSettingsPatch(msg.settingsPatch);
       } else if (msg.type === 'focus_box_on_chart') {
-        setFocusedBoxId(msg.boxId);
+        useFlagProStore.getState().setFocusedBoxId(msg.boxId);
         const chart = chartRef.current;
         if (chart && msg.entryTimeMs > 0) {
           try {
@@ -344,32 +560,61 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
       }
     });
     return unsub;
-  }, [paneId, chartRef, setFocusedBoxId]);
+  }, [paneId, chartRef]);
 
+  const clearFocus = useCallback(() => {
+    useFlagProStore.getState().setFocusedBoxId(null);
+  }, []) as ClearFocusCallback;
+  clearFocus.__paneId = paneId;
+
+  // Return static null placeholders so hover/focus NEVER re-renders host ChartContainer/SecondaryChartPane!
   return {
-    hoveredBox,
-    focusedBoxId,
-    clearFocus: () => setFocusedBoxId(null),
+    hoveredBox: null as HoveredFlagBoxState | null,
+    focusedBoxId: null as string | null,
+    clearFocus,
     digits,
+    paneId,
   };
 }
 
 /**
- * Non-intrusive floating HUD rendered inside ChartContainer for Hover Tooltip & Focus Banner.
+ * Isolated floating HUD for Hover Tooltip & Focus Banner.
+ * Subscribes directly to store state so hover/focus only re-renders this tiny HUD component!
  */
 export const FlagProChartHud: React.FC<{
-  hoveredBox: {
+  hoveredBox?: {
     box: FlagBoxItem;
     trade: SimulatedTradeSetup | null;
     x: number;
     y: number;
   } | null;
-  focusedBoxId: string | null;
-  onClearFocus: () => void;
+  focusedBoxId?: string | null;
+  onClearFocus: ClearFocusCallback;
   digits: number;
-}> = ({ hoveredBox, focusedBoxId, onClearFocus, digits }) => {
+  paneId?: string;
+}> = ({
+  hoveredBox: propHoveredBox,
+  focusedBoxId: propFocusedBoxId,
+  onClearFocus,
+  digits,
+  paneId: propPaneId,
+}) => {
+  const resolvedPaneId =
+    propPaneId || onClearFocus.__paneId || 'pane-1';
+
+  const storeHoveredBox = useFlagProStore(
+    (s) => s.hoveredBoxByPane[resolvedPaneId] ?? null
+  );
+  const storeFocusedBoxId = useFlagProStore((s) => s.focusedBoxId);
+
+  const hoveredBox = propHoveredBox ?? storeHoveredBox;
+  const focusedBoxId = propFocusedBoxId ?? storeFocusedBoxId;
+
   const focusedBox = useFlagProStore((s) => {
     if (!focusedBoxId) return null;
+    const paneSnap = s.snapshotsByPane[resolvedPaneId];
+    const paneHit = paneSnap?.boxes.find((b) => b.id === focusedBoxId);
+    if (paneHit) return paneHit;
     for (const snap of Object.values(s.snapshotsByPane)) {
       const hit = snap?.boxes.find((b) => b.id === focusedBoxId);
       if (hit) return hit;
@@ -391,7 +636,9 @@ export const FlagProChartHud: React.FC<{
             <div className="flex items-center gap-1.5 text-[#ffd700]">
               <Crosshair className="w-3.5 h-3.5 shrink-0" />
               <span className="font-bold">
-                {focusedPassport?.shortChartTitle || focusedBox?.displayLabel || 'حالت تمرکز روی گره'}
+                {focusedPassport?.shortChartTitle ||
+                  focusedBox?.displayLabel ||
+                  'حالت تمرکز روی گره'}
               </span>
               {focusedPassport && focusedPassport.swapGeneration > 0 && (
                 <span className="px-1.5 py-0.2 rounded bg-[#00bcd4]/20 text-[#00e5ff] text-[10px] font-mono">
@@ -411,7 +658,22 @@ export const FlagProChartHud: React.FC<{
 
           {focusedPassport && (
             <div className="text-[10.5px] leading-relaxed border-t border-[#2a2e39] pt-1 space-y-0.5">
-              <div className="text-white font-medium">{focusedPassport.descriptionFa}</div>
+              <div className="text-white font-medium">
+                {focusedPassport.descriptionFa}
+              </div>
+              {focusedPassport.reactedByIps && focusedPassport.reactedByIps.length > 0 && (
+                <div className="text-[#ff9800] font-semibold text-[10px]">
+                  🎯 پیوت مستقل واکنش‌داده به این گره:{' '}
+                  <bdi dir="ltr" className="font-mono text-white">
+                    {focusedPassport.reactedByIps
+                      .map(
+                        (r) =>
+                          `IP-${r.isHigh ? 'H' : 'L'}(${r.tfTags.join('/')}) @ ${r.price.toFixed(digits)} [${r.moveAfterPips}p]`
+                      )
+                      .join(' · ')}
+                  </bdi>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#9598a1]">
                 <span>
                   علّی:{' '}
@@ -462,7 +724,9 @@ export const FlagProChartHud: React.FC<{
                   : 'bg-[#089981]/20 text-[#089981]'
               }`}
             >
-              {hoveredBox.box.isMitigated ? 'مصرف‌شده (Mitigated)' : 'تازه (Fresh)'}
+              {hoveredBox.box.isMitigated
+                ? 'مصرف‌شده (Mitigated)'
+                : 'تازه (Fresh)'}
             </span>
           </div>
 
@@ -476,9 +740,44 @@ export const FlagProChartHud: React.FC<{
           <div className="flex justify-between text-[#9598a1] text-[10.5px]">
             <span>سقف / کف گره:</span>
             <span dir="ltr" className="font-mono text-white">
-              {hoveredBox.box.top.toFixed(digits)} / {hoveredBox.box.bottom.toFixed(digits)}
+              {hoveredBox.box.top.toFixed(digits)} /{' '}
+              {hoveredBox.box.bottom.toFixed(digits)}
             </span>
           </div>
+
+          {hoveredBox.box.distanceToLivePips !== undefined && (
+            <div className="flex items-center justify-between text-[10.5px]">
+              <span className="text-[#9598a1]">
+                {hoveredBox.box.selectionReason === 'proximity_radar'
+                  ? '📍 رادار مجاورت تاریخی:'
+                  : 'فاصله تا قیمت فعلی:'}
+              </span>
+              <span className="font-semibold text-[#38bdf8]">
+                {hoveredBox.box.distanceToLivePips <= 0
+                  ? 'قیمت داخل گره است! 🔥'
+                  : `${hoveredBox.box.distanceToLivePips} پیپ`}
+                {hoveredBox.box.ageHours !== undefined &&
+                  hoveredBox.box.ageHours >= 24 &&
+                  ` (${(hoveredBox.box.ageHours / 24).toFixed(1)} روز قبل)`}
+              </span>
+            </div>
+          )}
+
+          {hoveredBox.box.hasReaction && (
+            <div className="flex items-center justify-between text-[10.5px] bg-[#ffd700]/10 border border-[#ffd700]/30 rounded px-1.5 py-0.5">
+              <span className="text-[#ffd700] font-semibold">
+                {hoveredBox.box.reactedByIps?.length
+                  ? `🎯 عامل ${hoveredBox.box.lastReactionPivotLabel}:`
+                  : `⚡ واکنش ${hoveredBox.box.lastReactionPivotLabel || 'ساختاری'}:`}
+              </span>
+              <span className="font-bold text-white">
+                برگشت {hoveredBox.box.lastReactionMovePips ?? 0} پیپ
+                {(hoveredBox.box.reactionCount ?? 1) > 1
+                  ? ` (${hoveredBox.box.reactionCount} بار)`
+                  : ''}
+              </span>
+            </div>
+          )}
 
           {/* 3 Structural Chains */}
           {passport ? (
@@ -556,7 +855,7 @@ export const FlagProChartHud: React.FC<{
           )}
 
           <div className="text-[9.5px] text-[#787b86] pt-0.5">
-            کلیک روی لبه باکس = تثبیت شناسنامه گره در بالای چارت
+            کلیک روی لبه باکس = نمایش خطوط معامله (Entry/SL/TP1..4) و شناسنامه
           </div>
         </div>
       )}

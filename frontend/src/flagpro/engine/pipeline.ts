@@ -1,4 +1,4 @@
-import { Candle } from '../../types/chart';
+import { Candle, getTimeframeSeconds } from '../../types/chart';
 import {
   DEFAULT_FLAGPRO_SETTINGS,
   FlagBoxItem,
@@ -6,6 +6,7 @@ import {
   FlagProSettings,
   FlagProTimeframe,
   MtfCandleMap,
+  MtfHistoricalSegmentsMap,
   TF_TOP_DOWN_ORDER,
   ZigZagPivot,
 } from '../types';
@@ -18,6 +19,11 @@ import {
   processRSLinesAndTags,
 } from './flagNamingEngine';
 import { IndependentPivotRegistry } from './independentPivots';
+import {
+  detectBoxStructuralReactions,
+  resolveIndepPivotSourceNodes,
+} from './reactionEngine';
+import { selectSmartVisibleBoxes } from './smartProximityEngine';
 import { simulateFlagProTrades } from './tradeSimulator';
 import { buildAlternatingPivots } from './zigzagEngine';
 
@@ -46,6 +52,9 @@ export function emptyFlagProSnapshot(
     stats: {
       totalBoxes: 0,
       visibleBoxes: 0,
+      proximityRadarBoxes: 0,
+      reactedRadarBoxes: 0,
+      ipSourceBoxes: 0,
       lockedIndepPivots: 0,
       totalTrades: 0,
       wins: 0,
@@ -62,18 +71,22 @@ export function runFlagProPipeline(params: {
   chartTf: string;
   chartCandles: Candle[];
   mtfCandles: MtfCandleMap;
+  historicalSegments?: MtfHistoricalSegmentsMap;
   settings: FlagProSettings;
   pointSize: number;
   digits: number;
+  focusedBoxId?: string | null;
 }): FlagProComputedSnapshot {
   const {
     symbol,
     chartTf,
     chartCandles,
     mtfCandles,
+    historicalSegments,
     settings,
     pointSize,
     digits,
+    focusedBoxId = null,
   } = params;
 
   if (!settings.enabled || chartCandles.length < 5) {
@@ -109,6 +122,19 @@ export function runFlagProPipeline(params: {
   const backgroundBoxes: FlagBoxItem[] = [];
   const pivotsByTf: Partial<Record<FlagProTimeframe, ZigZagPivot[]>> = {};
 
+  const chartSec = getTimeframeSeconds(chartTf);
+  const anyCheckedIndepPivot = TF_TOP_DOWN_ORDER.some(
+    (t) => settings.timeframes[t]?.useAsIndepPivot
+  );
+  const ipSourceLookupActive =
+    Boolean(settings.showIndepPivotSourceNodes) &&
+    anyCheckedIndepPivot &&
+    chartSec <= 14400;
+
+  const isIntradayChartForMicroReactions =
+    Boolean(settings.enableReactionRadar && settings.autoRevealM1Reactions) &&
+    chartSec <= 3600;
+
   // 1. Strict Top-Down MTF Cascade: 1W -> 1D -> 4h -> 1h -> 15m -> 5m -> 1m
   for (const tf of TF_TOP_DOWN_ORDER) {
     const tfCfg = settings.timeframes[tf];
@@ -116,19 +142,27 @@ export function runFlagProPipeline(params: {
 
     const isChartTf = tf === chartTf;
     const isReferencedAsIp = referencedIpTfs.has(tf);
+    const isMicroReactionCandidate =
+      (isIntradayChartForMicroReactions &&
+        (tf === '1m' || (chartSec >= 900 && tf === '5m'))) ||
+      (ipSourceLookupActive &&
+        (tf === '1m' || tf === '5m' || tf === '15m' || tf === '1h'));
     const needsCompute =
       tfCfg.showBoxes ||
       tfCfg.useAsIndepPivot ||
       isReferencedAsIp ||
+      isMicroReactionCandidate ||
       (isChartTf && settings.showChartZigZag);
 
     if (!needsCompute) continue;
 
     const tfSeries =
-      isChartTf && chartCandles.length > 0
+      isChartTf && chartCandles.length > 0 && (!mtfCandles[tf] || mtfCandles[tf]!.length < chartCandles.length)
         ? chartCandles
         : mtfCandles[tf] && mtfCandles[tf]!.length > 0
         ? mtfCandles[tf]!
+        : isChartTf
+        ? chartCandles
         : [];
 
     if (tfSeries.length < 5) continue;
@@ -136,9 +170,51 @@ export function runFlagProPipeline(params: {
     const pivots = buildAlternatingPivots(tfSeries, settings.zigzag, safePoint);
     pivotsByTf[tf] = pivots;
 
-    if (!tfCfg.showBoxes && !tfCfg.useAsIndepPivot && !isReferencedAsIp) {
+    if (
+      !tfCfg.showBoxes &&
+      !tfCfg.useAsIndepPivot &&
+      !isReferencedAsIp &&
+      !isMicroReactionCandidate
+    ) {
       ipRegistry.applyHtfLocksToLowerTimeframePivots(pivots, tf, tfSeries);
       continue;
+    }
+
+    const tfBoxesCombined: FlagBoxItem[] = [];
+    const seenEdgeKeys = new Set<string>();
+
+    // Scan deep historical proximity segments first (e.g. `1m` / `5m` windows on prior swing legs)
+    const histSegs = historicalSegments?.[tf];
+    if (histSegs && histSegs.length > 0) {
+      for (let sIdx = 0; sIdx < histSegs.length; sIdx++) {
+        const segSeries = histSegs[sIdx];
+        if (segSeries.length < 5) continue;
+        const segPivots = buildAlternatingPivots(
+          segSeries,
+          settings.zigzag,
+          safePoint
+        );
+        const segBoxes = detectTimeframeFlagBoxes({
+          tf,
+          pivots: segPivots,
+          tfCandles: segSeries,
+          chartCandles,
+          chartTf,
+          settings,
+          ipRegistry,
+          pointSize: safePoint,
+          limitStartTimeMs,
+          forceRegisterBoxEdgesAsIp: isReferencedAsIp,
+          segmentIdx: sIdx,
+        });
+        for (const sb of segBoxes) {
+          const edgeKey = `${sb.topPivotTimeMs}_${sb.bottomPivotTimeMs}`;
+          if (!seenEdgeKeys.has(edgeKey)) {
+            seenEdgeKeys.add(edgeKey);
+            tfBoxesCombined.push(sb);
+          }
+        }
+      }
     }
 
     const tfBoxes = detectTimeframeFlagBoxes({
@@ -154,10 +230,18 @@ export function runFlagProPipeline(params: {
       forceRegisterBoxEdgesAsIp: isReferencedAsIp,
     });
 
+    for (const tb of tfBoxes) {
+      const edgeKey = `${tb.topPivotTimeMs}_${tb.bottomPivotTimeMs}`;
+      if (!seenEdgeKeys.has(edgeKey)) {
+        seenEdgeKeys.add(edgeKey);
+        tfBoxesCombined.push(tb);
+      }
+    }
+
     if (tfCfg.showBoxes) {
-      activeBoxes.push(...tfBoxes);
+      activeBoxes.push(...tfBoxesCombined);
     } else {
-      backgroundBoxes.push(...tfBoxes);
+      backgroundBoxes.push(...tfBoxesCombined);
     }
   }
 
@@ -195,8 +279,10 @@ export function runFlagProPipeline(params: {
       chartCandles,
       chartTf,
       mtfCandles,
+      historicalSegments,
       settings,
       pipSize,
+      skipSwaps: true,
     });
     finalizeBoxLabelsAndStyles(backgroundBoxes, settings);
   }
@@ -215,6 +301,7 @@ export function runFlagProPipeline(params: {
     chartCandles,
     chartTf,
     mtfCandles,
+    historicalSegments,
     settings,
     pipSize,
   });
@@ -222,10 +309,57 @@ export function runFlagProPipeline(params: {
   // 5. Final Role Naming (`Origin`, `LS`, `RS`, `Swap`, `Flag`) + Per-TF `visibleRoles` Check
   finalizeBoxLabelsAndStyles(activeBoxes, settings);
 
-  // 5.5. Two-Layer Node Passport (`shortChartTitle` + `descriptionFa`) & 3 Structural Chains!
-  const allComputedBoxes = [...backgroundBoxes, ...activeBoxes];
-  buildBoxPassportsAndChains({
+  // 5.5. Structural Independent-Pivot Source Node Resolution (`پیوت مستقل ➔ گره واکنش تا 1m`)
+  // Resolved BEFORE Passports so every box's Node Passport & Chains include IP reactions!
+  const promotedIpSourceBoxes = resolveIndepPivotSourceNodes({
     activeBoxes,
+    backgroundBoxes,
+    allIndepPivots,
+    chartCandles,
+    chartTf,
+    mtfCandles,
+    settings,
+    pointSize: safePoint,
+    pipSize,
+  });
+
+  // 5.6. General ZigZag Pivot Reaction Radar (`HH / LH / HL / LL`)
+  const reactionZigZag =
+    chartZigZag.length >= 2
+      ? chartZigZag
+      : (TF_TOP_DOWN_ORDER as string[]).includes(chartTf) &&
+        (pivotsByTf[chartTf as FlagProTimeframe]?.length ?? 0) >= 2
+      ? pivotsByTf[chartTf as FlagProTimeframe]!
+      : buildAlternatingPivots(chartCandles, settings.zigzag, safePoint);
+
+  const microReactionPool = isIntradayChartForMicroReactions
+    ? backgroundBoxes.filter((b) => b.tf === '1m' || b.tf === '5m')
+    : [];
+
+  const promotedReactionBoxes = detectBoxStructuralReactions({
+    activeBoxes,
+    backgroundMicroBoxes: microReactionPool,
+    chartZigZag: reactionZigZag,
+    chartCandles,
+    chartTf,
+    mtfCandles,
+    settings,
+    pointSize: safePoint,
+    pipSize,
+  });
+
+  // Merge promoted IP-source & ZigZag reaction boxes (deduped)
+  const promotedMap = new Map<string, FlagBoxItem>();
+  for (const b of promotedIpSourceBoxes) promotedMap.set(b.id, b);
+  for (const b of promotedReactionBoxes) {
+    if (!promotedMap.has(b.id)) promotedMap.set(b.id, b);
+  }
+  const allPromotedBoxes = Array.from(promotedMap.values());
+
+  // 5.8. Build Complete Two-Layer Node Passports (`shortChartTitle` + `descriptionFa`) & 3 Structural Chains!
+  const allComputedBoxes = [...backgroundBoxes, ...activeBoxes, ...allPromotedBoxes];
+  buildBoxPassportsAndChains({
+    activeBoxes: [...activeBoxes, ...allPromotedBoxes],
     allComputedBoxes,
     settings,
     digits,
@@ -237,26 +371,65 @@ export function runFlagProPipeline(params: {
     indepPivots: allIndepPivots,
     chartCandles,
     mtfCandles,
+    historicalSegments,
     settings,
     pointSize: safePoint,
     pipSize,
     digits,
+    limitStartTimeMs,
   });
 
-  // 7. Filter `visibleBoxes` according to per-TF `passesRoleFilter`, `boxDisplayFilter`, and `boxesVisible`
-  let visibleBoxes: FlagBoxItem[] = [];
-  if (settings.boxesVisible && settings.boxDisplayFilter !== 'none') {
-    visibleBoxes = activeBoxes.filter((b) => {
-      if (!b.passesRoleFilter) return false;
-      if (settings.boxDisplayFilter === 'traded_only') {
-        return b.hasTradeEntered;
-      }
-      if (settings.boxDisplayFilter === 'setups_only') {
-        return b.rsTags.length > 0;
-      }
-      return true;
+  // 7. Smart Ultra-Clean Selection (`Recent Tail` + `Proximity` + `2 Reactions` + `IP Source Nodes`)
+  const bgMicroProximityPool =
+    Boolean(settings.enableProximityRadar) &&
+    (chartTf === '1m' || chartTf === '5m')
+      ? backgroundBoxes.filter((b) => b.tf === '1m')
+      : [];
+
+  const { visibleBoxes, proximityRadarCount, reactedRadarCount, ipSourceCount } =
+    selectSmartVisibleBoxes({
+      activeBoxes,
+      promotedReactionBoxes: allPromotedBoxes,
+      backgroundProximityPool: bgMicroProximityPool,
+      chartCandles,
+      chartTf,
+      settings,
+      pointSize: safePoint,
+      pipSize,
+      limitStartTimeMs,
+      focusedBoxId,
+    });
+
+  // Ensure any newly promoted background proximity boxes also get full Node Passports!
+  const missingPassportBoxes = visibleBoxes.filter((b) => !b.passport);
+  if (missingPassportBoxes.length > 0) {
+    buildBoxPassportsAndChains({
+      activeBoxes: missingPassportBoxes,
+      allComputedBoxes,
+      settings,
+      digits,
     });
   }
+
+  // Keep snapshot payload lean: retain boxes inside `limitStartTimeMs`, unmitigated boxes, and all `visibleBoxes`
+  const visibleIdSet = new Set(visibleBoxes.map((b) => b.id));
+  const seenRetainIds = new Set<string>();
+  const combinedForRetention: FlagBoxItem[] = [];
+  for (const b of [...activeBoxes, ...allPromotedBoxes, ...visibleBoxes]) {
+    if (!seenRetainIds.has(b.id)) {
+      seenRetainIds.add(b.id);
+      combinedForRetention.push(b);
+    }
+  }
+  const retainedBoxes =
+    limitStartTimeMs > 0
+      ? combinedForRetention.filter(
+          (b) =>
+            b.t1Ms >= limitStartTimeMs ||
+            !b.isMitigated ||
+            visibleIdSet.has(b.id)
+        )
+      : combinedForRetention;
 
   const displayedIndepPivots = ipRegistry.getFilteredForDisplay();
 
@@ -278,7 +451,7 @@ export function runFlagProPipeline(params: {
     minTimeMs: Math.max(firstChartTs, limitStartTimeMs || firstChartTs),
     maxTimeMs: latestChartTs,
     chartZigZag,
-    boxes: activeBoxes,
+    boxes: retainedBoxes,
     visibleBoxes,
     independentPivots: displayedIndepPivots,
     rsLines,
@@ -286,8 +459,11 @@ export function runFlagProPipeline(params: {
     allEvaluatedTrades,
     activeSettings: settings,
     stats: {
-      totalBoxes: activeBoxes.length,
+      totalBoxes: retainedBoxes.length,
       visibleBoxes: visibleBoxes.length,
+      proximityRadarBoxes: proximityRadarCount,
+      reactedRadarBoxes: reactedRadarCount,
+      ipSourceBoxes: ipSourceCount,
       lockedIndepPivots: allIndepPivots.filter((p) => p.fromBoxEdgeLock).length,
       totalTrades: activeTrades.length,
       wins,
