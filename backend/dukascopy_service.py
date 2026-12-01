@@ -8,7 +8,7 @@ import re
 import struct
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 import numpy as np
@@ -443,6 +443,73 @@ def parse_yahoo_chart_json(
     return [by_ts[k] for k in sorted(by_ts.keys())]
 
 
+YAHOO_HEADERS: Dict[str, str] = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json,*/*",
+}
+
+
+async def fetch_dukascopy_day(
+    client: Any,
+    sem: asyncio.Semaphore,
+    base_url: str,
+    instrument: Dict[str, Any],
+    day: dt.date,
+    is_cancelled: Optional[Callable[[], bool]] = None,
+) -> Tuple[dt.date, List[Dict[str, Any]], str]:
+    """Download and decode one day of Dukascopy 1-minute bars.
+
+    Returns (day, bars, status). status is "ok", "cancelled" or "http_<code>"
+    ("http_503" after exhausted retries). Shared by the chart import and the
+    backtest import.
+    """
+
+    def cancelled() -> bool:
+        return bool(is_cancelled and is_cancelled())
+
+    if cancelled():
+        return day, [], "cancelled"
+    if day.weekday() == 5 and instrument["category"] != "Crypto":
+        return day, [], "ok"
+    m_zero = day.month - 1
+    url = (
+        f"{base_url}/{instrument['duka_code']}/{day.year}/{m_zero:02d}/{day.day:02d}"
+        "/BID_candles_min_1.bi5"
+    )
+    day_epoch = int(
+        dt.datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=dt.timezone.utc).timestamp()
+    )
+    async with sem:
+        for attempt in range(3):
+            if cancelled():
+                return day, [], "cancelled"
+            try:
+                r = await client.get(url)
+                if r.status_code == 200:
+                    if not r.content:
+                        return day, [], "ok"
+                    bars = decode_bi5_m1_candles(
+                        r.content,
+                        day_epoch,
+                        float(instrument["divisor"]),
+                        int(instrument["digits"]),
+                        int(instrument["spread"]),
+                    )
+                    return day, bars, "ok"
+                if r.status_code == 404:
+                    return day, [], "http_404"
+                if r.status_code in (429, 503, 502, 504):
+                    await asyncio.sleep(0.6 * (attempt + 1))
+                    continue
+                return day, [], f"http_{r.status_code}"
+            except Exception:
+                await asyncio.sleep(0.5 * (attempt + 1))
+        return day, [], "http_503"
+
+
 class DukascopyService:
     BASE_URL = "https://datafeed.dukascopy.com/datafeed"
     YAHOO_URL = "https://query2.finance.yahoo.com/v8/finance/chart"
@@ -678,13 +745,7 @@ class DukascopyService:
     async def _download_via_yahoo_direct(
         self, symbols: List[str], auto_activate: bool, initial_bars: int = 0
     ) -> int:
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-            "Accept": "application/json,*/*",
-        }
+        headers = dict(YAHOO_HEADERS)
         total_steps = max(1, len(symbols) * 7)
         done_steps = 0
         total_bars_saved = initial_bars
@@ -961,38 +1022,15 @@ class DukascopyService:
                     }
                 )
 
-                async def fetch_day(d: dt.date) -> Tuple[dt.date, List[Dict[str, Any]], Optional[int]]:
-                    if self._cancel_requested:
-                        return d, [], None
-                    if d.weekday() == 5 and meta["category"] != "Crypto":
-                        return d, [], 200
-                    m_zero = d.month - 1
-                    url = f"{self.BASE_URL}/{duka_code}/{d.year}/{m_zero:02d}/{d.day:02d}/BID_candles_min_1.bi5"
-                    day_epoch = int(
-                        dt.datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=dt.timezone.utc).timestamp()
+                async def fetch_day(d: dt.date) -> Tuple[dt.date, List[Dict[str, Any]], str]:
+                    return await fetch_dukascopy_day(
+                        client,
+                        sem,
+                        self.BASE_URL,
+                        meta,
+                        d,
+                        is_cancelled=lambda: self._cancel_requested,
                     )
-                    async with sem:
-                        for attempt in range(3):
-                            if self._cancel_requested:
-                                return d, [], None
-                            try:
-                                r = await client.get(url)
-                                if r.status_code == 200:
-                                    if not r.content:
-                                        return d, [], 200
-                                    bars = decode_bi5_m1_candles(
-                                        r.content, day_epoch, divisor, digits, spread
-                                    )
-                                    return d, bars, 200
-                                if r.status_code == 404:
-                                    return d, [], 404
-                                if r.status_code in (429, 503, 502, 504):
-                                    await asyncio.sleep(0.6 * (attempt + 1))
-                                    continue
-                                return d, [], r.status_code
-                            except Exception:
-                                await asyncio.sleep(0.5 * (attempt + 1))
-                        return d, [], 503
 
                 chunk_size = 45
                 sym_bars = 0

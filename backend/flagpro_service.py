@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import sqlite3
@@ -53,6 +54,20 @@ def init_flagpro_sqlite() -> None:
                     payload_json TEXT NOT NULL,
                     created_at_ms INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS flagpro_backtest_runs (
+                    id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    from_ms INTEGER NOT NULL,
+                    to_ms INTEGER NOT NULL,
+                    step_sec INTEGER NOT NULL,
+                    spread_pips REAL NOT NULL,
+                    htf_alignment TEXT NOT NULL,
+                    trades_count INTEGER NOT NULL,
+                    created_at_ms INTEGER NOT NULL,
+                    meta_json TEXT NOT NULL,
+                    trades_gz BLOB NOT NULL
+                );
                 """
             )
             conn.commit()
@@ -61,6 +76,87 @@ def init_flagpro_sqlite() -> None:
 
 
 init_flagpro_sqlite()
+
+
+# ---- backtest run storage (used by backtest_api) ----
+
+_RUN_LIST_COLUMNS = (
+    "id, symbol, from_ms, to_ms, step_sec, spread_pips, htf_alignment, "
+    "trades_count, created_at_ms, meta_json"
+)
+
+
+def _run_summary(row: sqlite3.Row) -> Dict[str, Any]:
+    d = dict(row)
+    d["meta"] = json.loads(d.pop("meta_json"))
+    return d
+
+
+def save_backtest_run(run: Dict[str, Any]) -> None:
+    trades = run["trades"]
+    blob = gzip.compress(json.dumps(trades).encode("utf-8"))
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO flagpro_backtest_runs
+                (id, symbol, from_ms, to_ms, step_sec, spread_pips, htf_alignment,
+                 trades_count, created_at_ms, meta_json, trades_gz)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run["id"], run["symbol"], int(run["from_ms"]), int(run["to_ms"]),
+                    int(run["step_sec"]), float(run["spread_pips"]), run["htf_alignment"],
+                    len(trades), int(time.time() * 1000), json.dumps(run.get("meta") or {}), blob,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def list_backtest_runs(symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+    sql = f"SELECT {_RUN_LIST_COLUMNS} FROM flagpro_backtest_runs"
+    params: tuple = ()
+    if symbol:
+        sql += " WHERE symbol = ?"
+        params = (symbol,)
+    sql += " ORDER BY created_at_ms DESC"
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            return [_run_summary(r) for r in conn.execute(sql, params).fetchall()]
+        finally:
+            conn.close()
+
+
+def get_backtest_run(run_id: str) -> Optional[Dict[str, Any]]:
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            row = conn.execute(
+                f"SELECT {_RUN_LIST_COLUMNS}, trades_gz FROM flagpro_backtest_runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+    if row is None:
+        return None
+    d = _run_summary(row)
+    d["trades"] = json.loads(gzip.decompress(d.pop("trades_gz")).decode("utf-8"))
+    return d
+
+
+def delete_backtest_run(run_id: str) -> bool:
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            cur = conn.execute("DELETE FROM flagpro_backtest_runs WHERE id = ?", (run_id,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
 
 flagpro_router = APIRouter(prefix="/api/flagpro", tags=["flagpro"])
 
