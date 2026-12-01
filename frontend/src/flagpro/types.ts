@@ -721,6 +721,8 @@ export interface FlagProComputedSnapshot {
   boxes: FlagBoxItem[];
   visibleBoxes: FlagBoxItem[];
   independentPivots: IndependentPivotItem[];
+  /** Set only in `labels_only` pipeline mode: the unfiltered registry (`ipRegistry.getAll()`). */
+  allIndepPivots?: IndependentPivotItem[];
   rsLines: RSOriginLineItem[];
   /** Active trades passing both per-TF `visibleRoles` AND active chart filters */
   trades: SimulatedTradeSetup[];

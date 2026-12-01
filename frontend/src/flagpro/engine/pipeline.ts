@@ -81,6 +81,11 @@ export function runFlagProPipeline(params: {
   focusedBoxId?: string | null;
   lastBarClosed?: boolean;
   replayTimeMs?: number;
+  /**
+   * `labels_only` (backtest walk) keeps everything that decides a node name and skips trade simulation,
+   * smart selection, IP source resolution, reaction detection and the retention trim.
+   */
+  mode?: 'full' | 'labels_only';
 }): FlagProComputedSnapshot {
   const {
     symbol,
@@ -94,7 +99,9 @@ export function runFlagProPipeline(params: {
     focusedBoxId = null,
     lastBarClosed = false,
     replayTimeMs,
+    mode = 'full',
   } = params;
+  const labelsOnly = mode === 'labels_only';
 
   if (!settings.enabled || chartCandles.length < 5) {
     return emptyFlagProSnapshot(symbol, chartTf, settings);
@@ -359,21 +366,24 @@ export function runFlagProPipeline(params: {
 
   // 5.5. Structural Independent-Pivot Source Node Resolution (`پیوت مستقل ➔ گره واکنش تا 1m`)
   // Resolved BEFORE Passports so every box's Node Passport & Chains include IP reactions!
-  const promotedIpSourceBoxes = resolveIndepPivotSourceNodes({
-    activeBoxes,
-    backgroundBoxes,
-    allIndepPivots,
-    chartCandles,
-    chartTf,
-    mtfCandles,
-    settings,
-    pointSize: safePoint,
-    pipSize,
-  });
+  const promotedIpSourceBoxes = labelsOnly
+    ? []
+    : resolveIndepPivotSourceNodes({
+        activeBoxes,
+        backgroundBoxes,
+        allIndepPivots,
+        chartCandles,
+        chartTf,
+        mtfCandles,
+        settings,
+        pointSize: safePoint,
+        pipSize,
+      });
 
   // 5.6. General ZigZag Pivot Reaction Radar (`HH / LH / HL / LL`)
-  const reactionZigZag =
-    chartZigZag.length >= 2
+  const reactionZigZag = labelsOnly
+    ? []
+    : chartZigZag.length >= 2
       ? chartZigZag
       : (TF_TOP_DOWN_ORDER as string[]).includes(chartTf) &&
         (pivotsByTf[chartTf as FlagProTimeframe]?.length ?? 0) >= 2
@@ -384,17 +394,19 @@ export function runFlagProPipeline(params: {
     ? backgroundBoxes.filter((b) => b.tf === '1m' || b.tf === '5m')
     : [];
 
-  const promotedReactionBoxes = detectBoxStructuralReactions({
-    activeBoxes,
-    backgroundMicroBoxes: microReactionPool,
-    chartZigZag: reactionZigZag,
-    chartCandles,
-    chartTf,
-    mtfCandles,
-    settings,
-    pointSize: safePoint,
-    pipSize,
-  });
+  const promotedReactionBoxes = labelsOnly
+    ? []
+    : detectBoxStructuralReactions({
+        activeBoxes,
+        backgroundMicroBoxes: microReactionPool,
+        chartZigZag: reactionZigZag,
+        chartCandles,
+        chartTf,
+        mtfCandles,
+        settings,
+        pointSize: safePoint,
+        pipSize,
+      });
 
   // Merge promoted IP-source & ZigZag reaction boxes (deduped)
   const promotedMap = new Map<string, FlagBoxItem>();
@@ -415,6 +427,48 @@ export function runFlagProPipeline(params: {
     settings,
     digits,
   });
+
+  if (labelsOnly) {
+    // Boxes of `showBoxes` timeframes plus the promoted mouth boxes (the only promotion left in this mode).
+    const labelBoxes: FlagBoxItem[] = [...activeBoxes];
+    const seenLabelIds = new Set(labelBoxes.map((b) => b.id));
+    for (const b of allPromotedBoxes) {
+      if (!seenLabelIds.has(b.id)) {
+        seenLabelIds.add(b.id);
+        labelBoxes.push(b);
+      }
+    }
+    return {
+      symbol,
+      chartTf,
+      digits,
+      pointSize: safePoint,
+      pipSize,
+      computedAtMs: Date.now(),
+      minTimeMs: Math.max(firstChartTs, limitStartTimeMs || firstChartTs),
+      maxTimeMs: latestChartTs,
+      chartZigZag,
+      boxes: labelBoxes,
+      visibleBoxes: [],
+      independentPivots: [],
+      allIndepPivots,
+      rsLines,
+      trades: [],
+      allEvaluatedTrades: [],
+      activeSettings: settings,
+      stats: {
+        totalBoxes: labelBoxes.length,
+        visibleBoxes: 0,
+        lockedIndepPivots: allIndepPivots.filter((p) => p.fromBoxEdgeLock).length,
+        totalTrades: 0,
+        wins: 0,
+        losses: 0,
+        openTrades: 0,
+        winRate: 0,
+        netR: 0,
+      },
+    };
+  }
 
   // 6. Trade Simulation (Active Chart Trades + Full 4-SL Unfiltered Dashboard Dataset)
   const { activeTrades, allEvaluatedTrades } = simulateFlagProTrades({
