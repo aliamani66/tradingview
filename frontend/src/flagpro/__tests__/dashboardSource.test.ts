@@ -196,6 +196,21 @@ describe('dashboard dataSource conversion and backwards compatibility', () => {
     expect(snap.stats.winRate).toBe(66.7);
   });
 
+  it('D-07: stats treat R = 0 as break-even (not a loss) and net R sums closed trades on the dashboard R', () => {
+    const w = makeStoredTrade({ id: 'w', realizedR: 2, scaleOutAvgR: 1.25, isClosed: true, isOpen: false });
+    const be = makeStoredTrade({ id: 'be', realizedR: 1, scaleOutAvgR: 0, hitTP: 1, isClosed: true, isOpen: false });
+    const l = makeStoredTrade({ id: 'l', realizedR: -1, scaleOutAvgR: -1, hitTP: 0, isClosed: true, isOpen: false });
+    const op = makeStoredTrade({ id: 'op', realizedR: 0, scaleOutAvgR: 0, hitTP: 0, isClosed: false, isOpen: true });
+
+    const { stats } = runToSnapshot(makeRun([w, be, l, op]));
+    expect(stats.wins).toBe(1);
+    expect(stats.losses).toBe(1);
+    expect(stats.openTrades).toBe(1);
+    expect(stats.totalTrades).toBe(3);
+    expect(stats.winRate).toBe(50);
+    expect(stats.netR).toBe(0.25);
+  });
+
   it('an old run without meta.settings, slModes or isOpen still converts', () => {
     const legacyRecord = {
       id: 'old_1',

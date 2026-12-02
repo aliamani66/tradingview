@@ -481,6 +481,9 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
               {kpis.wins}W / {kpis.losses}L
             </span>
           </div>
+          <div className="text-[10px] text-slate-500 mt-0.5">
+            برد {kpis.wins} · باخت {kpis.losses} · سربه‌سر {kpis.breakevenTrades} · باز {kpis.openTrades}
+          </div>
         </div>
       </div>
 

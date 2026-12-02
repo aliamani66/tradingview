@@ -2,6 +2,7 @@ import { SimulatedTradeSetup, StopLossMode, tpLevelToR } from '../types';
 import {
   EvaluatedMoneyTrade,
   EXIT_STRATEGY_MODELS,
+  classifyOutcome,
   ExitStrategyModel,
   resolveEffectiveRForExitModel,
 } from './analyticsEngine';
@@ -208,8 +209,9 @@ export function buildTimeframeSummary(
       continue;
     }
     acc.total += 1;
-    if (t.effectiveR > 0) acc.wins += 1;
-    else if (t.effectiveR < 0) acc.losses += 1;
+    const outcome = classifyOutcome(t.netMoney, t.effectiveR);
+    if (outcome === 'win') acc.wins += 1;
+    else if (outcome === 'loss') acc.losses += 1;
     if (t.netMoney >= 0) acc.gp += t.netMoney;
     else acc.gl += Math.abs(t.netMoney);
     acc.netMoney += t.netMoney;
@@ -301,8 +303,9 @@ export function buildNodeTypeTable(
     }
 
     acc.total += 1;
-    if (t.effectiveR > 0) acc.wins += 1;
-    else if (t.effectiveR < 0) acc.losses += 1;
+    const outcome = classifyOutcome(t.netMoney, t.effectiveR);
+    if (outcome === 'win') acc.wins += 1;
+    else if (outcome === 'loss') acc.losses += 1;
 
     if (t.netMoney >= 0) acc.gp += t.netMoney;
     else acc.gl += Math.abs(t.netMoney);
@@ -334,8 +337,9 @@ export function buildNodeTypeTable(
     if (hasSplit) {
       const target = setup.entryTimeMs < splitAt ? acc.first : acc.last;
       target.total += 1;
-      if (t.effectiveR > 0) target.wins += 1;
-      else if (t.effectiveR < 0) target.losses += 1;
+      const outcome = classifyOutcome(t.netMoney, t.effectiveR);
+      if (outcome === 'win') target.wins += 1;
+      else if (outcome === 'loss') target.losses += 1;
       if (t.netMoney >= 0) target.gp += t.netMoney;
       else target.gl += Math.abs(t.netMoney);
     }

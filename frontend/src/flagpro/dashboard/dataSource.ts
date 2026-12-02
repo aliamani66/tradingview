@@ -110,24 +110,25 @@ export function runToSnapshot(run: StoredRun): FlagProComputedSnapshot {
 
   let wins = 0;
   let losses = 0;
+  let breakeven = 0;
   let openTrades = 0;
   let netR = 0;
 
+  // Same rule as the dashboard: win R > 0, loss R < 0, R = 0 is break-even (outside win rate).
   for (const t of trades) {
     if (t.isOpen && t.scaleOutAvgR <= 0) {
       openTrades++;
       continue;
     }
-    if (t.scaleOutAvgR > 0 || t.realizedR > 0) {
-      wins++;
-    } else {
-      losses++;
-    }
-    netR += t.realizedR;
+    if (t.scaleOutAvgR > 0) wins++;
+    else if (t.scaleOutAvgR < 0) losses++;
+    else breakeven++;
+    netR += t.scaleOutAvgR;
   }
 
-  const closedCount = wins + losses;
-  const winRate = closedCount > 0 ? Number(((wins / closedCount) * 100).toFixed(1)) : 0;
+  const decided = wins + losses;
+  const closedCount = decided + breakeven;
+  const winRate = decided > 0 ? Number(((wins / decided) * 100).toFixed(1)) : 0;
 
   return {
     symbol: run.symbol,

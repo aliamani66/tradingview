@@ -6,6 +6,7 @@ import {
   buildPatternKingsLeaderboard,
   buildPeriodBreakdowns,
   buildScaleOutComparison,
+  classifyOutcome,
   computePortfolioSimulation,
   DashboardMoneyConfig,
   defaultPipValuePerStdLot,
@@ -203,7 +204,7 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
 
     expect(sim.kpis.maxConcurrent).toBe(ref.max);
     expect(sim.kpis.avgConcurrent).toBe(expectedAvg);
-    expect(sim.curve.slice(1).map((pt) => pt.concurrentOpen)).toEqual(ref.perTrade);
+    expect(sim.curve.filter((pt) => pt.event === 'entry').map((pt) => pt.concurrentOpen)).toEqual(ref.perTrade);
   });
 
   it('all other kpis are unchanged on the legacy fixtures', () => {
@@ -238,6 +239,9 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
       totalTrades: 0,
       wins: 0,
       losses: 0,
+      breakevenTrades: 0,
+      closedTrades: 0,
+      openTrades: 0,
       winRate: 0,
       avgTradeMoney: 0,
       avgTradeR: 0,
@@ -254,7 +258,7 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
     );
     const refVisible = referenceConcurrency(sortedVisible);
     expect(simVisible.kpis.maxConcurrent).toBe(refVisible.max);
-    expect(simVisible.curve.slice(1).map((p) => p.concurrentOpen)).toEqual(refVisible.perTrade);
+    expect(simVisible.curve.filter((p) => p.event === 'entry').map((p) => p.concurrentOpen)).toEqual(refVisible.perTrade);
   });
 
   it('20 000 trades finish in under 300 ms', () => {
@@ -532,7 +536,7 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
 
     const sim = computePortfolioSimulation([tr1, tr2], BASE_CFG);
     expect(sim.kpis.maxConcurrent).toBe(1);
-    expect(sim.curve[2].concurrentOpen).toBe(1);
+    expect(sim.curve.filter((p) => p.event === 'entry')[1].concurrentOpen).toBe(1);
   });
 
   it('does not clamp riskPips at 60 and computes symbol-aware defaultPipValuePerStdLot', () => {
@@ -604,5 +608,160 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
     expect(
       isQualifiedGoldenKing('5m', 'Origin-BU', newSettings, 'M5 ▲ Origin(H4)')
     ).toBe(false);
+  });
+});
+
+describe('D-01 — runner win exit time', () => {
+  function runnerSetup(beOnlyClosed: boolean, beOnlyExitTimeMs: number): SimulatedTradeSetup {
+    const s = makeSyntheticSetup(1, 1_000, 90_000, 3, true);
+    s.slModes!.atr_buffer = {
+      ...s.slModes!.atr_buffer!,
+      beOnlyHitTP: 3,
+      beOnlyClosed,
+      beOnlyExitTimeMs,
+      beOnlyMaeR: 0.6,
+      tpTimes: [2000, 5000, 7000, 0, 0, 0],
+      maeBeforeTp: [0.2, 0.2, 0.3, 0, 0, 0],
+    };
+    return s;
+  }
+
+  it('uses the runner TP touch time, not the later BE-track exit', () => {
+    const r = resolveEffectiveRForExitModel(runnerSetup(true, 90_000), 'scale_50_tp1_50_tp2', 'atr_buffer');
+    expect(r.effectiveR).toBeCloseTo(1.5, 2);
+    expect(r.effectiveExitTimeMs).toBe(5000);
+    expect(r.maeR).toBe(0.2);
+  });
+
+  it('uses the runner TP touch time when the BE track never closed (exit 0)', () => {
+    const r = resolveEffectiveRForExitModel(runnerSetup(false, 0), 'scale_50_tp1_50_tp2', 'atr_buffer');
+    expect(r.effectiveExitTimeMs).toBe(5000);
+  });
+});
+
+describe('D-05 — closed / open / break-even counts and averages', () => {
+  const cfg: DashboardMoneyConfig = { ...BASE_CFG, commissionPerLot: 0 };
+
+  function breakEven(idx: number, entry: number): SimulatedTradeSetup {
+    const s = makeSyntheticSetup(idx, entry, entry + 5_000, 1, true);
+    for (const m of Object.values(s.slModes!)) m.scaleOutAvgR = 0;
+    s.scaleOutAvgR = 0;
+    return s;
+  }
+
+  it('averages over closed trades only and reports the four counts', () => {
+    const t0 = 1_700_000_000_000;
+    const setups = [
+      makeSyntheticSetup(1, t0, t0 + 1_000, 2, true),
+      makeSyntheticSetup(2, t0 + 10_000, t0 + 11_000, 2, true),
+      makeSyntheticSetup(3, t0 + 20_000, t0 + 21_000, 0, true),
+      breakEven(4, t0 + 30_000),
+      breakEven(5, t0 + 40_000),
+      breakEven(6, t0 + 50_000),
+      makeSyntheticSetup(7, t0 + 60_000, 0, 0, false),
+      makeSyntheticSetup(8, t0 + 70_000, 0, 0, false),
+    ];
+    const { kpis } = computePortfolioSimulation(setups, cfg);
+    expect(kpis.totalTrades).toBe(8);
+    expect(kpis.closedTrades).toBe(6);
+    expect(kpis.openTrades).toBe(2);
+    expect(kpis.breakevenTrades).toBe(3);
+    expect(kpis.wins).toBe(2);
+    expect(kpis.losses).toBe(1);
+    expect(kpis.winRate).toBe(66.7);
+    // totalNetR = 2 * 1.25 - 1 = 1.5 over 6 closed trades
+    expect(kpis.avgTradeR).toBe(0.25);
+    expect(kpis.avgTradeMoney).toBeCloseTo(kpis.netProfit / 6, 2);
+  });
+});
+
+describe('D-06 — win/loss classified by net money', () => {
+  it('classifyOutcome: win > 0, loss < 0, break-even = 0', () => {
+    expect(classifyOutcome(0.01)).toBe('win');
+    expect(classifyOutcome(-0.01)).toBe('loss');
+    expect(classifyOutcome(0)).toBe('breakeven');
+    // Stopped at entry: commission makes the net negative, the trade is still break-even
+    expect(classifyOutcome(-0.24, 0)).toBe('breakeven');
+    expect(classifyOutcome(-0.09, 0.25)).toBe('loss');
+  });
+
+  it('a +0.25R trade eaten by commission is a loss, in kpis, evaluated trades, node table and pattern kings', () => {
+    // risk 1.5 pips * 10 * 0.04 = 0.6 per R; +0.25R = 0.15; commission 0.24 -> net -0.09
+    const t0 = 1_700_000_000_000;
+    const s = makeSyntheticSetup(1, t0, t0 + 1_000, 1, true);
+    for (const m of Object.values(s.slModes!)) m.riskPips = 1.5;
+    const { kpis, evaluatedTrades } = computePortfolioSimulation([s], BASE_CFG);
+    expect(evaluatedTrades[0].effectiveR).toBeCloseTo(0.25, 2);
+    expect(evaluatedTrades[0].netMoney).toBeCloseTo(-0.09, 2);
+    expect(evaluatedTrades[0].isWin).toBe(false);
+    expect(kpis.wins).toBe(0);
+    expect(kpis.losses).toBe(1);
+    expect(kpis.grossLoss).toBeCloseTo(0.09, 2);
+    expect(kpis.maxConsecLosses).toBe(1);
+    const kings = buildPatternKingsLeaderboard(evaluatedTrades);
+    expect(kings[0].wins).toBe(0);
+    expect(kings[0].losses).toBe(1);
+    const nodeRows = buildNodeTypeTable(evaluatedTrades, { minSample: 1 });
+    expect(nodeRows[0].wins).toBe(0);
+    expect(nodeRows[0].losses).toBe(1);
+  });
+});
+
+describe('D-02 — equity curve follows the exit-time realised balance', () => {
+  // risk 4 USD per trade: pips 4 -> 4 * 10 * 0.1 lot = 4; fixed_2r win = +8
+  const cfg: DashboardMoneyConfig = {
+    startingBalance: 100,
+    lotSize: 0.1,
+    pipValuePerStdLot: 10,
+    commissionPerLot: 0,
+    exitModel: 'fixed_2r',
+    slModeOverride: 'atr_buffer',
+  };
+
+  function trade(idx: number, entry: number, exit: number, win: boolean): SimulatedTradeSetup {
+    const s = makeSyntheticSetup(idx, entry, exit, win ? 2 : 0, true);
+    s.riskPips = 4;
+    for (const m of Object.values(s.slModes!)) {
+      m.riskPips = 4;
+      m.tpTimes = [exit, exit, 0, 0, 0, 0];
+    }
+    return s;
+  }
+
+  it('max curve drawdown equals kpis.maxDdMoney and peakBalance is the true realised peak', () => {
+    const a = trade(1, 1, 1_000_000, false); // enters first, loses last-ish
+    const b = trade(2, 10_000, 20_000, true);
+    const c = trade(3, 30_000, 40_000, false);
+    const { kpis, curve } = computePortfolioSimulation([a, b, c], cfg);
+
+    // exit order: b +8 (108), c -4 (104), a -4 (100)
+    expect(kpis.peakBalance).toBe(108);
+    expect(kpis.maxDdMoney).toBe(8);
+    expect(Math.max(...curve.map((p) => p.ddMoney))).toBe(kpis.maxDdMoney);
+    expect(Math.max(...curve.map((p) => p.hwm))).toBe(kpis.peakBalance);
+    expect(curve[curve.length - 1].balance).toBe(kpis.finalBalance);
+    expect(kpis.finalBalance).toBe(100);
+    expect(kpis.netProfit).toBe(0);
+    // timestamps never go backwards
+    for (let i = 1; i < curve.length; i++) {
+      expect(curve[i].timestampMs).toBeGreaterThanOrEqual(curve[i - 1].timestampMs);
+    }
+    // every trade has one entry and one exit point carrying it
+    expect(curve.filter((p) => p.event === 'exit').map((p) => p.trade?.setup.id)).toEqual(['tr_2', 'tr_3', 'tr_1']);
+  });
+});
+
+describe('D-04 — table pool with the active filter', () => {
+  it('node-type table fed by the filtered simulation sums to kpis.totalTrades (closed + open)', () => {
+    const t0 = 1_700_000_000_000;
+    const setups = [
+      makeSyntheticSetup(1, t0, t0 + 1_000, 2, true),
+      makeSyntheticSetup(2, t0 + 10_000, t0 + 11_000, 0, true),
+      makeSyntheticSetup(3, t0 + 20_000, 0, 0, false),
+    ];
+    const sim = computePortfolioSimulation(setups, BASE_CFG);
+    const rows = buildNodeTypeTable(sim.evaluatedTrades, { minSample: 1 });
+    const sum = rows.reduce((a, r) => a + r.total + r.open, 0);
+    expect(sum).toBe(sim.kpis.totalTrades);
   });
 });

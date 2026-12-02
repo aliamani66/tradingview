@@ -165,6 +165,8 @@ export const FlagProDashboardApp: React.FC = () => {
   const [exitModel, setExitModel] = useState<ExitStrategyModel>('scale_out_be');
   const [slModeOverride, setSlModeOverride] = useState<StopLossMode>('atr_buffer');
   const [showDrawdown, setShowDrawdown] = useState<boolean>(true);
+  // Kings/node/mouth tables default to the raw pool; this switches them to the active-filter trades.
+  const [tablesUseActiveFilter, setTablesUseActiveFilter] = useState<boolean>(false);
 
   // Custom Kings Picker & Journal Filters
   const [pickedKingKeys, setPickedKingKeys] = useState<string[]>([]);
@@ -418,9 +420,13 @@ export const FlagProDashboardApp: React.FC = () => {
     }
   }, [rawAntiSlPool, dataSource, snapshot?.symbol, enabledAntiSlFilters.size]);
 
+  const tablePoolTrades = tablesUseActiveFilter
+    ? sim.evaluatedTrades
+    : rawLeaderboardSim.evaluatedTrades;
+
   const kingsRows = useMemo(
-    () => buildPatternKingsLeaderboard(rawLeaderboardSim.evaluatedTrades),
-    [rawLeaderboardSim]
+    () => buildPatternKingsLeaderboard(tablePoolTrades),
+    [tablePoolTrades]
   );
 
   const nodeTypeRows = useMemo(() => {
@@ -428,16 +434,16 @@ export const FlagProDashboardApp: React.FC = () => {
       isRunSource && snapshot && snapshot.maxTimeMs > snapshot.minTimeMs
         ? splitTimeMs(snapshot.minTimeMs, snapshot.maxTimeMs)
         : undefined;
-    return buildNodeTypeTable(rawLeaderboardSim.evaluatedTrades, {
+    return buildNodeTypeTable(tablePoolTrades, {
       minSample,
       splitAtMs: splitAt,
       slMode: moneyCfg.slModeOverride,
     });
-  }, [rawLeaderboardSim.evaluatedTrades, minSample, isRunSource, snapshot, moneyCfg.slModeOverride]);
+  }, [tablePoolTrades, minSample, isRunSource, snapshot, moneyCfg.slModeOverride]);
 
   const mouthDpRows = useMemo(
-    () => buildMouthDpTable(rawLeaderboardSim.evaluatedTrades),
-    [rawLeaderboardSim.evaluatedTrades]
+    () => buildMouthDpTable(tablePoolTrades),
+    [tablePoolTrades]
   );
 
   const slBattle = useMemo(
@@ -719,7 +725,13 @@ export const FlagProDashboardApp: React.FC = () => {
           <DashboardKingsTab
             isRunSource={isRunSource}
             nodeTypeRows={nodeTypeRows}
-            evaluatedTrades={rawLeaderboardSim.evaluatedTrades}
+            evaluatedTrades={tablePoolTrades}
+            poolNote={{
+              rawCount: rawLeaderboardSim.kpis.totalTrades,
+              activeCount: sim.kpis.totalTrades,
+              useActiveFilter: tablesUseActiveFilter,
+              onToggleActiveFilter: setTablesUseActiveFilter,
+            }}
             mouthDpRows={mouthDpRows}
             minTimeMs={snapshot?.minTimeMs}
             maxTimeMs={snapshot?.maxTimeMs}

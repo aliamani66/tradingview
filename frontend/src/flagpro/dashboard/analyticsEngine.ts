@@ -71,6 +71,9 @@ class MinCloseEventHeap {
   private ts: number[] = [];
   private nets: number[] = [];
   private maes: number[] = [];
+  private ids: number[] = [];
+  /** Index (in `sorted`) of the trade returned by the last `popInto`. */
+  poppedId = -1;
 
   get size(): number {
     return this.ts.length;
@@ -80,13 +83,15 @@ class MinCloseEventHeap {
     return this.ts[0];
   }
 
-  push(exitTs: number, netMoney: number, maeMoney: number): void {
+  push(exitTs: number, netMoney: number, maeMoney: number, id = -1): void {
     const ts = this.ts;
     const nets = this.nets;
     const maes = this.maes;
+    const ids = this.ids;
     ts.push(exitTs);
     nets.push(netMoney);
     maes.push(maeMoney);
+    ids.push(id);
     let idx = ts.length - 1;
     while (idx > 0) {
       const parent = (idx - 1) >> 1;
@@ -94,6 +99,7 @@ class MinCloseEventHeap {
       const t0 = ts[parent]; ts[parent] = ts[idx]; ts[idx] = t0;
       const n0 = nets[parent]; nets[parent] = nets[idx]; nets[idx] = n0;
       const m0 = maes[parent]; maes[parent] = maes[idx]; maes[idx] = m0;
+      const i0 = ids[parent]; ids[parent] = ids[idx]; ids[idx] = i0;
       idx = parent;
     }
   }
@@ -102,16 +108,20 @@ class MinCloseEventHeap {
     const ts = this.ts;
     const nets = this.nets;
     const maes = this.maes;
+    const ids = this.ids;
     out[0] = nets[0];
     out[1] = maes[0];
+    this.poppedId = ids[0];
     const n = ts.length;
     const lastTs = ts.pop()!;
     const lastNet = nets.pop()!;
     const lastMae = maes.pop()!;
+    const lastId = ids.pop()!;
     if (n > 1) {
       ts[0] = lastTs;
       nets[0] = lastNet;
       maes[0] = lastMae;
+      ids[0] = lastId;
       let idx = 0;
       const len = ts.length;
       while (true) {
@@ -124,6 +134,7 @@ class MinCloseEventHeap {
         const t0 = ts[idx]; ts[idx] = ts[smallest]; ts[smallest] = t0;
         const n0 = nets[idx]; nets[idx] = nets[smallest]; nets[smallest] = n0;
         const m0 = maes[idx]; maes[idx] = maes[smallest]; maes[smallest] = m0;
+        const i0 = ids[idx]; ids[idx] = ids[smallest]; ids[smallest] = i0;
         idx = smallest;
       }
     }
@@ -355,6 +366,12 @@ export interface EquityPoint {
   effectiveR: number;
   concurrentOpen: number;
   trade: EvaluatedMoneyTrade | null;
+  /**
+   * 'entry' = point at trade entry time, 'exit' = point where the trade's result is booked.
+   * `balance`/`hwm`/`ddMoney`/`ddPct` are the realised balance ordered by exit time on both kinds.
+   * Undefined on the starting point.
+   */
+  event?: 'entry' | 'exit';
 }
 
 export interface PortfolioKpis {
@@ -373,6 +390,12 @@ export interface PortfolioKpis {
   totalTrades: number;
   wins: number;
   losses: number;
+  /** Closed trades with net money exactly 0. */
+  breakevenTrades: number;
+  /** Trades with a final result (wins + losses + break-even); averages divide by this. */
+  closedTrades: number;
+  /** Trades still running at the end of the data. */
+  openTrades: number;
   winRate: number;
   avgTradeMoney: number;
   avgTradeR: number;
@@ -427,6 +450,20 @@ export interface PeriodBreakdownRow {
   netR: number;
   netMoney: number;
   profitFactor: number;
+}
+
+export type TradeOutcome = 'win' | 'loss' | 'breakeven';
+
+/**
+ * Single win/loss rule for the dashboard. A trade that ended at 0R (stopped at entry) is break-even
+ * even though commission makes its net money slightly negative; any other trade is decided by net
+ * money after commission. Open trades carry 0R and so fall in 'breakeven' (outside win-rate).
+ */
+export function classifyOutcome(netMoney: number, effectiveR?: number): TradeOutcome {
+  if (effectiveR === 0) return 'breakeven';
+  if (netMoney > 0) return 'win';
+  if (netMoney < 0) return 'loss';
+  return 'breakeven';
 }
 
 export function resolveEffectiveRForExitModel(
@@ -508,9 +545,10 @@ export function resolveEffectiveRForExitModel(
         hitTP: partial.runnerLevel,
         riskPips,
         outcomeLabel: `Win_1:${partial.runnerR}`,
-        maeR: rawMae ?? 0,
+        // The BE track keeps running after the runner TP; the win is booked when the TP is touched.
+        maeR: modeRes?.maeBeforeTp?.[0] ?? rawMae ?? 0,
         effectiveIsClosed: true,
-        effectiveExitTimeMs: trackExitMs,
+        effectiveExitTimeMs: modeRes?.tpTimes?.[partial.runnerLevel - 1] || trackExitMs,
       };
     }
 
@@ -624,6 +662,8 @@ export function computePortfolioSimulation(
   let grossLoss = 0;
   let wins = 0;
   let losses = 0;
+  let breakevenTrades = 0;
+  let closedTrades = 0;
   let totalNetR = 0;
   let curLossStreak = 0;
   let maxConsecLosses = 0;
@@ -662,10 +702,14 @@ export function computePortfolioSimulation(
   let evBal = startBal;
   let evHwm = startBal;
   let openMaeSum = 0;
+  let liveOpen = 0;
+  const maeRByTrade: number[] = [];
 
   const flushClosedBefore = (tsLimit: number): void => {
     while (closeEvHeap.size > 0 && closeEvHeap.peekTs() <= tsLimit) {
+      const exitTs = closeEvHeap.peekTs();
       closeEvHeap.popInto(poppedPair);
+      liveOpen = Math.max(0, liveOpen - 1);
       evBal = r2(evBal + poppedPair[0]);
       if (evBal > evHwm) evHwm = evBal;
       openMaeSum -= poppedPair[1];
@@ -683,6 +727,29 @@ export function computePortfolioSimulation(
         const ePct = (eDd / evHwm) * 100;
         if (ePct > maxEquityDdPct) maxEquityDdPct = ePct;
       }
+      if (!opts?.kpisOnly) {
+        const closedTrade = evaluatedTrades[closeEvHeap.poppedId];
+        const ddMoney = r2(Math.max(0, evHwm - evBal));
+        curve.push({
+          index: closeEvHeap.poppedId + 1,
+          timestampMs: exitTs,
+          balance: evBal,
+          hwm: evHwm,
+          ddMoney,
+          ddPct: evHwm > 0 ? r1((ddMoney / evHwm) * 100) : 0,
+          floatingEquity: r2(fEq),
+          equityHwm: r2(evHwm),
+          equityDdMoney: r2(Math.max(0, eDd)),
+          equityDdPct: evHwm > 0 ? r1((Math.max(0, eDd) / evHwm) * 100) : 0,
+          tradeMaeMoney: poppedPair[1],
+          tradeMaeR: maeRByTrade[closeEvHeap.poppedId] ?? 0,
+          netMoney: poppedPair[0],
+          effectiveR: closedTrade?.effectiveR ?? 0,
+          concurrentOpen: liveOpen,
+          trade: closedTrade ?? null,
+          event: 'exit',
+        });
+      }
     }
   };
 
@@ -690,6 +757,7 @@ export function computePortfolioSimulation(
   for (let i = 0; i < n; i++) {
     const s = sorted[i];
     flushClosedBefore(s.entryTimeMs);
+    liveOpen++;
 
     const chosenSlMode =
       cfg.slModeOverride ??
@@ -728,27 +796,31 @@ export function computePortfolioSimulation(
 
     if (isTradeClosed) {
       const exitTs = effectiveExitTs > 0 ? effectiveExitTs : s.entryTimeMs + 1;
-      closeEvHeap.push(exitTs, netMoney, curMaeMoney);
+      closeEvHeap.push(exitTs, netMoney, curMaeMoney, i);
     }
 
-    const isWin = isTradeClosed && (netMoney > 0 || resolved.effectiveR > 0);
+    const outcome = classifyOutcome(netMoney, resolved.effectiveR);
+    const isWin = isTradeClosed && outcome === 'win';
     if (isTradeClosed) {
+      closedTrades++;
       if (netMoney >= 0) {
         grossProfit += netMoney;
       } else {
         grossLoss += Math.abs(netMoney);
       }
 
-      if (resolved.effectiveR > 0) {
+      if (outcome === 'win') {
         wins++;
         curWinStreak++;
         curLossStreak = 0;
         if (curWinStreak > maxConsecWins) maxConsecWins = curWinStreak;
-      } else if (resolved.effectiveR < 0) {
+      } else if (outcome === 'loss') {
         losses++;
         curLossStreak++;
         curWinStreak = 0;
         if (curLossStreak > maxConsecLosses) maxConsecLosses = curLossStreak;
+      } else {
+        breakevenTrades++;
       }
 
       totalNetR += resolved.effectiveR;
@@ -767,13 +839,15 @@ export function computePortfolioSimulation(
     if (concurrent > maxConcurrent) maxConcurrent = concurrent;
 
     if (!opts?.kpisOnly) {
-      const ddMoney = r2(Math.max(0, hwm - balance));
-      const ddPct = hwm > 0 ? r1((ddMoney / hwm) * 100) : 0;
+      // Curve balance is the realised balance ordered by exit time (no look-ahead).
+      const ddMoney = r2(Math.max(0, evHwm - evBal));
+      const ddPct = evHwm > 0 ? r1((ddMoney / evHwm) * 100) : 0;
       const pointFloatingEq = r2(fEq);
       const pointEquityHwm = r2(evHwm);
       const pointEquityDdMoney = r2(eDd);
       const pointEquityDdPct = r1(ePct);
       const pointMaeR = r2(Math.max(0, resolved.maeR));
+      maeRByTrade[i] = pointMaeR;
       const modeRes = s.slModes?.[resolvedMode];
       const rawHitTP = modeRes ? modeRes.hitTP : s.hitTP ?? 0;
       const mfeR = r2(Math.max(0, modeRes?.mfeR ?? s.mfeR ?? tpLevelToR(rawHitTP)));
@@ -798,8 +872,8 @@ export function computePortfolioSimulation(
       curve.push({
         index: i + 1,
         timestampMs: s.entryTimeMs,
-        balance,
-        hwm,
+        balance: evBal,
+        hwm: evHwm,
         ddMoney,
         ddPct,
         floatingEquity: pointFloatingEq,
@@ -812,6 +886,7 @@ export function computePortfolioSimulation(
         effectiveR: evTrade.effectiveR,
         concurrentOpen: concurrent,
         trade: evTrade,
+        event: 'entry',
       });
     }
   }
@@ -839,7 +914,7 @@ export function computePortfolioSimulation(
     kpis: {
       startingBalance: startBal,
       finalBalance: balance,
-      peakBalance: hwm,
+      peakBalance: evHwm,
       netProfit,
       netProfitPct,
       grossProfit: Number(grossProfit.toFixed(2)),
@@ -852,11 +927,14 @@ export function computePortfolioSimulation(
       totalTrades,
       wins,
       losses,
+      breakevenTrades,
+      closedTrades,
+      openTrades: totalTrades - closedTrades,
       winRate,
       avgTradeMoney:
-        totalTrades > 0 ? Number((netProfit / totalTrades).toFixed(2)) : 0,
+        closedTrades > 0 ? Number((netProfit / closedTrades).toFixed(2)) : 0,
       avgTradeR:
-        totalTrades > 0 ? Number((totalNetR / totalTrades).toFixed(2)) : 0,
+        closedTrades > 0 ? Number((totalNetR / closedTrades).toFixed(2)) : 0,
       totalNetR: Number(totalNetR.toFixed(2)),
       maxConcurrent,
       avgConcurrent:
@@ -918,8 +996,9 @@ export function buildPatternKingsLeaderboard(
     let maxDd = 0;
 
     for (const it of grp.items) {
-      if (it.effectiveR > 0) wins++;
-      else if (it.effectiveR < 0) losses++;
+      const oc = classifyOutcome(it.netMoney, it.effectiveR);
+      if (oc === 'win') wins++;
+      else if (oc === 'loss') losses++;
       const h = it.rawHitTP ?? it.hitTP;
       if (h >= 1) tp1++;
       if (h >= 2) tp2++;
@@ -1120,8 +1199,8 @@ export function buildAntiSlFilterAudit(
 
   return ANTI_SL_FILTER_DEFS.map((d) => {
     const caught = trades.filter((t) => d.matches(t.setup, t.riskPips));
-    const savedStops = caught.filter((t) => t.effectiveR < 0).length;
-    const missedWins = caught.filter((t) => t.effectiveR > 0).length;
+    const savedStops = caught.filter((t) => classifyOutcome(t.netMoney, t.effectiveR) === 'loss').length;
+    const missedWins = caught.filter((t) => classifyOutcome(t.netMoney, t.effectiveR) === 'win').length;
     const removedCount = caught.length;
     const precisionPct =
       removedCount > 0
@@ -1171,8 +1250,9 @@ export function buildPeriodBreakdowns(evaluatedTrades: EvaluatedMoneyTrade[]): {
       let gp = 0;
       let gl = 0;
       for (const it of grp.list) {
-        if (it.effectiveR > 0) wins++;
-        else if (it.effectiveR < 0) losses++;
+        const oc = classifyOutcome(it.netMoney, it.effectiveR);
+        if (oc === 'win') wins++;
+        else if (oc === 'loss') losses++;
         netR += it.effectiveR;
         netMoney += it.netMoney;
         if (it.netMoney >= 0) gp += it.netMoney;
@@ -1262,8 +1342,9 @@ export function buildChainAnalytics(evaluatedTrades: EvaluatedMoneyTrade[]): {
       let gp = 0;
       let gl = 0;
       for (const it of grp.list) {
-        if (it.effectiveR > 0) wins++;
-        else if (it.effectiveR < 0) losses++;
+        const oc = classifyOutcome(it.netMoney, it.effectiveR);
+        if (oc === 'win') wins++;
+        else if (oc === 'loss') losses++;
         netR += it.effectiveR;
         netMoney += it.netMoney;
         if (it.netMoney >= 0) gp += it.netMoney;

@@ -25,7 +25,33 @@ export interface DashboardKingsTabProps {
   sortState?: TableSortState;
   onToggleSort: (key: string) => void;
   sortArrow: (key: string) => string;
+  /** Explains which trade pool feeds the tables and lets the user switch to the active-filter pool. */
+  poolNote?: {
+    rawCount: number;
+    activeCount: number;
+    useActiveFilter: boolean;
+    onToggleActiveFilter: (v: boolean) => void;
+  };
 }
+
+const PoolNote: React.FC<{ note: NonNullable<DashboardKingsTabProps['poolNote']> }> = ({ note }) => (
+  <div className="fp-card px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-300">
+    <span>
+      {note.useActiveFilter
+        ? `این جدول‌ها روی معاملات فیلتر فعال هستند (${note.activeCount} معامله)؛ همان معاملاتی که کارت‌های بالا را می‌سازند.`
+        : `این جدول‌ها روی همهٔ معاملات خام هستند (${note.rawCount} معامله)؛ کارت‌های بالا روی فیلتر فعال (${note.activeCount} معامله).`}
+    </span>
+    <label className="flex items-center gap-1.5 cursor-pointer">
+      <input
+        type="checkbox"
+        checked={note.useActiveFilter}
+        onChange={(e) => note.onToggleActiveFilter(e.target.checked)}
+        className="accent-[#38bdf8]"
+      />
+      <span>نمایش با فیلتر فعال</span>
+    </label>
+  </div>
+);
 
 /**
  * Node Type Breakdown + Mouth/DP (Backtest Run) OR Picked Golden Kings Leaderboard (Live).
@@ -47,11 +73,13 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
   sortState,
   onToggleSort,
   sortArrow,
+  poolNote,
 }) => {
   if (isRunSource) {
     const hasSpan = Boolean(minTimeMs && maxTimeMs && maxTimeMs > minTimeMs);
     return (
       <div className="space-y-4">
+        {poolNote && <PoolNote note={poolNote} />}
         <NodeTypeTableView
           rows={nodeTypeRows}
           trades={evaluatedTrades}
@@ -72,6 +100,7 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
 
   return (
     <div className="fp-card p-4 space-y-3">
+      {poolNote && <PoolNote note={poolNote} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-[14.5px] font-bold text-amber-300 flex items-center gap-2">

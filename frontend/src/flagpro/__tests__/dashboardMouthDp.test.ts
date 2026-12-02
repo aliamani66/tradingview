@@ -225,9 +225,12 @@ describe('dashboardMouthDp — buildMouthDpTable', () => {
     const withAll = rows.find((r) => r.group === 'mouth_with_break' && r.parentTfTag === '')!;
     const againstAll = rows.find((r) => r.group === 'mouth_against_break' && r.parentTfTag === '')!;
 
-    expect(withAll.total + againstAll.total).toBe(mouthAll.total);
+    // Trade 5 has an unknown break direction (D-03): it is in the total row only.
+    expect(withAll.total + againstAll.total).toBe(mouthAll.total - 1);
     expect(withAll.open + againstAll.open).toBe(mouthAll.open);
-    expect(Number((withAll.netMoney + againstAll.netMoney).toFixed(2))).toBe(mouthAll.netMoney);
+    expect(Number((withAll.netMoney + againstAll.netMoney).toFixed(2))).toBe(
+      Number((mouthAll.netMoney - 2).toFixed(2))
+    );
   });
 
   it('a buy on an up-break mouth is with the break', () => {
@@ -313,5 +316,19 @@ describe('dashboardMouthDp — buildMouthDpTable', () => {
       expect(r.profitFactor).toBeNull();
       expect(r.netMoney).toBe(0);
     }
+  });
+});
+
+describe('D-03 — mouth with unknown break direction', () => {
+  it('counts BUY and SELL with null break direction only in the total mouth row', () => {
+    const trades = [
+      makeTrade({ id: 'b', roles: ['Mouth'], mouthParentTfTag: 'H1', mouthBreakDir: null, isBuy: true }),
+      makeTrade({ id: 's', roles: ['Mouth'], mouthParentTfTag: 'H1', mouthBreakDir: null, isBuy: false }),
+    ];
+    const rows = buildMouthDpTable(trades);
+    const total = (g: MouthDpGroup) => rows.find((r) => r.group === g && r.parentTfTag === '')!.total;
+    expect(total('mouth')).toBe(2);
+    expect(total('mouth_with_break')).toBe(0);
+    expect(total('mouth_against_break')).toBe(0);
   });
 });

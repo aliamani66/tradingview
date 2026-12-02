@@ -1,5 +1,5 @@
 import { SimulatedTradeSetup } from '../types';
-import type { EvaluatedMoneyTrade } from './analyticsEngine';
+import { classifyOutcome, type EvaluatedMoneyTrade } from './analyticsEngine';
 import { isTradeStillOpen } from './nodeTypeTable';
 
 type MaybeBacktestFields = {
@@ -90,8 +90,9 @@ function addTrade(acc: BucketAcc, t: EvaluatedMoneyTrade, isOpen: boolean): void
     return;
   }
   acc.total += 1;
-  if (t.effectiveR > 0) acc.wins += 1;
-  else if (t.effectiveR < 0) acc.losses += 1;
+  const outcome = classifyOutcome(t.netMoney, t.effectiveR);
+  if (outcome === 'win') acc.wins += 1;
+  else if (outcome === 'loss') acc.losses += 1;
 
   if (t.netMoney >= 0) acc.gp += t.netMoney;
   else acc.gl += Math.abs(t.netMoney);
@@ -166,15 +167,18 @@ export function buildMouthDpTable(trades: EvaluatedMoneyTrade[]): MouthDpRow[] {
         setup.mouthParentTfTag || setup.identity?.mouthParentTfTag || '';
       const mouthBreakDir =
         setup.mouthBreakDir ?? setup.passport?.mouthLinks?.[0]?.breakDir ?? null;
-      const withBreak = (mouthBreakDir === 'up') === setup.isBuy;
 
       recordInGroup('mouth', mouthParentTag, t, isOpen);
-      recordInGroup(
-        withBreak ? 'mouth_with_break' : 'mouth_against_break',
-        mouthParentTag,
-        t,
-        isOpen
-      );
+      // Unknown break direction: only the total mouth row, no with/against split.
+      if (mouthBreakDir === 'up' || mouthBreakDir === 'down') {
+        const withBreak = (mouthBreakDir === 'up') === setup.isBuy;
+        recordInGroup(
+          withBreak ? 'mouth_with_break' : 'mouth_against_break',
+          mouthParentTag,
+          t,
+          isOpen
+        );
+      }
     } else {
       recordInGroup('not_mouth', '', t, isOpen);
     }

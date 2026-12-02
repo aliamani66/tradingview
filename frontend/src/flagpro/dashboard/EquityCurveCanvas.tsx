@@ -414,6 +414,8 @@ export const EquityCurveCanvas: React.FC<EquityCurveCanvasProps> = ({
             <span className="font-bold text-[#38bdf8]">
               {hoveredPoint.index === 0
                 ? 'نقطه شروع حساب'
+                : hoveredPoint.event === 'exit'
+                ? `خروج معامله #${hoveredPoint.index}`
                 : `معامله #${hoveredPoint.index}`}
             </span>
             <span dir="ltr" className="fp-num font-bold text-amber-300">
@@ -423,7 +425,7 @@ export const EquityCurveCanvas: React.FC<EquityCurveCanvasProps> = ({
 
           {hoverDateLabel && (
             <div className="flex justify-between text-slate-400 text-[10.5px]">
-              <span>{hoveredPoint.index === 0 ? 'تاریخ شروع:' : 'تاریخ معامله:'}</span>
+              <span>{hoveredPoint.index === 0 ? 'تاریخ شروع:' : hoveredPoint.event === 'exit' ? 'تاریخ خروج:' : 'تاریخ معامله:'}</span>
               <span dir="ltr" className="font-mono text-sky-300">
                 {hoverDateLabel}
               </span>
