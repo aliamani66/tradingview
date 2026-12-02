@@ -1487,8 +1487,10 @@ export function extractTopStrategies(params: {
     };
   });
 
+  // O-02: strategies that stayed profitable in the last 30% (oosConsistent) come first, then the score order.
   scored.sort(
     (a, b) =>
+      Number(b.oosConsistent) - Number(a.oosConsistent) ||
       b.compositeScore - a.compositeScore ||
       b.netProfit - a.netProfit ||
       b.profitFactor - a.profitFactor ||

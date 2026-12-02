@@ -308,7 +308,13 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       case 'profit_factor':
         return list.sort((a, b) => b.profitFactor - a.profitFactor || b.compositeScore - a.compositeScore);
       default:
-        return list.sort((a, b) => b.compositeScore - a.compositeScore || a.rank - b.rank);
+        // O-02: only the default sort puts "profitable in the last 30%" first; manual sorts stay as the user picked.
+        return list.sort(
+          (a, b) =>
+            Number(b.oosConsistent) - Number(a.oosConsistent) ||
+            b.compositeScore - a.compositeScore ||
+            a.rank - b.rank
+        );
     }
   }, [optimizerProfiles, rankSortBy]);
 

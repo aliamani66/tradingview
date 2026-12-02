@@ -690,3 +690,38 @@ describe('smartOptimizer — O-04 no data leakage when the 70/30 split is switch
     expect(top[0].trainSplitActive).toBe(true);
   });
 });
+
+describe('smartOptimizer — O-02 stability of the last 30% comes first in the ranking', () => {
+  it('a lower-score strategy that stayed profitable in the last 30% ranks ahead of a higher-score one that lost there', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    // Zone A (M5 BUY): big winners in the first 70%, losers in the last 30% (still net positive overall)
+    for (let i = 0; i < 49; i++) setups.push(dayTrade(`A_${i}`, i, 4, { nodeTypeKey: 'M5 Origin(H4) BU', hour: 13 }));
+    for (let i = 0; i < 7; i++) setups.push(dayTrade(`A_late_${i}`, 50 + i * 3, 0, { nodeTypeKey: 'M5 Origin(H4) BU', hour: 13 }));
+    // Zone B (M15 SELL): a few modest winners spread over the whole range (still profitable in the last 30%)
+    for (let i = 0; i < 14; i++) {
+      setups.push(
+        dayTrade(`B_${i}`, i * 5, i % 4 === 3 ? 0 : 2, { tfTag: 'M15', isBuy: false, nodeTypeKey: 'M15 DP(H4) BE', hour: 15 })
+      );
+    }
+    const top = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+      topN: 60,
+    });
+    expect(top.length).toBeGreaterThan(1);
+    expect(top.some((r) => !r.oosConsistent)).toBe(true);
+    expect(top.some((r) => r.oosConsistent)).toBe(true);
+    // the old order would have put a lost-in-last-30% row ahead of a stable one
+    const byScoreOnly = [...top].sort((a, b) => b.compositeScore - a.compositeScore);
+    expect(byScoreOnly[0].oosConsistent).toBe(false);
+    expect(top[0].oosConsistent).toBe(true);
+    let seenFalse = false;
+    for (const row of top) {
+      if (!row.oosConsistent) seenFalse = true;
+      else expect(seenFalse).toBe(false);
+    }
+    top.forEach((r, i) => expect(r.rank).toBe(i + 1));
+  });
+});
