@@ -299,7 +299,7 @@ export const FlagProSidebarPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => toggleSec('tf_matrix')}
-            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#241e18] hover:bg-[#2c241c] border-r-4 border-r-[#ff9800] transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
               <Layers className="w-3.5 h-3.5 text-[#ff9800]" />
@@ -584,7 +584,7 @@ export const FlagProSidebarPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => toggleSec('proximity_radar')}
-            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#16222c] hover:bg-[#1c2b38] border-r-4 border-r-[#38bdf8] transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
               <Radar className="w-3.5 h-3.5 text-[#38bdf8]" />
@@ -861,7 +861,7 @@ export const FlagProSidebarPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => toggleSec('trades_kings')}
-            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#232015] hover:bg-[#2c281a] border-r-4 border-r-[#ffd700] transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
               <Crown className="w-3.5 h-3.5 text-[#ffd700]" />
@@ -1123,15 +1123,15 @@ export const FlagProSidebarPanel: React.FC = () => {
                             <span
                               dir="ltr"
                               className={`text-[10px] font-bold shrink-0 ${
-                                tr.hitTP > 0
+                                tr.scaleOutAvgR > 0
                                   ? 'text-[#089981]'
                                   : tr.isClosed
                                   ? 'text-[#f23645]'
                                   : 'text-[#2962ff]'
                               }`}
                             >
-                              {tr.hitTP > 0
-                                ? `TP${tr.hitTP} (+${tr.hitTP}R)`
+                              {tr.scaleOutAvgR > 0
+                                ? `TP${tr.hitTP} (+${tr.scaleOutAvgR}R)`
                                 : tr.isClosed
                                 ? 'SL (-1R)'
                                 : 'OPEN'}
@@ -1153,7 +1153,7 @@ export const FlagProSidebarPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => toggleSec('zigzag')}
-            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#171e2e] hover:bg-[#1d263b] border-r-4 border-r-[#2962ff] transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
               <Sliders className="w-3.5 h-3.5 text-[#2962ff]" />
@@ -1313,7 +1313,7 @@ export const FlagProSidebarPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => toggleSec('boxes_naming')}
-            className="w-full px-3 py-2 flex items-center justify-between bg-[#191d27] hover:bg-[#212634] transition-colors cursor-pointer"
+            className="w-full px-3 py-2 flex items-center justify-between bg-[#15241f] hover:bg-[#1a2e27] border-r-4 border-r-[#00e676] transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-1.5 font-bold text-[#d1d4dc]">
               <Sparkles className="w-3.5 h-3.5 text-[#00e676]" />

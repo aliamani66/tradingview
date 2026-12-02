@@ -366,6 +366,24 @@ export interface SingleSlModeOutcome {
   scaleOutHitTP: number;
   scaleOutAvgR: number; // Average R across the 4 tranches (-1.0 on full SL, +0.25 on TP1+BE, +0.75 on TP2+TP1, +1.75 on TP3+TP2, +2.50 on all 4 TPs!)
   outcomeLabel: string; // 'Win_1:4' | 'Win_1:3' | 'Win_1:2' | 'Win_1:1' | 'Loss_SL' | 'Open_Trade'
+  /** Maximum Adverse Excursion in R (0..1) while the trade was open (Track 1 fixed SL) */
+  maeR?: number;
+  /** Timestamp (ms) when MAE occurred (Track 1 fixed SL) */
+  maeTimeMs?: number;
+  /** Track 2 (4-tranche trailing SL) closed state, exit time & MAE */
+  scaleOutClosed?: boolean;
+  scaleOutExitTimeMs?: number;
+  scaleOutMaeR?: number;
+  /** Track 3 (BE-only after TP1 without trailing further) outcome, exit time & MAE */
+  beOnlyHitTP?: number;
+  beOnlyClosed?: boolean;
+  beOnlyExitTimeMs?: number;
+  beOnlyMaeR?: number;
+  /** Per-TP touch timestamps (ms) and MAE prior to each TP touch (Track 1 fixed SL) */
+  tpTimes?: [number, number, number, number];
+  maeBeforeTp?: [number, number, number, number];
+  /** True only when the track actually hit its stop-loss */
+  stoppedOut?: boolean;
 }
 
 export interface SimulatedTradeSetup {

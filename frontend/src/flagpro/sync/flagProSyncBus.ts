@@ -1,7 +1,10 @@
+import type { BacktestTrade } from '../backtest/tradePass';
+import type { ExitStrategyModel } from '../dashboard/analyticsEngine';
 import {
   FlagProComputedSnapshot,
   FlagProSettings,
   SavedDashboardScenario,
+  StopLossMode,
 } from '../types';
 
 const API_FLAGPRO = 'http://localhost:8000/api/flagpro';
@@ -25,22 +28,32 @@ export type FlagProBroadcastMessage =
       boxId: string;
       entryTimeMs: number;
       sentAtMs: number;
+    }
+  | {
+      type: 'inspect_backtest_trade';
+      symbol: string;
+      trade: BacktestTrade;
+      exitModel?: ExitStrategyModel;
+      slMode?: StopLossMode;
+      sentAtMs: number;
+    }
+  | {
+      type: 'chart_ping';
+      sentAtMs: number;
+    }
+  | {
+      type: 'chart_pong';
+      symbol: string;
+      sentAtMs: number;
     };
 
-let channelInstance: BroadcastChannel | null = null;
-
-function getChannel(): BroadcastChannel | null {
-  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
-    return null;
-  }
-  if (!channelInstance) {
-    try {
-      channelInstance = new BroadcastChannel(CHANNEL_NAME);
-    } catch {
-      channelInstance = null;
-    }
-  }
-  return channelInstance;
+function postToBroadcast(payload: FlagProBroadcastMessage): void {
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const ch = new BroadcastChannel(CHANNEL_NAME);
+    ch.postMessage(payload);
+    ch.close?.();
+  } catch {}
 }
 
 let syncTimer: number | null = null;
@@ -78,17 +91,11 @@ export function publishFlagProSnapshot(snap: FlagProComputedSnapshot): void {
   }
   broadcastTimer = window.setTimeout(() => {
     broadcastTimer = null;
-    const ch = getChannel();
-    if (ch) {
-      try {
-        const msg: FlagProBroadcastMessage = {
-          type: 'snapshot_updated',
-          snapshot: buildCompact(),
-          sentAtMs: Date.now(),
-        };
-        ch.postMessage(msg);
-      } catch {}
-    }
+    postToBroadcast({
+      type: 'snapshot_updated',
+      snapshot: buildCompact(),
+      sentAtMs: Date.now(),
+    });
   }, 350);
 
   // 2. Debounced SQLite + localStorage persistence (900ms) so live ticks never block frames
@@ -121,36 +128,117 @@ export function sendDashboardCommandToChart(
         boxId: string;
         entryTimeMs: number;
       }
+    | {
+        type: 'inspect_backtest_trade';
+        symbol: string;
+        trade: BacktestTrade;
+        exitModel?: ExitStrategyModel;
+        slMode?: StopLossMode;
+      }
 ): void {
   const payload: FlagProBroadcastMessage = {
     ...msg,
     sentAtMs: Date.now(),
   };
-  const ch = getChannel();
-  if (ch) {
-    try {
-      ch.postMessage(payload);
-    } catch {}
+  postToBroadcast(payload);
+}
+
+export function sendChartPong(symbol: string): void {
+  postToBroadcast({
+    type: 'chart_pong',
+    symbol,
+    sentAtMs: Date.now(),
+  });
+}
+
+export function isChartTabOpen(timeoutMs = 600): Promise<boolean> {
+  if (typeof BroadcastChannel === 'undefined') {
+    return Promise.resolve(false);
   }
-  fetch(`${API_FLAGPRO}/command`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type: msg.type, data: payload }),
-  }).catch(() => {});
+  return new Promise<boolean>((resolve) => {
+    let tempCh: BroadcastChannel | null = null;
+    try {
+      tempCh = new BroadcastChannel(CHANNEL_NAME);
+    } catch {
+      resolve(false);
+      return;
+    }
+
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      globalThis.clearTimeout(timer);
+      if (tempCh) {
+        try {
+          if (typeof tempCh.removeEventListener === 'function') {
+            tempCh.removeEventListener('message', onMsg as EventListener);
+          } else {
+            tempCh.onmessage = null;
+          }
+          tempCh.close?.();
+        } catch {}
+      }
+      resolve(ok);
+    };
+
+    const onMsg = (ev: MessageEvent<FlagProBroadcastMessage>) => {
+      if (ev?.data?.type === 'chart_pong') {
+        finish(true);
+      }
+    };
+
+    if (typeof tempCh.addEventListener === 'function') {
+      tempCh.addEventListener('message', onMsg as EventListener);
+    } else {
+      tempCh.onmessage = onMsg;
+    }
+
+    const timer = globalThis.setTimeout(() => finish(false), timeoutMs);
+
+    try {
+      const ping: FlagProBroadcastMessage = {
+        type: 'chart_ping',
+        sentAtMs: Date.now(),
+      };
+      tempCh.postMessage(ping);
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 export function subscribeFlagProSync(
   listener: (msg: FlagProBroadcastMessage) => void
 ): () => void {
-  const ch = getChannel();
-  if (!ch) return () => {};
+  if (typeof BroadcastChannel === 'undefined') return () => {};
+  let ch: BroadcastChannel;
+  try {
+    ch = new BroadcastChannel(CHANNEL_NAME);
+  } catch {
+    return () => {};
+  }
   const handler = (ev: MessageEvent<FlagProBroadcastMessage>) => {
     if (ev?.data && typeof ev.data.type === 'string') {
       listener(ev.data);
     }
   };
-  ch.addEventListener('message', handler);
-  return () => ch.removeEventListener('message', handler);
+  if (typeof ch.addEventListener === 'function') {
+    ch.addEventListener('message', handler);
+    return () => {
+      try {
+        ch.removeEventListener('message', handler);
+        ch.close?.();
+      } catch {}
+    };
+  }
+  ch.onmessage = handler;
+  return () => {
+    try {
+      ch.onmessage = null;
+      ch.close?.();
+    } catch {}
+  };
 }
 
 export async function fetchFlagProSymbols(): Promise<StoredSymbolSummary[]> {

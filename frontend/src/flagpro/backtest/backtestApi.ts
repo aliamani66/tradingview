@@ -1,0 +1,319 @@
+import { Candle } from '../../types/chart';
+import { HtfAlignment } from './htfBuilder';
+import { BacktestRunResult } from './runner';
+import { BacktestTrade } from './tradePass';
+
+const API_BASE = 'http://localhost:8000/api/backtest';
+const DAY_MS = 86_400_000;
+
+export interface CoverageDay {
+  day: string;
+  bars: number;
+}
+
+export interface CoverageInfo {
+  symbol: string;
+  firstMs: number;
+  lastMs: number;
+  bars: number;
+  days: CoverageDay[];
+}
+
+export interface ImportStatus {
+  running: boolean;
+  progressPct: number;
+  symbol: string;
+  completedDays: number;
+  totalDays: number;
+  barsImported: number;
+  message: string;
+  error: string;
+  startedAtMs?: number;
+  finishedAtMs?: number;
+}
+
+export interface StoredRunSummary {
+  id: string;
+  symbol: string;
+  fromMs: number;
+  toMs: number;
+  stepSec: number;
+  spreadPips: number;
+  htfAlignment: HtfAlignment;
+  tradesCount: number;
+  createdAtMs: number;
+  meta: Record<string, unknown>;
+}
+
+export interface StoredRun extends StoredRunSummary {
+  trades: BacktestTrade[];
+}
+
+export interface DataGap {
+  day: string;
+  bars: number;
+  expected: number;
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const txt = await res.text();
+      if (txt) detail = `: ${txt}`;
+    } catch {
+      // ignore
+    }
+    throw new Error(`HTTP ${res.status}${detail}`);
+  }
+  return (await res.json()) as T;
+}
+
+function mapRunSummary(raw: Record<string, unknown>): StoredRunSummary {
+  return {
+    id: String(raw.id ?? ''),
+    symbol: String(raw.symbol ?? ''),
+    fromMs: Number(raw.from_ms ?? raw.fromMs ?? 0),
+    toMs: Number(raw.to_ms ?? raw.toMs ?? 0),
+    stepSec: Number(raw.step_sec ?? raw.stepSec ?? 60),
+    spreadPips: Number(raw.spread_pips ?? raw.spreadPips ?? 0),
+    htfAlignment: ((raw.htf_alignment ?? raw.htfAlignment) === 'epoch'
+      ? 'epoch'
+      : 'ny_close') as HtfAlignment,
+    tradesCount: Number(raw.trades_count ?? raw.tradesCount ?? 0),
+    createdAtMs: Number(raw.created_at_ms ?? raw.createdAtMs ?? 0),
+    meta:
+      raw.meta && typeof raw.meta === 'object'
+        ? (raw.meta as Record<string, unknown>)
+        : {},
+  };
+}
+
+export const backtestApi = {
+  async startImport(p: {
+    symbol: string;
+    startDate: string;
+    endDate: string;
+    source?: 'dukascopy' | 'local_hcc';
+    proxyUrl?: string;
+  }): Promise<{ started: boolean; message: string }> {
+    const raw = await fetchJson<Record<string, unknown>>(`${API_BASE}/import/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: p.symbol,
+        start_date: p.startDate,
+        end_date: p.endDate,
+        ...(p.source ? { source: p.source } : {}),
+        ...(p.proxyUrl !== undefined ? { proxy_url: p.proxyUrl } : {}),
+      }),
+    });
+    return {
+      started: Boolean(raw.started),
+      message: String(raw.message ?? ''),
+    };
+  },
+
+  async importStatus(): Promise<ImportStatus> {
+    const raw = await fetchJson<Record<string, unknown>>(`${API_BASE}/import/status`);
+    return {
+      running: Boolean(raw.running),
+      progressPct: Number(raw.progress_pct ?? raw.progressPct ?? 0),
+      symbol: String(raw.symbol ?? ''),
+      completedDays: Number(raw.completed_days ?? raw.completedDays ?? 0),
+      totalDays: Number(raw.total_days ?? raw.totalDays ?? 0),
+      barsImported: Number(raw.bars_imported ?? raw.barsImported ?? 0),
+      message: String(raw.message ?? ''),
+      error: String(raw.error ?? ''),
+      startedAtMs: Number(raw.started_at_ms ?? 0),
+      finishedAtMs: Number(raw.finished_at_ms ?? 0),
+    };
+  },
+
+  async cancelImport(): Promise<void> {
+    await fetchJson(`${API_BASE}/import/cancel`, { method: 'POST' });
+  },
+
+  async coverage(symbol: string): Promise<CoverageInfo> {
+    const q = encodeURIComponent(symbol);
+    const raw = await fetchJson<Record<string, unknown>>(`${API_BASE}/coverage?symbol=${q}`);
+    const daysRaw = Array.isArray(raw.days) ? raw.days : [];
+    return {
+      symbol: String(raw.symbol ?? symbol),
+      firstMs: Number(raw.first_ms ?? raw.firstMs ?? 0),
+      lastMs: Number(raw.last_ms ?? raw.lastMs ?? 0),
+      bars: Number(raw.bars ?? 0),
+      days: daysRaw.map((d: Record<string, unknown>) => ({
+        day: String(d.day ?? ''),
+        bars: Number(d.bars ?? 0),
+      })),
+    };
+  },
+
+  async loadM1(
+    symbol: string,
+    fromMs: number,
+    toMs: number,
+    onPage?: (loaded: number) => void,
+  ): Promise<Candle[]> {
+    const all: Candle[] = [];
+    let cursorMs: number | null = fromMs;
+    const symQ = encodeURIComponent(symbol);
+
+    while (cursorMs !== null && cursorMs < toMs) {
+      const url: string = `${API_BASE}/candles?symbol=${symQ}&from_ms=${cursorMs}&to_ms=${toMs}&limit=100000`;
+      const page: { candles: Candle[]; next_from_ms: number | null } = await fetchJson<{
+        candles: Candle[];
+        next_from_ms: number | null;
+      }>(url);
+      if (Array.isArray(page.candles) && page.candles.length > 0) {
+        for (const c of page.candles) all.push(c);
+        onPage?.(all.length);
+      }
+      if (
+        page.next_from_ms !== null &&
+        page.next_from_ms !== undefined &&
+        page.next_from_ms > cursorMs &&
+        page.next_from_ms < toMs
+      ) {
+        cursorMs = page.next_from_ms;
+      } else {
+        cursorMs = null;
+      }
+    }
+    return all;
+  },
+
+  async saveRun(
+    result: BacktestRunResult,
+    extraMeta?: { gapsAccepted?: DataGap[] },
+  ): Promise<void> {
+    const { spec, trades, stats } = result;
+    const meta = {
+      settings: spec.settings,
+      stats,
+      warmupMs: spec.warmupMs,
+      runoffMs: spec.runoffMs,
+      pointSize: spec.pointSize,
+      digits: spec.digits,
+      pipSize:
+        spec.digits === 2 || spec.digits === 3 || spec.digits === 5
+          ? spec.pointSize * 10
+          : spec.pointSize,
+      gapsAccepted: extraMeta?.gapsAccepted ?? [],
+    };
+    await fetchJson(`${API_BASE}/runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: spec.id,
+        symbol: spec.symbol,
+        from_ms: spec.fromMs,
+        to_ms: spec.toMs,
+        step_sec: spec.stepSec,
+        spread_pips: spec.spreadPips,
+        htf_alignment: spec.htfAlignment,
+        meta,
+        trades,
+      }),
+    });
+  },
+
+  async listRuns(symbol?: string): Promise<StoredRunSummary[]> {
+    const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
+    const rows = await fetchJson<Array<Record<string, unknown>>>(`${API_BASE}/runs${qs}`);
+    return (Array.isArray(rows) ? rows : []).map(mapRunSummary);
+  },
+
+  async getRun(id: string): Promise<StoredRun> {
+    const raw = await fetchJson<Record<string, unknown>>(
+      `${API_BASE}/runs/${encodeURIComponent(id)}`,
+    );
+    const summary = mapRunSummary(raw);
+    const trades = Array.isArray(raw.trades) ? (raw.trades as BacktestTrade[]) : [];
+    return { ...summary, trades };
+  },
+
+  async deleteRun(id: string): Promise<void> {
+    await fetchJson(`${API_BASE}/runs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async inspectWindow(
+    symbol: string,
+    fromMs: number,
+    toMs: number,
+  ): Promise<{ copiedM1: number; rebuilt: Record<string, number> }> {
+    const raw = await fetchJson<Record<string, unknown>>(`${API_BASE}/inspect-window`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol,
+        from_ms: fromMs,
+        to_ms: toMs,
+      }),
+    });
+    return {
+      copiedM1: Number(raw.copied_m1 ?? raw.copiedM1 ?? 0),
+      rebuilt:
+        raw.rebuilt && typeof raw.rebuilt === 'object'
+          ? (raw.rebuilt as Record<string, number>)
+          : {},
+    };
+  },
+};
+
+function formatUtcDay(tsMs: number): string {
+  return new Date(tsMs).toISOString().slice(0, 10);
+}
+
+/**
+ * Flags weekdays (Mon-Fri UTC) in `[fromMs, toMs)` whose bar count is strictly below 60%
+ * of the median bar count of all weekdays in `[fromMs, toMs)`. Saturdays are ignored;
+ * Sundays are not required.
+ */
+export function findDataGaps(
+  cov: CoverageInfo,
+  fromMs: number,
+  toMs: number,
+): DataGap[] {
+  if (toMs <= fromMs) return [];
+
+  const barsByDay = new Map<string, number>();
+  for (const d of cov.days) {
+    barsByDay.set(d.day, d.bars);
+  }
+
+  const startDayMs = Math.floor(fromMs / DAY_MS) * DAY_MS;
+  const endDayExclusiveMs = Math.ceil(toMs / DAY_MS) * DAY_MS;
+
+  const weekdays: Array<{ day: string; bars: number }> = [];
+  for (let dayMs = startDayMs; dayMs < endDayExclusiveMs; dayMs += DAY_MS) {
+    // Only include UTC days that actually overlap `[fromMs, toMs)`
+    if (dayMs + DAY_MS <= fromMs || dayMs >= toMs) continue;
+    const dow = new Date(dayMs).getUTCDay(); // 0=Sun, 1..5=Mon..Fri, 6=Sat
+    if (dow === 0 || dow === 6) continue;
+    const dayStr = formatUtcDay(dayMs);
+    weekdays.push({ day: dayStr, bars: barsByDay.get(dayStr) ?? 0 });
+  }
+
+  if (weekdays.length === 0) return [];
+
+  const sortedCounts = weekdays.map((w) => w.bars).sort((a, b) => a - b);
+  const mid = Math.floor(sortedCounts.length / 2);
+  const median =
+    sortedCounts.length % 2 === 1
+      ? sortedCounts[mid]
+      : Math.round((sortedCounts[mid - 1] + sortedCounts[mid]) / 2);
+
+  if (median <= 0) {
+    return weekdays.map((w) => ({ day: w.day, bars: w.bars, expected: 1440 }));
+  }
+
+  const threshold = median * 0.6;
+  return weekdays
+    .filter((w) => w.bars < threshold)
+    .map((w) => ({ day: w.day, bars: w.bars, expected: median }));
+}

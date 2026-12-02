@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { BacktestTrade } from '../backtest/tradePass';
 import {
   ALL_ROLES_VISIBLE,
   BoxRoleVisibility,
@@ -71,6 +72,21 @@ export function mergeLoadedSettings(raw: any): FlagProSettings {
   };
 }
 
+export function loadStoredSettings(): FlagProSettings {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
+    }
+    const raw = localStorage.getItem(LS_FLAGPRO_KEY);
+    if (!raw) {
+      return structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
+    }
+    return mergeLoadedSettings(JSON.parse(raw));
+  } catch {
+    return structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
+  }
+}
+
 function loadInitialSettings(): FlagProSettings {
   try {
     const raw = localStorage.getItem(LS_FLAGPRO_KEY);
@@ -118,6 +134,7 @@ function persistSettings(s: FlagProSettings): void {
 interface FlagProStoreState {
   settings: FlagProSettings;
   focusedBoxId: string | null;
+  inspectedTrade: BacktestTrade | null;
   hoveredBoxByPane: Record<string, HoveredFlagBoxState | null>;
   snapshotsByPane: Record<string, FlagProComputedSnapshot>;
   isComputingByPane: Record<string, boolean>;
@@ -137,6 +154,7 @@ interface FlagProStoreState {
   resetToDefaults: () => void;
   applyPreset: (preset: FlagProPresetId) => void;
   setFocusedBoxId: (boxId: string | null) => void;
+  setInspectedTrade: (trade: BacktestTrade | null) => void;
   setPaneHoveredBox: (paneId: string, hover: HoveredFlagBoxState | null) => void;
   setPaneSnapshot: (paneId: string, snap: FlagProComputedSnapshot) => void;
   setPaneComputing: (paneId: string, loading: boolean) => void;
@@ -145,6 +163,7 @@ interface FlagProStoreState {
 export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
   settings: loadInitialSettings(),
   focusedBoxId: null,
+  inspectedTrade: null,
   hoveredBoxByPane: {},
   snapshotsByPane: {},
   isComputingByPane: {},
@@ -298,6 +317,7 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
   },
 
   setFocusedBoxId: (boxId) => set({ focusedBoxId: boxId }),
+  setInspectedTrade: (trade) => set({ inspectedTrade: trade }),
 
   setPaneHoveredBox: (paneId, hover) =>
     set((st) => {

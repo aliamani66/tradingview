@@ -54,13 +54,20 @@ export function findBreakoutConfirmation(
 }
 
 /**
- * Resolves the effective structural polarity of a box based on its highest-priority role.
+ * Resolves the effective structural polarity of a box matching `resolveTradeDirection`:
+ * `Origin > DP > Swap > RS > LS > box.isBullish`.
  */
-export function getEffectiveBoxBullish(box: FlagBoxItem): boolean {
-  if (box.isPreIP) return box.isLSBull;
-  if (box.isSwap) return box.isSwapBull;
-  if (box.isOInner) return box.isOInnerBull;
-  if (box.isBOFlag) return box.isRSBull;
+export function getEffectiveBoxBullish(
+  box: FlagBoxItem,
+  settings?: FlagProSettings
+): boolean {
+  if (box.isOInner && (settings ? settings.enableOInner : true)) return box.isOInnerBull;
+  if ((settings ? settings.enableDP : true) && box.dpLinks && box.dpLinks.length > 0) {
+    return box.dpLinks[0].breakDir === 'up';
+  }
+  if (box.isSwap && (settings ? settings.enableSwap : true)) return box.isSwapBull;
+  if (box.isBOFlag && (settings ? settings.enableRS : true)) return box.isRSBull;
+  if (box.isPreIP && (settings ? settings.enableLS : true)) return box.isLSBull;
   return box.isBullish;
 }
 
@@ -121,7 +128,7 @@ export function applyForwardExtensionAndSwaps(params: {
   for (let b = 0; b < boxes.length; b++) {
     const box = boxes[b];
     const tfSec = FLAGPRO_TF_SECONDS[box.tf];
-    const isBull = getEffectiveBoxBullish(box);
+    const isBull = getEffectiveBoxBullish(box, settings);
     const confirmTs =
       box.confirmationTimeMs > 0 ? box.confirmationTimeMs : box.formationTimeMs;
     const startSearchTimeMs = confirmTs;
@@ -288,10 +295,12 @@ export function applyForwardExtensionAndSwaps(params: {
       srcRole = 'Swap';
     }
 
+    const wantSwapBull = !rec.isBull;
     let matchedIdx = -1;
     for (let ob = 0; ob < boxes.length; ob++) {
       if (ob === b) continue;
       const cand = boxes[ob];
+      if (cand.isBullish !== wantSwapBull) continue;
       const candTfMs = FLAGPRO_TF_SECONDS[cand.tf] * 1000;
       if (
         cand.t1Ms >= rec.startSearchTimeMs &&

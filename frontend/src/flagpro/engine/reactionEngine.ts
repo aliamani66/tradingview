@@ -121,6 +121,7 @@ function evaluateDirectNodeReaction(params: {
   pointSize: number;
   safePip: number;
   isIpMode?: boolean;
+  settings?: FlagProSettings;
 }): DirectReactionMatch {
   const {
     box: b,
@@ -133,9 +134,10 @@ function evaluateDirectNodeReaction(params: {
     pointSize,
     safePip,
     isIpMode = false,
+    settings,
   } = params;
 
-  const isBull = getEffectiveBoxBullish(b);
+  const isBull = getEffectiveBoxBullish(b, settings);
   if (pivotIsHigh ? isBull : !isBull) {
     return { ok: false, score: 0, isSurgical: false };
   }
@@ -481,6 +483,7 @@ function findSurgicalFtrBaseBoxForPivot(params: {
             conciseRoleTag: 'FTR-BE',
             fullChainRoleTag: 'FTR-BE',
             displayLabel: `${tfTag} FTR BE`,
+            nodeTypeKey: `${tfTag} FTR BE`,
             drawColor: tfCfg.color || drawClr,
             drawWidth: Math.max(1.6, tfCfg.lineWidth),
             drawStyle: 'dashed',
@@ -583,6 +586,7 @@ function findSurgicalFtrBaseBoxForPivot(params: {
             conciseRoleTag: 'FTR-BU',
             fullChainRoleTag: 'FTR-BU',
             displayLabel: `${tfTag} FTR BU`,
+            nodeTypeKey: `${tfTag} FTR BU`,
             drawColor: tfCfg.color || drawClr,
             drawWidth: Math.max(1.6, tfCfg.lineWidth),
             drawStyle: 'dashed',
@@ -748,6 +752,7 @@ export function resolveIndepPivotSourceNodes(params: {
         pointSize,
         safePip,
         isIpMode: true,
+        settings,
       });
       if (!res.ok) continue;
 
@@ -847,6 +852,7 @@ export function resolveIndepPivotSourceNodes(params: {
             pointSize,
             safePip,
             isIpMode: true,
+            settings,
           });
           if (
             res.ok &&
@@ -1076,6 +1082,7 @@ export function detectBoxStructuralReactions(params: {
         chartAtr14,
         pointSize,
         safePip,
+        settings,
       });
       if (res.ok) {
         attachReactionToBox({
@@ -1108,6 +1115,7 @@ export function detectBoxStructuralReactions(params: {
           chartAtr14,
           pointSize,
           safePip,
+          settings,
         });
         if (res.ok && (!bestBgMatch || res.score > bestBgMatch.score)) {
           bestBgMatch = { box: bg, score: res.score };
@@ -1176,6 +1184,7 @@ export function detectBoxStructuralReactions(params: {
             chartAtr14,
             pointSize,
             safePip,
+            settings,
           });
           if (
             res.ok &&

@@ -184,8 +184,10 @@ export function applyTradeLedger(params: {
   const allEvaluatedTrades = all.map((e) => e.trade);
   const trades = all.filter((e) => e.active).map((e) => e.trade);
 
-  const wins = trades.filter((t) => t.hitTP > 0).length;
-  const losses = trades.filter((t) => t.isClosed && t.hitTP === 0).length;
+  const wins = trades.filter((t) => t.scaleOutAvgR > 0 || t.realizedR > 0).length;
+  const losses = trades.filter(
+    (t) => t.isClosed && t.scaleOutAvgR <= 0 && t.realizedR <= 0
+  ).length;
   const closedCount = wins + losses;
 
   return {
@@ -200,7 +202,7 @@ export function applyTradeLedger(params: {
       totalTrades: trades.length,
       wins,
       losses,
-      openTrades: trades.filter((t) => !t.isClosed).length,
+      openTrades: trades.filter((t) => !t.isClosed && t.scaleOutAvgR <= 0).length,
       winRate: closedCount > 0 ? Number(((wins / closedCount) * 100).toFixed(1)) : 0,
       netR: trades.reduce((acc, t) => acc + t.realizedR, 0),
     },

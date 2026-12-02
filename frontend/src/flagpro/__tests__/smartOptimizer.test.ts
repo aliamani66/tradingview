@@ -1,0 +1,274 @@
+import { describe, expect, it } from 'vitest';
+import { DashboardMoneyConfig } from '../dashboard/analyticsEngine';
+import { extractTopStrategies } from '../dashboard/backtestAnalyzer';
+import {
+  SimulatedTradeSetup,
+  SingleSlModeOutcome,
+  StopLossMode,
+} from '../types';
+
+function makeSlMode(
+  mode: StopLossMode,
+  hitTP: number,
+  isClosed: boolean,
+  exitTimeMs: number,
+  riskPips = 10,
+  maeR = 0.2,
+  overrides: Partial<SingleSlModeOutcome> = {}
+): SingleSlModeOutcome {
+  const scaleOutAvgR =
+    hitTP >= 4 ? 2.5 : hitTP === 3 ? 2.0 : hitTP === 2 ? 1.25 : hitTP === 1 ? 0.25 : isClosed ? -1 : 0;
+  return {
+    mode,
+    slPrice: 1990,
+    riskPrice: riskPips * 0.1,
+    riskPips,
+    hitTP,
+    isClosed,
+    exitTimeMs,
+    exitPrice: hitTP > 0 ? 2010 : 1990,
+    standardR: isClosed && hitTP < 4 ? -1 : hitTP === 4 ? 4 : 0,
+    scaleOutHitTP: hitTP,
+    scaleOutAvgR,
+    outcomeLabel: hitTP > 0 ? `Win_1:${hitTP}` : isClosed ? 'Loss_SL' : 'Open_Trade',
+    maeR,
+    scaleOutClosed: isClosed,
+    scaleOutExitTimeMs: exitTimeMs,
+    scaleOutMaeR: maeR,
+    beOnlyHitTP: hitTP,
+    beOnlyClosed: isClosed,
+    beOnlyExitTimeMs: exitTimeMs,
+    beOnlyMaeR: maeR,
+    tpTimes: [
+      hitTP >= 1 ? exitTimeMs : 0,
+      hitTP >= 2 ? exitTimeMs : 0,
+      hitTP >= 3 ? exitTimeMs : 0,
+      hitTP >= 4 ? exitTimeMs : 0,
+    ],
+    maeBeforeTp: [0, 0, 0, 0],
+    stoppedOut: isClosed && hitTP < 4,
+    ...overrides,
+  };
+}
+
+function makeSetup(opts: {
+  id: string;
+  tfTag?: 'M1' | 'M5' | 'M15' | 'H1';
+  nodeTypeKey?: string;
+  isBuy?: boolean;
+  entryTimeMs: number;
+  slModes: Record<StopLossMode, SingleSlModeOutcome>;
+}): SimulatedTradeSetup {
+  const tfMap = { M1: '1m', M5: '5m', M15: '15m', H1: '1h' } as const;
+  const tfTag = opts.tfTag ?? 'M5';
+  const tf = tfMap[tfTag];
+  const active = opts.slModes.atr_buffer;
+  return {
+    id: opts.id,
+    boxId: `box_${opts.id}`,
+    boxName: `Box ${opts.id}`,
+    roleTag: 'Origin-BU',
+    conciseRole: 'Origin-BU',
+    originSourceTfTag: 'H4',
+    tf,
+    tfTag,
+    isBuy: opts.isBuy ?? true,
+    boxStartTimeMs: opts.entryTimeMs - 600_000,
+    confirmTimeMs: opts.entryTimeMs - 300_000,
+    entryTimeMs: opts.entryTimeMs,
+    waitBarsToEntry: 1,
+    entryPrice: 2000,
+    slPrice: active.slPrice,
+    risk: active.riskPrice,
+    riskPips: active.riskPips,
+    spreadPips: 1,
+    tp1: 2010,
+    tp2: 2020,
+    tp3: 2030,
+    tp4: 2040,
+    tp1TimeMs: active.tpTimes?.[0] ?? 0,
+    tp2TimeMs: active.tpTimes?.[1] ?? 0,
+    tp3TimeMs: active.tpTimes?.[2] ?? 0,
+    tp4TimeMs: active.tpTimes?.[3] ?? 0,
+    hitTP: active.hitTP,
+    isClosed: active.isClosed,
+    exitTimeMs: active.exitTimeMs,
+    realizedR: active.standardR,
+    scaleOutAvgR: active.scaleOutAvgR,
+    smartScore: 80,
+    isGoldenKing: false,
+    rejectedByChartFilter: null,
+    passesRoleFilter: true,
+    nodeTypeKey: opts.nodeTypeKey ?? `${tfTag} Origin(H4) BU`,
+    slModes: opts.slModes,
+    color: '#38bdf8',
+  };
+}
+
+const BASE_MONEY_CFG: DashboardMoneyConfig = {
+  startingBalance: 100,
+  lotSize: 0.04,
+  pipValuePerStdLot: 10,
+  commissionPerLot: 0,
+  exitModel: 'scale_out_be',
+  slModeOverride: 'atr_buffer',
+};
+
+describe('smartOptimizer — deterministic 43,200-grid top-20 extractor', () => {
+  it('is 100% deterministic and completely independent of UI exitModel & slModeOverride', () => {
+    const baseMs = Date.UTC(2026, 5, 1, 8, 0, 0);
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 60; i++) {
+      const entry = baseMs + i * 3_600_000;
+      const win = i % 3 !== 0;
+      const sl = (mode: StopLossMode) =>
+        makeSlMode(mode, win ? 2 : 0, true, entry + 300_000, 10, win ? 0.1 : 1);
+      setups.push(
+        makeSetup({
+          id: `det_${i}`,
+          tfTag: i % 2 === 0 ? 'M5' : 'M15',
+          nodeTypeKey: i % 2 === 0 ? 'M5 Origin(H4) BU' : 'M15 DP(H4) BE',
+          isBuy: i % 2 === 0,
+          entryTimeMs: entry,
+          slModes: {
+            fixed_pips: sl('fixed_pips'),
+            atr_buffer: sl('atr_buffer'),
+            pure_atr: sl('pure_atr'),
+            box_percent: sl('box_percent'),
+          },
+        })
+      );
+    }
+
+    const r1 = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: { ...BASE_MONEY_CFG, exitModel: 'scale_out_be', slModeOverride: 'atr_buffer' },
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    const r2 = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: { ...BASE_MONEY_CFG, exitModel: 'fixed_4r', slModeOverride: 'pure_atr' },
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+
+    expect(r1.length).toBeGreaterThan(0);
+    expect(r1.length).toBeLessThanOrEqual(20);
+    expect(r1).toEqual(r2);
+  });
+
+  it('discovers fixed_pips + fixed_1r + london_ny when only that combination is profitable', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    // 30 days of trades:
+    // - Inside london_ny (10:00 & 18:00 UTC): fixed_pips hits TP1 then reverses to SL (fixed_1r wins +1R), others stop out (-1R).
+    // - Inside no_rollover but outside london_ny (05:00 UTC) and outside no_rollover (01:00 UTC): ALL SL modes lose (-1R).
+    for (let day = 0; day < 30; day++) {
+      for (const hr of [10, 18]) {
+        const londonEntry = Date.UTC(2026, 6, 1 + day, hr, 0, 0);
+        setups.push(
+          makeSetup({
+            id: `ldn_${hr}_${day}`,
+            tfTag: 'M5',
+            nodeTypeKey: 'M5 Origin(H4) BU',
+            entryTimeMs: londonEntry,
+            slModes: {
+              fixed_pips: makeSlMode('fixed_pips', 1, true, londonEntry + 300_000, 20, 0.1, {
+                standardR: -1,
+                stoppedOut: true,
+                scaleOutAvgR: 0.25,
+              }),
+              atr_buffer: makeSlMode('atr_buffer', 0, true, londonEntry + 300_000, 20, 1),
+              pure_atr: makeSlMode('pure_atr', 0, true, londonEntry + 300_000, 20, 1),
+              box_percent: makeSlMode('box_percent', 0, true, londonEntry + 300_000, 20, 1),
+            },
+          })
+        );
+      }
+
+      for (const hr of [1, 5]) {
+        const offEntry = Date.UTC(2026, 6, 1 + day, hr, 0, 0);
+        setups.push(
+          makeSetup({
+            id: `off_${hr}_${day}`,
+            tfTag: 'M5',
+            nodeTypeKey: 'M5 Origin(H4) BU',
+            entryTimeMs: offEntry,
+            slModes: {
+              fixed_pips: makeSlMode('fixed_pips', 0, true, offEntry + 300_000, 20, 1),
+              atr_buffer: makeSlMode('atr_buffer', 0, true, offEntry + 300_000, 20, 1),
+              pure_atr: makeSlMode('pure_atr', 0, true, offEntry + 300_000, 20, 1),
+              box_percent: makeSlMode('box_percent', 0, true, offEntry + 300_000, 20, 1),
+            },
+          })
+        );
+      }
+    }
+
+    const top = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 5,
+    });
+
+    expect(top.length).toBeGreaterThan(0);
+    expect(top[0].slMode).toBe('fixed_pips');
+    expect(top[0].exitModel).toBe('fixed_1r');
+    expect(top[0].sessionId).toBe('london_ny');
+  });
+
+  it('enforces maxEquityDdCapPct and executes 2,000 trades under 250 ms', () => {
+    const baseMs = Date.UTC(2026, 4, 1, 0, 0, 0);
+    const tfTags: Array<'M1' | 'M5' | 'M15' | 'H1'> = ['M1', 'M5', 'M15', 'H1'];
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 2_000; i++) {
+      const entry = baseMs + i * 900_000;
+      const tfTag = tfTags[i % 4];
+      const isWin = i % 5 !== 0;
+      const risk = tfTag === 'M1' ? 8 : 30;
+      const mae = isWin ? (tfTag === 'M1' ? 0.1 : 0.7) : 1;
+      const sl = (mode: StopLossMode) =>
+        makeSlMode(mode, isWin ? 2 : 0, true, entry + 300_000, risk, mae);
+      setups.push(
+        makeSetup({
+          id: `perf_${i}`,
+          tfTag,
+          nodeTypeKey: `${tfTag} Origin(H4) ${i % 2 === 0 ? 'BU' : 'BE'}`,
+          isBuy: i % 2 === 0,
+          entryTimeMs: entry,
+          slModes: {
+            fixed_pips: sl('fixed_pips'),
+            atr_buffer: sl('atr_buffer'),
+            pure_atr: sl('pure_atr'),
+            box_percent: sl('box_percent'),
+          },
+        })
+      );
+    }
+
+    // Warm up JIT once
+    extractTopStrategies({
+      rawSetups: setups.slice(0, 80),
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+
+    const t0 = performance.now();
+    const capped = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 5,
+      maxEquityDdCapPct: 15,
+    });
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(250);
+    expect(capped.length).toBeGreaterThan(0);
+    for (const row of capped) {
+      expect(row.maxEquityDdPct).toBeLessThanOrEqual(15);
+    }
+  });
+});

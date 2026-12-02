@@ -13,6 +13,7 @@ __pycache__/
 # Local runtime data, caches, snapshots & backtests
 backend/data/
 backtests/
+frontend/backtest-cost.txt
 *.db
 *.duckdb
 *.duckdb.wal

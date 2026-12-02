@@ -11,13 +11,214 @@ import {
   STOP_LOSS_MODES_ORDER,
   StopLossMode,
 } from '../types';
+import { nodeTypeKeyOf } from './nodeTypeTable';
+
+class MinNumberHeap {
+  private data: number[] = [];
+
+  get size(): number {
+    return this.data.length;
+  }
+
+  peek(): number {
+    return this.data[0];
+  }
+
+  push(val: number): void {
+    const arr = this.data;
+    arr.push(val);
+    let idx = arr.length - 1;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (arr[parent] <= arr[idx]) break;
+      const tmp = arr[parent];
+      arr[parent] = arr[idx];
+      arr[idx] = tmp;
+      idx = parent;
+    }
+  }
+
+  pop(): number | undefined {
+    const arr = this.data;
+    const n = arr.length;
+    if (n === 0) return undefined;
+    const top = arr[0];
+    const last = arr.pop()!;
+    if (n > 1) {
+      arr[0] = last;
+      let idx = 0;
+      const len = arr.length;
+      while (true) {
+        const left = (idx << 1) + 1;
+        const right = left + 1;
+        let smallest = idx;
+        if (left < len && arr[left] < arr[smallest]) smallest = left;
+        if (right < len && arr[right] < arr[smallest]) smallest = right;
+        if (smallest === idx) break;
+        const tmp = arr[idx];
+        arr[idx] = arr[smallest];
+        arr[smallest] = tmp;
+        idx = smallest;
+      }
+    }
+    return top;
+  }
+}
+
+class MinCloseEventHeap {
+  private ts: number[] = [];
+  private nets: number[] = [];
+  private maes: number[] = [];
+
+  get size(): number {
+    return this.ts.length;
+  }
+
+  peekTs(): number {
+    return this.ts[0];
+  }
+
+  push(exitTs: number, netMoney: number, maeMoney: number): void {
+    const ts = this.ts;
+    const nets = this.nets;
+    const maes = this.maes;
+    ts.push(exitTs);
+    nets.push(netMoney);
+    maes.push(maeMoney);
+    let idx = ts.length - 1;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (ts[parent] <= ts[idx]) break;
+      const t0 = ts[parent]; ts[parent] = ts[idx]; ts[idx] = t0;
+      const n0 = nets[parent]; nets[parent] = nets[idx]; nets[idx] = n0;
+      const m0 = maes[parent]; maes[parent] = maes[idx]; maes[idx] = m0;
+      idx = parent;
+    }
+  }
+
+  popInto(out: [number, number]): void {
+    const ts = this.ts;
+    const nets = this.nets;
+    const maes = this.maes;
+    out[0] = nets[0];
+    out[1] = maes[0];
+    const n = ts.length;
+    const lastTs = ts.pop()!;
+    const lastNet = nets.pop()!;
+    const lastMae = maes.pop()!;
+    if (n > 1) {
+      ts[0] = lastTs;
+      nets[0] = lastNet;
+      maes[0] = lastMae;
+      let idx = 0;
+      const len = ts.length;
+      while (true) {
+        const left = (idx << 1) + 1;
+        const right = left + 1;
+        let smallest = idx;
+        if (left < len && ts[left] < ts[smallest]) smallest = left;
+        if (right < len && ts[right] < ts[smallest]) smallest = right;
+        if (smallest === idx) break;
+        const t0 = ts[idx]; ts[idx] = ts[smallest]; ts[smallest] = t0;
+        const n0 = nets[idx]; nets[idx] = nets[smallest]; nets[smallest] = n0;
+        const m0 = maes[idx]; maes[idx] = maes[smallest]; maes[smallest] = m0;
+        idx = smallest;
+      }
+    }
+  }
+}
+
+const r2 = (v: number): number =>
+  Math.round((v + (v >= 0 ? 1e-12 : -1e-12)) * 100) / 100;
+const r1 = (v: number): number =>
+  Math.round((v + (v >= 0 ? 1e-12 : -1e-12)) * 10) / 10;
 
 export type ExitStrategyModel =
   | 'scale_out_be'
+  | 'scale_25_tp1_75_tp2'
+  | 'scale_50_tp1_50_tp2'
+  | 'scale_25_tp1_75_tp3'
+  | 'scale_50_tp1_50_tp3'
+  | 'be_tp1_full_tp2'
   | 'fixed_1r'
   | 'fixed_2r'
   | 'fixed_3r'
   | 'fixed_4r';
+
+export interface ExitStrategyMeta {
+  model: ExitStrategyModel;
+  title: string;
+  shortDesc: string;
+}
+
+export const EXIT_STRATEGY_MODELS: ExitStrategyMeta[] = [
+  {
+    model: 'scale_out_be',
+    title: '💎 پلکانی ۴ پله (۲۵٪ در TP1..TP4 + تریلینگ SL)',
+    shortDesc: '۲۵٪ در TP1 و ریسک‌فری؛ ۲۵٪ در TP2 (استاپ→TP1)؛ ۲۵٪ در TP3 (استاپ→TP2)؛ ۲۵٪ در TP4.',
+  },
+  {
+    model: 'scale_25_tp1_75_tp2',
+    title: '📊 پلکانی ۲۵٪ TP1 + ریسک‌فری / ۷۵٪ TP2',
+    shortDesc: 'در TP1 معادل ۲۵٪ حجم بسته (+0.25R) و استاپ به نقطه ورود می‌آید؛ ۷۵٪ باقی‌مانده روی TP2 بسته می‌شود (حداکثر +1.75R).',
+  },
+  {
+    model: 'scale_50_tp1_50_tp2',
+    title: '⚖️ پلکانی کلاسیک ۵۰٪ TP1 + ریسک‌فری / ۵۰٪ TP2',
+    shortDesc: 'در TP1 معادل ۵۰٪ حجم بسته (+0.50R) و استاپ به نقطه ورود می‌آید؛ ۵۰٪ باقی‌مانده روی TP2 بسته می‌شود (حداکثر +1.50R).',
+  },
+  {
+    model: 'scale_25_tp1_75_tp3',
+    title: '🚀 پلکانی ۲۵٪ TP1 + ریسک‌فری / ۷۵٪ رانر TP3',
+    shortDesc: 'در TP1 معادل ۲۵٪ حجم بسته (+0.25R) و ریسک‌فری می‌شود؛ ۷۵٪ رانر تا TP3 نگه داشته می‌شود (حداکثر +2.50R).',
+  },
+  {
+    model: 'scale_50_tp1_50_tp3',
+    title: '🔥 پلکانی ۵۰٪ TP1 + ریسک‌فری / ۵۰٪ رانر TP3',
+    shortDesc: 'در TP1 معادل ۵۰٪ حجم بسته (+0.50R) و ریسک‌فری می‌شود؛ ۵۰٪ رانر تا TP3 نگه داشته می‌شود (حداکثر +2.00R).',
+  },
+  {
+    model: 'be_tp1_full_tp2',
+    title: '🛡️ فقط ریسک‌فری روی TP1 (۰٪ خروج) / ۱۰۰٪ TP2',
+    shortDesc: 'در TP1 حجمی بسته نمی‌شود و فقط استاپ به نقطه ورود منتقل می‌شود؛ خروج کامل روی TP2 (+2.00R یا 0R در BE).',
+  },
+  {
+    model: 'fixed_1r',
+    title: '🎯 خروج یکجا روی TP1 (نسبت 1:1)',
+    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت اول (+1.00R).',
+  },
+  {
+    model: 'fixed_2r',
+    title: '🎯 خروج یکجا روی TP2 (نسبت 1:2)',
+    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت دوم (+2.00R).',
+  },
+  {
+    model: 'fixed_3r',
+    title: '🎯 خروج یکجا روی TP3 (نسبت 1:3)',
+    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت سوم (+3.00R).',
+  },
+  {
+    model: 'fixed_4r',
+    title: '🎯 خروج یکجا روی TP4 (نسبت 1:4)',
+    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت چهارم (+4.00R).',
+  },
+];
+
+export function defaultPipValuePerStdLot(symbol: string): number {
+  const sym = (symbol || '').trim().toUpperCase();
+  if (
+    sym.startsWith('BTC') ||
+    sym.startsWith('ETH') ||
+    sym.startsWith('US30') ||
+    sym.startsWith('NAS') ||
+    sym.startsWith('SPX')
+  ) {
+    return 1;
+  }
+  if (sym.endsWith('JPY')) return 6.7;
+  if (sym === 'XAUUSD' || sym.endsWith('USD')) return 10;
+  return 10;
+}
 
 export interface DashboardMoneyConfig {
   startingBalance: number; // default $100
@@ -39,6 +240,8 @@ export interface EvaluatedMoneyTrade {
   isWin: boolean;
   hitTP: number;
   outcomeLabel: string;
+  isClosed?: boolean;
+  exitTimeMs?: number;
 }
 
 export interface EquityPoint {
@@ -48,6 +251,18 @@ export interface EquityPoint {
   hwm: number;
   ddMoney: number;
   ddPct: number;
+  /** Worst floating account equity at this trade's active window (`evBal - openMaeSum`). */
+  floatingEquity: number;
+  /** Realized closed equity high-water mark up to this trade's entry. */
+  equityHwm: number;
+  /** Intra-trade floating drawdown from `equityHwm` down to `floatingEquity` ($). */
+  equityDdMoney: number;
+  /** Intra-trade floating drawdown percentage (%). */
+  equityDdPct: number;
+  /** This trade's own intra-trade maximum adverse excursion toward Stop Loss ($). */
+  tradeMaeMoney: number;
+  /** This trade's own intra-trade maximum adverse excursion in R (`0..1+`). */
+  tradeMaeR: number;
   netMoney: number;
   effectiveR: number;
   concurrentOpen: number;
@@ -65,6 +280,8 @@ export interface PortfolioKpis {
   profitFactor: number;
   maxDdMoney: number;
   maxDdPct: number;
+  maxEquityDdMoney: number;
+  maxEquityDdPct: number;
   totalTrades: number;
   wins: number;
   losses: number;
@@ -120,25 +337,134 @@ export interface PeriodBreakdownRow {
   profitFactor: number;
 }
 
-function resolveEffectiveRForExitModel(
+export function resolveEffectiveRForExitModel(
   setup: SimulatedTradeSetup,
   exitModel: ExitStrategyModel,
   slMode: StopLossMode
-): { effectiveR: number; hitTP: number; riskPips: number; outcomeLabel: string } {
+): {
+  effectiveR: number;
+  hitTP: number;
+  riskPips: number;
+  outcomeLabel: string;
+  maeR: number;
+  effectiveIsClosed: boolean;
+  effectiveExitTimeMs: number;
+} {
   const modeRes = setup.slModes?.[slMode];
-  const hitTP = modeRes ? modeRes.hitTP : setup.hitTP;
-  const isClosed = modeRes ? modeRes.isClosed : setup.isClosed;
-  const scaleAvgR = modeRes ? modeRes.scaleOutAvgR : setup.scaleOutAvgR;
-  const scaleHit = modeRes ? modeRes.scaleOutHitTP : setup.hitTP;
-  const riskPips = modeRes ? modeRes.riskPips : setup.riskPips;
-  const outcomeLabel = modeRes ? modeRes.outcomeLabel : hitTP > 0 ? `Win_1:${hitTP}` : 'Loss_SL';
+  const hitTP = modeRes ? modeRes.hitTP : setup.hitTP ?? 0;
+  const isClosed = modeRes ? modeRes.isClosed : Boolean(setup.isClosed);
+  const baseExitMs = modeRes ? modeRes.exitTimeMs : setup.exitTimeMs ?? 0;
+  const scaleAvgR = modeRes
+    ? modeRes.scaleOutAvgR
+    : setup.scaleOutAvgR ?? setup.realizedR ?? 0;
+  const scaleHit = modeRes ? modeRes.scaleOutHitTP : hitTP;
+  const riskPips = modeRes ? modeRes.riskPips : setup.riskPips ?? 5;
+  const outcomeLabel = modeRes
+    ? modeRes.outcomeLabel
+    : hitTP > 0
+    ? `Win_1:${hitTP}`
+    : isClosed
+    ? 'Loss_SL'
+    : 'Open_Trade';
 
   if (exitModel === 'scale_out_be') {
+    const rawMae = modeRes?.scaleOutMaeR ?? modeRes?.maeR;
+    const maeR =
+      rawMae !== undefined
+        ? scaleAvgR < 0
+          ? Math.max(rawMae, 1)
+          : rawMae
+        : scaleAvgR < 0
+        ? 1
+        : 0;
     return {
       effectiveR: scaleAvgR,
       hitTP: scaleHit,
       riskPips,
       outcomeLabel,
+      maeR,
+      effectiveIsClosed: modeRes?.scaleOutClosed ?? (isClosed || scaleHit >= 4 || scaleAvgR < 0),
+      effectiveExitTimeMs: modeRes?.scaleOutExitTimeMs || baseExitMs,
+    };
+  }
+
+  const partialConfigs: Record<
+    string,
+    { tp1Frac: number; runnerTp: 2 | 3 }
+  > = {
+    scale_25_tp1_75_tp2: { tp1Frac: 0.25, runnerTp: 2 },
+    scale_50_tp1_50_tp2: { tp1Frac: 0.5, runnerTp: 2 },
+    scale_25_tp1_75_tp3: { tp1Frac: 0.25, runnerTp: 3 },
+    scale_50_tp1_50_tp3: { tp1Frac: 0.5, runnerTp: 3 },
+    be_tp1_full_tp2: { tp1Frac: 0, runnerTp: 2 },
+  };
+
+  const partial = partialConfigs[exitModel];
+  if (partial) {
+    const hasBeOnlyTrack = modeRes?.beOnlyHitTP !== undefined;
+    const trackHit = hasBeOnlyTrack ? modeRes!.beOnlyHitTP! : scaleHit;
+    const trackClosed = hasBeOnlyTrack
+      ? Boolean(modeRes!.beOnlyClosed)
+      : modeRes?.scaleOutClosed ?? isClosed;
+    const trackExitMs = hasBeOnlyTrack
+      ? modeRes!.beOnlyExitTimeMs || baseExitMs
+      : modeRes?.scaleOutExitTimeMs || baseExitMs;
+    const rawMae = hasBeOnlyTrack
+      ? modeRes!.beOnlyMaeR
+      : modeRes?.scaleOutMaeR ?? modeRes?.maeR;
+
+    // Without dedicated Track 3, never extrapolate `scaleHit === 2 && hitTP >= 3` as safe BE-runner
+    const reachedRunner = hasBeOnlyTrack
+      ? trackHit >= partial.runnerTp
+      : scaleHit >= partial.runnerTp || (scaleHit === 0 && hitTP >= partial.runnerTp);
+
+    if (reachedRunner) {
+      const r = Number(
+        (partial.tp1Frac * 1 + (1 - partial.tp1Frac) * partial.runnerTp).toFixed(2)
+      );
+      return {
+        effectiveR: r,
+        hitTP: partial.runnerTp,
+        riskPips,
+        outcomeLabel: `Win_1:${partial.runnerTp}`,
+        maeR: rawMae ?? 0,
+        effectiveIsClosed: true,
+        effectiveExitTimeMs: trackExitMs,
+      };
+    }
+
+    if (trackHit >= 1 || (!hasBeOnlyTrack && hitTP >= 1)) {
+      return {
+        effectiveR: partial.tp1Frac,
+        hitTP: 1,
+        riskPips,
+        outcomeLabel: partial.tp1Frac > 0 ? 'Win_Partial_BE' : 'BreakEven_TP1',
+        maeR: rawMae ?? 0,
+        effectiveIsClosed: trackClosed,
+        effectiveExitTimeMs: trackExitMs,
+      };
+    }
+
+    if (trackClosed || isClosed) {
+      return {
+        effectiveR: -1,
+        hitTP: 0,
+        riskPips,
+        outcomeLabel: 'Loss_SL',
+        maeR: rawMae !== undefined ? Math.max(rawMae, 1) : 1,
+        effectiveIsClosed: true,
+        effectiveExitTimeMs: trackExitMs,
+      };
+    }
+
+    return {
+      effectiveR: 0,
+      hitTP: 0,
+      riskPips,
+      outcomeLabel: 'Open_Trade',
+      maeR: rawMae ?? 0,
+      effectiveIsClosed: false,
+      effectiveExitTimeMs: 0,
     };
   }
 
@@ -151,12 +477,24 @@ function resolveEffectiveRForExitModel(
       ? 3
       : 4;
 
+  const fixedMaeRaw = modeRes?.maeR;
   if (hitTP >= targetLevel) {
+    const tpTimes = [
+      setup.tp1TimeMs,
+      setup.tp2TimeMs,
+      setup.tp3TimeMs,
+      setup.tp4TimeMs,
+    ];
+    const tpTs =
+      modeRes?.tpTimes?.[targetLevel - 1] || tpTimes[targetLevel - 1] || 0;
     return {
       effectiveR: targetLevel,
       hitTP,
       riskPips,
       outcomeLabel: `Win_1:${targetLevel}`,
+      maeR: modeRes?.maeBeforeTp?.[targetLevel - 1] ?? 0,
+      effectiveIsClosed: true,
+      effectiveExitTimeMs: tpTs > setup.entryTimeMs ? tpTs : baseExitMs,
     };
   }
   if (isClosed) {
@@ -165,6 +503,9 @@ function resolveEffectiveRForExitModel(
       hitTP,
       riskPips,
       outcomeLabel: 'Loss_SL',
+      maeR: fixedMaeRaw !== undefined ? Math.max(fixedMaeRaw, 1) : 1,
+      effectiveIsClosed: true,
+      effectiveExitTimeMs: baseExitMs,
     };
   }
   return {
@@ -172,18 +513,24 @@ function resolveEffectiveRForExitModel(
     hitTP,
     riskPips,
     outcomeLabel: 'Open_Trade',
+    maeR: fixedMaeRaw ?? 0,
+    effectiveIsClosed: false,
+    effectiveExitTimeMs: 0,
   };
 }
 
 export function computePortfolioSimulation(
   rawSetups: SimulatedTradeSetup[],
-  cfg: DashboardMoneyConfig
+  cfg: DashboardMoneyConfig,
+  opts?: { kpisOnly?: boolean; alreadySorted?: boolean }
 ): {
   kpis: PortfolioKpis;
   curve: EquityPoint[];
   evaluatedTrades: EvaluatedMoneyTrade[];
 } {
-  const sorted = [...rawSetups].sort((a, b) => a.entryTimeMs - b.entryTimeMs);
+  const sorted = opts?.alreadySorted
+    ? rawSetups
+    : [...rawSetups].sort((a, b) => a.entryTimeMs - b.entryTimeMs);
   const startBal = Math.max(10, cfg.startingBalance || 100);
   const lot = Math.max(0.01, cfg.lotSize || 0.04);
   const pipVal = Math.max(0.1, cfg.pipValuePerStdLot || 10);
@@ -193,6 +540,8 @@ export function computePortfolioSimulation(
   let hwm = startBal;
   let maxDdMoney = 0;
   let maxDdPct = 0;
+  let maxEquityDdMoney = 0;
+  let maxEquityDdPct = 0;
   let grossProfit = 0;
   let grossLoss = 0;
   let wins = 0;
@@ -205,110 +554,192 @@ export function computePortfolioSimulation(
   let sumConcurrent = 0;
   let maxConcurrent = 0;
 
-  const curve: EquityPoint[] = [
-    {
-      index: 0,
-      timestampMs: sorted[0]?.entryTimeMs ?? Date.now(),
-      balance: startBal,
-      hwm: startBal,
-      ddMoney: 0,
-      ddPct: 0,
-      netMoney: 0,
-      effectiveR: 0,
-      concurrentOpen: 0,
-      trade: null,
-    },
-  ];
+  const curve: EquityPoint[] = opts?.kpisOnly
+    ? []
+    : [
+        {
+          index: 0,
+          timestampMs: sorted[0]?.entryTimeMs ?? Date.now(),
+          balance: startBal,
+          hwm: startBal,
+          ddMoney: 0,
+          ddPct: 0,
+          floatingEquity: startBal,
+          equityHwm: startBal,
+          equityDdMoney: 0,
+          equityDdPct: 0,
+          tradeMaeMoney: 0,
+          tradeMaeR: 0,
+          netMoney: 0,
+          effectiveR: 0,
+          concurrentOpen: 0,
+          trade: null,
+        },
+      ];
 
   const evaluatedTrades: EvaluatedMoneyTrade[] = [];
+  const openExitHeap = new MinNumberHeap();
+  const closeEvHeap = new MinCloseEventHeap();
+  const poppedPair: [number, number] = [0, 0];
+  let evBal = startBal;
+  let evHwm = startBal;
+  let openMaeSum = 0;
 
-  for (let i = 0; i < sorted.length; i++) {
+  const flushClosedBefore = (tsLimit: number): void => {
+    while (closeEvHeap.size > 0 && closeEvHeap.peekTs() <= tsLimit) {
+      closeEvHeap.popInto(poppedPair);
+      evBal = r2(evBal + poppedPair[0]);
+      if (evBal > evHwm) evHwm = evBal;
+      openMaeSum -= poppedPair[1];
+      if (openMaeSum < 0) openMaeSum = 0;
+      const bDd = evHwm - evBal;
+      if (bDd > maxDdMoney) maxDdMoney = bDd;
+      if (evHwm > 0) {
+        const bPct = (bDd / evHwm) * 100;
+        if (bPct > maxDdPct) maxDdPct = bPct;
+      }
+      const fEq = evBal > openMaeSum ? evBal - openMaeSum : 0;
+      const eDd = evHwm - fEq;
+      if (eDd > maxEquityDdMoney) maxEquityDdMoney = eDd;
+      if (evHwm > 0) {
+        const ePct = (eDd / evHwm) * 100;
+        if (ePct > maxEquityDdPct) maxEquityDdPct = ePct;
+      }
+    }
+  };
+
+  const n = sorted.length;
+  for (let i = 0; i < n; i++) {
     const s = sorted[i];
-    const chosenSlMode = cfg.slModeOverride ?? (Object.keys(s.slModes || {})[1] as StopLossMode) ?? 'atr_buffer';
+    flushClosedBefore(s.entryTimeMs);
+
+    const chosenSlMode =
+      cfg.slModeOverride ??
+      (s.slModes?.atr_buffer
+        ? 'atr_buffer'
+        : (Object.keys(s.slModes || {})[0] as StopLossMode | undefined)) ??
+      'atr_buffer';
+    const resolvedMode = s.slModes?.[chosenSlMode] ? chosenSlMode : 'atr_buffer';
     const resolved = resolveEffectiveRForExitModel(
       s,
       cfg.exitModel,
-      s.slModes?.[chosenSlMode] ? chosenSlMode : 'atr_buffer'
+      resolvedMode
     );
 
-    // Risk money clamped reasonably so micro-lot simulations mirror MT5 0.04 lot realistic P/L
-    const safeRiskPips = Math.max(1.5, Math.min(60, resolved.riskPips || s.riskPips || 5));
+    const safeRiskPips = Math.max(1.5, resolved.riskPips || s.riskPips || 5);
     const riskMoney = safeRiskPips * pipVal * lot;
-    const grossMoney = resolved.effectiveR * riskMoney;
-    const netMoney = Number((grossMoney - commPerTrade).toFixed(2));
+    const isTradeClosed = resolved.effectiveIsClosed;
+    const grossMoney = isTradeClosed ? resolved.effectiveR * riskMoney : 0;
+    const tradeComm = isTradeClosed ? commPerTrade : 0;
+    const netMoney = isTradeClosed ? r2(grossMoney - tradeComm) : 0;
+    const curMaeMoney = Math.max(0, r2(resolved.maeR * riskMoney));
 
-    const isWin = netMoney > 0 || resolved.effectiveR > 0;
-    if (netMoney >= 0) {
-      grossProfit += netMoney;
-    } else {
-      grossLoss += Math.abs(netMoney);
+    openMaeSum += curMaeMoney;
+    const fEq = evBal > openMaeSum ? evBal - openMaeSum : 0;
+    const eDd = Math.max(0, evHwm - fEq);
+    const ePct = evHwm > 0 ? (eDd / evHwm) * 100 : 0;
+    if (eDd > maxEquityDdMoney) maxEquityDdMoney = eDd;
+    if (ePct > maxEquityDdPct) maxEquityDdPct = ePct;
+
+    const effectiveExitTs =
+      resolved.effectiveExitTimeMs > s.entryTimeMs
+        ? resolved.effectiveExitTimeMs
+        : s.exitTimeMs > s.entryTimeMs
+        ? s.exitTimeMs
+        : 0;
+
+    if (isTradeClosed) {
+      const exitTs = effectiveExitTs > 0 ? effectiveExitTs : s.entryTimeMs + 1;
+      closeEvHeap.push(exitTs, netMoney, curMaeMoney);
     }
 
-    if (resolved.effectiveR > 0) {
-      wins++;
-      curWinStreak++;
-      curLossStreak = 0;
-      if (curWinStreak > maxConsecWins) maxConsecWins = curWinStreak;
-    } else if (resolved.effectiveR < 0) {
-      losses++;
-      curLossStreak++;
-      curWinStreak = 0;
-      if (curLossStreak > maxConsecLosses) maxConsecLosses = curLossStreak;
-    }
-
-    totalNetR += resolved.effectiveR;
-    balance = Number((balance + netMoney).toFixed(2));
-    if (balance > hwm) hwm = balance;
-
-    const ddMoney = Number(Math.max(0, hwm - balance).toFixed(2));
-    const ddPct = hwm > 0 ? Number(((ddMoney / hwm) * 100).toFixed(1)) : 0;
-    if (ddMoney > maxDdMoney) maxDdMoney = ddMoney;
-    if (ddPct > maxDdPct) maxDdPct = ddPct;
-
-    // Count concurrent open trades at `s.entryTimeMs`
-    let concurrent = 1;
-    for (let j = 0; j < i; j++) {
-      const prev = sorted[j];
-      const prevEnd =
-        prev.exitTimeMs > prev.entryTimeMs
-          ? prev.exitTimeMs
-          : Number.MAX_SAFE_INTEGER;
-      if (prev.entryTimeMs <= s.entryTimeMs && prevEnd > s.entryTimeMs) {
-        concurrent++;
+    const isWin = isTradeClosed && (netMoney > 0 || resolved.effectiveR > 0);
+    if (isTradeClosed) {
+      if (netMoney >= 0) {
+        grossProfit += netMoney;
+      } else {
+        grossLoss += Math.abs(netMoney);
       }
+
+      if (resolved.effectiveR > 0) {
+        wins++;
+        curWinStreak++;
+        curLossStreak = 0;
+        if (curWinStreak > maxConsecWins) maxConsecWins = curWinStreak;
+      } else if (resolved.effectiveR < 0) {
+        losses++;
+        curLossStreak++;
+        curWinStreak = 0;
+        if (curLossStreak > maxConsecLosses) maxConsecLosses = curLossStreak;
+      }
+
+      totalNetR += resolved.effectiveR;
+      balance = r2(balance + netMoney);
+      if (balance > hwm) hwm = balance;
     }
+
+    // Count concurrent open trades at `s.entryTimeMs` in O(log n) matching legacy semantics
+    while (openExitHeap.size > 0 && openExitHeap.peek() <= s.entryTimeMs) {
+      openExitHeap.pop();
+    }
+    const concurrent = 1 + openExitHeap.size;
+    const curEndMs = isTradeClosed && effectiveExitTs > 0 ? effectiveExitTs : Number.MAX_SAFE_INTEGER;
+    openExitHeap.push(curEndMs);
     sumConcurrent += concurrent;
     if (concurrent > maxConcurrent) maxConcurrent = concurrent;
 
-    const evTrade: EvaluatedMoneyTrade = {
-      setup: s,
-      effectiveR: Number(resolved.effectiveR.toFixed(2)),
-      riskPips: safeRiskPips,
-      riskMoney: Number(riskMoney.toFixed(2)),
-      grossMoney: Number(grossMoney.toFixed(2)),
-      commissionMoney: Number(commPerTrade.toFixed(2)),
-      netMoney,
-      isWin,
-      hitTP: resolved.hitTP,
-      outcomeLabel: resolved.outcomeLabel,
-    };
-    evaluatedTrades.push(evTrade);
+    if (!opts?.kpisOnly) {
+      const ddMoney = r2(Math.max(0, hwm - balance));
+      const ddPct = hwm > 0 ? r1((ddMoney / hwm) * 100) : 0;
+      const pointFloatingEq = r2(fEq);
+      const pointEquityHwm = r2(evHwm);
+      const pointEquityDdMoney = r2(eDd);
+      const pointEquityDdPct = r1(ePct);
+      const pointMaeR = r2(Math.max(0, resolved.maeR));
+      const evTrade: EvaluatedMoneyTrade = {
+        setup: s,
+        effectiveR: isTradeClosed ? r2(resolved.effectiveR) : 0,
+        riskPips: safeRiskPips,
+        riskMoney: r2(riskMoney),
+        grossMoney: r2(grossMoney),
+        commissionMoney: r2(tradeComm),
+        netMoney,
+        isWin,
+        hitTP: resolved.hitTP,
+        outcomeLabel: resolved.outcomeLabel,
+        isClosed: isTradeClosed,
+        exitTimeMs: isTradeClosed ? resolved.effectiveExitTimeMs : 0,
+      };
+      evaluatedTrades.push(evTrade);
 
-    curve.push({
-      index: i + 1,
-      timestampMs: s.entryTimeMs,
-      balance,
-      hwm,
-      ddMoney,
-      ddPct,
-      netMoney,
-      effectiveR: evTrade.effectiveR,
-      concurrentOpen: concurrent,
-      trade: evTrade,
-    });
+      curve.push({
+        index: i + 1,
+        timestampMs: s.entryTimeMs,
+        balance,
+        hwm,
+        ddMoney,
+        ddPct,
+        floatingEquity: pointFloatingEq,
+        equityHwm: pointEquityHwm,
+        equityDdMoney: pointEquityDdMoney,
+        equityDdPct: pointEquityDdPct,
+        tradeMaeMoney: curMaeMoney,
+        tradeMaeR: pointMaeR,
+        netMoney,
+        effectiveR: evTrade.effectiveR,
+        concurrentOpen: concurrent,
+        trade: evTrade,
+      });
+    }
   }
 
-  const totalTrades = evaluatedTrades.length;
+  flushClosedBefore(Number.POSITIVE_INFINITY);
+  maxDdMoney = r2(maxDdMoney);
+  maxDdPct = r1(maxDdPct);
+  maxEquityDdMoney = r2(maxEquityDdMoney);
+  maxEquityDdPct = r1(maxEquityDdPct);
+
+  const totalTrades = sorted.length;
   const closedCount = wins + losses;
   const winRate =
     closedCount > 0 ? Number(((wins / closedCount) * 100).toFixed(1)) : 0;
@@ -333,6 +764,8 @@ export function computePortfolioSimulation(
       profitFactor,
       maxDdMoney,
       maxDdPct,
+      maxEquityDdMoney,
+      maxEquityDdPct,
       totalTrades,
       wins,
       losses,
@@ -367,7 +800,7 @@ export function buildPatternKingsLeaderboard(
   >();
 
   for (const t of evaluatedTrades) {
-    const key = `${t.setup.tfTag} | ${t.setup.conciseRole}`;
+    const key = nodeTypeKeyOf(t.setup);
     const bucket = map.get(key);
     if (bucket) {
       bucket.items.push(t);
@@ -468,8 +901,10 @@ export function buildFourSlModeBattle(
     box_percent: '۴. ساختار الگو + درصدی از ضخامت باکس',
   };
 
+  const setupsWithSlModes = setups.filter((s) => Boolean(s?.slModes));
+
   return STOP_LOSS_MODES_ORDER.map((mode) => {
-    const sim = computePortfolioSimulation(setups, {
+    const sim = computePortfolioSimulation(setupsWithSlModes, {
       ...baseCfg,
       slModeOverride: mode,
     });
@@ -498,27 +933,85 @@ export function buildScaleOutComparison(
 ): Array<{
   model: ExitStrategyModel;
   title: string;
+  shortDesc: string;
   kpis: PortfolioKpis;
 }> {
-  const models: Array<{ model: ExitStrategyModel; title: string }> = [
-    {
-      model: 'scale_out_be',
-      title: '💎 خروج پلکانی ۴ پله (TP1..TP4 + ریسک‌فری خودکار)',
-    },
-    { model: 'fixed_1r', title: '🎯 خروج یکجا روی TP1 (نسبت 1:1)' },
-    { model: 'fixed_2r', title: '🎯 خروج یکجا روی TP2 (نسبت 1:2)' },
-    { model: 'fixed_3r', title: '🎯 خروج یکجا روی TP3 (نسبت 1:3)' },
-    { model: 'fixed_4r', title: '🎯 خروج یکجا روی TP4 (نسبت 1:4)' },
-  ];
-
-  return models.map((m) => ({
+  return EXIT_STRATEGY_MODELS.map((m) => ({
     model: m.model,
     title: m.title,
+    shortDesc: m.shortDesc,
     kpis: computePortfolioSimulation(setups, {
       ...baseCfg,
       exitModel: m.model,
     }).kpis,
   }));
+}
+
+export type AntiSlFilterId =
+  | 'night'
+  | 'pre_london'
+  | 'toxic'
+  | 'single_ls'
+  | 'pure_flag'
+  | 'friction';
+
+export const ANTI_SL_FILTER_DEFS: Array<{
+  id: AntiSlFilterId;
+  title: string;
+  matches: (setup: SimulatedTradeSetup, riskPipsOverride?: number) => boolean;
+}> = [
+  {
+    id: 'night',
+    title: '🌙 فیلتر ساعات شبانه و اسپرد رول‌اور (۲۲:۰۰ تا ۰۴:۰۰)',
+    matches: (setup) => isNightSessionHour(setup.entryTimeMs),
+  },
+  {
+    id: 'pre_london',
+    title: '⏰ فیلتر ساعت ۰۷:۰۰ هانت نقدینگی قبل از لندن',
+    matches: (setup) => isPreLondonHour(setup.entryTimeMs),
+  },
+  {
+    id: 'toxic',
+    title: '⚠️ فیلتر زنجیره‌های فرسایشی سمی (Toxic Chains)',
+    matches: (setup) => isToxicPattern(setup.roleTag || ''),
+  },
+  {
+    id: 'single_ls',
+    title: '🔍 فیلتر باکس‌های منفرد LS بدون تاییدیه تلاقی',
+    matches: (setup) =>
+      isSingleLSPattern(canonicalizeRoleForFilter(setup.roleTag || '')),
+  },
+  {
+    id: 'pure_flag',
+    title: '🚩 فیلتر فلگ‌های ساده بدون تلاقی (Flag-BU / Flag-BE)',
+    matches: (setup) =>
+      isPureNoiseFlag(canonicalizeRoleForFilter(setup.roleTag || '')),
+  },
+  {
+    id: 'friction',
+    title: '💰 فیلتر عدم تناسب ریسک کوچک (< 2.2 پیپ) با کمیسیون بروکر',
+    matches: (setup, riskPipsOverride) =>
+      (riskPipsOverride ?? setup.riskPips ?? 5) < 2.2,
+  },
+];
+
+/** Returns true when a setup is blocked by any active anti-SL filter. */
+export function setupMatchesAnyAntiSlFilter(
+  setup: SimulatedTradeSetup,
+  activeFilters: Set<AntiSlFilterId>,
+  slMode?: StopLossMode
+): boolean {
+  if (activeFilters.size === 0) return false;
+  const riskPips =
+    (slMode ? setup.slModes?.[slMode]?.riskPips : undefined) ??
+    setup.riskPips ??
+    5;
+  for (const def of ANTI_SL_FILTER_DEFS) {
+    if (activeFilters.has(def.id) && def.matches(setup, riskPips)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function buildAntiSlFilterAudit(
@@ -528,47 +1021,8 @@ export function buildAntiSlFilterAudit(
   const sim = computePortfolioSimulation(allEvaluatedSetups, cfg);
   const trades = sim.evaluatedTrades;
 
-  const defs: Array<{
-    id: string;
-    title: string;
-    predicate: (t: EvaluatedMoneyTrade) => boolean;
-  }> = [
-    {
-      id: 'night',
-      title: '🌙 فیلتر ساعات شبانه و اسپرد رول‌اور (۲۲:۰۰ تا ۰۴:۰۰)',
-      predicate: (t) => isNightSessionHour(t.setup.entryTimeMs),
-    },
-    {
-      id: 'pre_london',
-      title: '⏰ فیلتر ساعت ۰۷:۰۰ هانت نقدینگی قبل از لندن',
-      predicate: (t) => isPreLondonHour(t.setup.entryTimeMs),
-    },
-    {
-      id: 'toxic',
-      title: '⚠️ فیلتر زنجیره‌های فرسایشی سمی (Toxic Chains)',
-      predicate: (t) => isToxicPattern(t.setup.roleTag),
-    },
-    {
-      id: 'single_ls',
-      title: '🔍 فیلتر باکس‌های منفرد LS بدون تاییدیه تلاقی',
-      predicate: (t) =>
-        isSingleLSPattern(canonicalizeRoleForFilter(t.setup.roleTag)),
-    },
-    {
-      id: 'pure_flag',
-      title: '🚩 فیلتر فلگ‌های ساده بدون تلاقی (Flag-BU / Flag-BE)',
-      predicate: (t) =>
-        isPureNoiseFlag(canonicalizeRoleForFilter(t.setup.roleTag)),
-    },
-    {
-      id: 'friction',
-      title: '💰 فیلتر عدم تناسب ریسک کوچک (< 2.2 پیپ) با کمیسیون بروکر',
-      predicate: (t) => t.riskPips < 2.2,
-    },
-  ];
-
-  return defs.map((d) => {
-    const caught = trades.filter(d.predicate);
+  return ANTI_SL_FILTER_DEFS.map((d) => {
+    const caught = trades.filter((t) => d.matches(t.setup, t.riskPips));
     const savedStops = caught.filter((t) => t.effectiveR < 0).length;
     const missedWins = caught.filter((t) => t.effectiveR > 0).length;
     const removedCount = caught.length;

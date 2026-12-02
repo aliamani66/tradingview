@@ -1,5 +1,6 @@
 import { registerIndicator, KLineData } from 'klinecharts';
 import { Candle } from '../../types/chart';
+import type { BacktestTrade } from '../backtest/tradePass';
 import { findBarIndexMs } from '../engine/pivotTimeMapper';
 import {
   FlagBoxItem,
@@ -8,6 +9,7 @@ import {
   FlagProSettings,
 } from '../types';
 import { resolveBoxDrawExtent } from './boxDrawExtent';
+import { buildInspectOverlay } from './inspectTrade';
 
 export const FLAGPRO_INDICATOR_NAME = 'FLAGPRO_CANVAS_ENGINE';
 
@@ -24,6 +26,8 @@ interface PaneRenderPayload {
   settings: FlagProSettings;
   focusedBoxId: string | null;
   digits: number;
+  inspectedTrade?: BacktestTrade | null;
+  replayTimeMs?: number;
 }
 
 const panePayloads = new Map<string, PaneRenderPayload>();
@@ -141,12 +145,15 @@ export function ensureFlagProIndicatorRegistered(): void {
     draw: ({ ctx, kLineDataList, bounding, indicator, xAxis, yAxis, visibleRange }: any) => {
       const paneId = String(indicator?.calcParams?.[0] || 'pane-1');
       const payload = panePayloads.get(paneId);
-      if (!payload || !payload.snapshot || !payload.settings.enabled) {
+      if (
+        !payload ||
+        (!payload.inspectedTrade && (!payload.snapshot || !payload.settings.enabled))
+      ) {
         paneHitRects.set(paneId, []);
         return false;
       }
 
-      const { snapshot, settings, focusedBoxId, digits } = payload;
+      const { snapshot, settings, focusedBoxId, digits, inspectedTrade, replayTimeMs } = payload;
       const candles = (kLineDataList || []) as Candle[];
       if (candles.length === 0 || !visibleRange) {
         paneHitRects.set(paneId, []);
@@ -177,6 +184,7 @@ export function ensureFlagProIndicatorRegistered(): void {
       ctx.rect(viewLeft, viewTop, viewWidth, viewHeight);
       ctx.clip();
 
+      if (snapshot && settings.enabled && !(inspectedTrade && paneId === 'pane-1')) {
       // =========================================================================
       // 1. BASE ZIGZAG & MARKET STRUCTURE LABELS (HH / HL / LH / LL)
       // =========================================================================
@@ -510,7 +518,7 @@ export function ensureFlagProIndicatorRegistered(): void {
           ) {
             ctx.setLineDash([]);
             ctx.beginPath();
-            ctx.fillStyle = box.isBullish ? '#00e676' : '#ff5252';
+            ctx.fillStyle = (box.identity?.isBullish ?? box.isBullish) ? '#00e676' : '#ff5252';
             ctx.arc(clampedX2 - 5, rectTop + 5, 2.5, 0, Math.PI * 2);
             ctx.fill();
           }
@@ -714,6 +722,168 @@ export function ensureFlagProIndicatorRegistered(): void {
             ySL + 2
           );
         }
+        }
+      }
+      }
+
+      // =========================================================================
+      // 6. DEDICATED INSPECTED BACKTEST TRADE OVERLAY (Plan 3 Task 7)
+      // =========================================================================
+      if (inspectedTrade && paneId === 'pane-1') {
+        const ov = buildInspectOverlay(inspectedTrade);
+        const clockMs =
+          replayTimeMs && replayTimeMs > 0
+            ? replayTimeMs
+            : (candles[candles.length - 1]?.timestamp ?? 0) + 60_000;
+
+        // Draw the stored node box with `nodeName` label
+        const bxLeft = Math.max(viewLeft, tsToPixelX(ov.box.t1Ms, candles, xAxis, barSpace));
+        const bxRight = Math.min(
+          viewRight,
+          Math.max(bxLeft + 18, tsToPixelX(ov.box.t2Ms, candles, xAxis, barSpace)),
+        );
+        const byTop = yAxis.convertToPixel(ov.box.top);
+        const byBot = yAxis.convertToPixel(ov.box.bottom);
+        const rectY = Math.min(byTop, byBot);
+        const rectH = Math.max(2, Math.abs(byBot - byTop));
+        const accent = ov.box.isBuy ? '#38bdf8' : '#f43f5e';
+
+        if (bxRight >= viewLeft && bxLeft <= viewRight) {
+          ctx.fillStyle = ov.box.isBuy
+            ? 'rgba(56, 189, 248, 0.20)'
+            : 'rgba(244, 63, 94, 0.20)';
+          ctx.fillRect(bxLeft, rectY, bxRight - bxLeft, rectH);
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([]);
+          ctx.strokeRect(bxLeft, rectY, bxRight - bxLeft, rectH);
+
+          ctx.font = 'bold 11px "Segoe UI", Tahoma, sans-serif';
+          ctx.fillStyle = '#fef08a';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText(`🔍 ${ov.box.label}`, bxLeft + 4, rectY - 3);
+        }
+
+        // Draw Entry / SL / TP1..TP4 lines from `entry.timeMs` up to `min(clockMs, exit.timeMs)`
+        // (while waiting before entry, show a 6-bar preview to the right of `entry.timeMs` so levels are readable)
+        const barStepMs =
+          candles.length >= 2
+            ? Math.max(60_000, candles[candles.length - 1].timestamp - candles[candles.length - 2].timestamp)
+            : 60_000;
+        const lineStartTs = ov.entry.timeMs;
+        const lineEndTs =
+          ov.exit && clockMs >= ov.exit.timeMs
+            ? ov.exit.timeMs
+            : Math.max(ov.entry.timeMs + 6 * barStepMs, clockMs);
+        const lx1 = Math.max(viewLeft, tsToPixelX(lineStartTs, candles, xAxis, barSpace));
+        const lx2 = Math.min(
+          viewRight,
+          Math.max(lx1 + 60, tsToPixelX(lineEndTs, candles, xAxis, barSpace)),
+        );
+
+        if (lx2 >= viewLeft && lx1 <= viewRight) {
+          ctx.font = 'bold 10px "Segoe UI", sans-serif';
+          for (const ln of ov.lines) {
+            const ly = yAxis.convertToPixel(ln.price);
+            const hitReached = Boolean(ln.hitTimeMs && ln.hitTimeMs > 0 && clockMs >= ln.hitTimeMs);
+            const segEndTs = hitReached ? Math.min(lineEndTs, ln.hitTimeMs!) : lineEndTs;
+            const segX2 = Math.min(
+              viewRight,
+              Math.max(lx1 + 24, tsToPixelX(segEndTs, candles, xAxis, barSpace)),
+            );
+
+            ctx.beginPath();
+            if (ln.kind === 'entry') {
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1.9;
+              ctx.setLineDash([]);
+            } else if (ln.kind === 'sl') {
+              ctx.strokeStyle = '#ff6d00';
+              ctx.lineWidth = 1.7;
+              ctx.setLineDash([5, 3]);
+            } else {
+              ctx.strokeStyle = hitReached ? '#34d399' : 'rgba(16, 185, 129, 0.55)';
+              ctx.lineWidth = hitReached ? 1.8 : 1.2;
+              ctx.setLineDash(hitReached ? [] : [3, 3]);
+            }
+            ctx.moveTo(lx1, ly);
+            ctx.lineTo(segX2, ly);
+            ctx.stroke();
+
+            if (hitReached && ln.hitTimeMs) {
+              const hx = tsToPixelX(ln.hitTimeMs, candles, xAxis, barSpace);
+              if (hx >= viewLeft && hx <= viewRight) {
+                ctx.beginPath();
+                ctx.fillStyle = '#10b981';
+                ctx.arc(hx, ly, 4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 1.2;
+                ctx.stroke();
+              }
+            }
+
+            ctx.setLineDash([]);
+            ctx.fillStyle =
+              ln.kind === 'entry'
+                ? '#ffffff'
+                : ln.kind === 'sl'
+                ? '#ff9800'
+                : hitReached
+                ? '#34d399'
+                : '#6ee7b7';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = ln.kind === 'sl' ? 'top' : 'bottom';
+            ctx.fillText(
+              `${ln.kind.toUpperCase()} ${ln.price.toFixed(digits)}${hitReached ? ' ✓' : ''}`,
+              lx1 + 4,
+              ln.kind === 'sl' ? ly + 2 : ly - 2,
+            );
+          }
+        }
+
+        // Entry marker
+        const exX = tsToPixelX(ov.entry.timeMs, candles, xAxis, barSpace);
+        const exY = yAxis.convertToPixel(ov.entry.price);
+        if (exX >= viewLeft && exX <= viewRight) {
+          ctx.beginPath();
+          ctx.fillStyle = ov.box.isBuy ? '#00e676' : '#ff5252';
+          ctx.arc(exX, exY, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+
+        // Exit marker + exit reason badge — drawn ONLY once the replay clock has reached `ov.exit.timeMs`
+        if (ov.exit && clockMs >= ov.exit.timeMs) {
+          const outX = tsToPixelX(ov.exit.timeMs, candles, xAxis, barSpace);
+          const outY = yAxis.convertToPixel(ov.exit.price);
+          if (outX >= viewLeft && outX <= viewRight) {
+            ctx.beginPath();
+            ctx.fillStyle = ov.exit.isWin ? '#10b981' : '#f43f5e';
+            ctx.arc(outX, outY, 5.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+
+            const badge = `خروج: ${ov.exit.reason}`;
+            ctx.font = 'bold 10.5px "Segoe UI", Tahoma, sans-serif';
+            const tw = ctx.measureText(badge).width + 12;
+            const bx = Math.min(viewRight - tw - 4, outX + 6);
+            const by = Math.max(viewTop + 4, outY - 22);
+            ctx.fillStyle = ov.exit.isWin ? 'rgba(6, 78, 59, 0.92)' : 'rgba(136, 19, 55, 0.92)';
+            ctx.fillRect(bx, by, tw, 18);
+            ctx.strokeStyle = ov.exit.isWin ? '#34d399' : '#fb7185';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bx, by, tw, 18);
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(badge, bx + 6, by + 9);
+          }
         }
       }
 

@@ -20,6 +20,7 @@ import {
   GripVertical,
   Copy,
   Flag,
+  Crosshair,
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useChartStore } from '../store/useChartStore';
@@ -74,8 +75,27 @@ export const RightWatchlist: React.FC = () => {
   const [draggingDrawingId, setDraggingDrawingId] = useState<string | null>(null);
   const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
+  const [objContextMenu, setObjContextMenu] = useState<{
+    d: DrawingItem;
+    x: number;
+    y: number;
+  } | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const suppressClickRef = useRef(false);
+
+  useEffect(() => {
+    if (!objContextMenu) return;
+    const close = () => setObjContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [objContextMenu]);
 
   useEffect(() => {
     if (liveTick && !alertPrice) {
@@ -590,6 +610,15 @@ export const RightWatchlist: React.FC = () => {
                           bridge.selectOverlayById?.(d.id);
                         }
                       }}
+                      onDoubleClick={() => {
+                        bridge.goToOverlayById?.(d.id);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        bridge.selectOverlayById?.(d.id);
+                        setObjContextMenu({ d, x: e.clientX, y: e.clientY });
+                      }}
                       className={`group ${
                         indented ? 'pl-6 pr-3' : 'px-3'
                       } py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
@@ -599,7 +628,7 @@ export const RightWatchlist: React.FC = () => {
                           ? 'bg-[#2962ff]/15 border-l-2 border-l-[#2962ff]'
                           : 'hover:bg-[#2a2e39]/60 border-l-2 border-l-transparent'
                       }`}
-                      title="Click to select · Ctrl+Click multi-select · Drag to move into/out of a group"
+                      title="Click to select · Double-click or Right-click -> Go to · Drag to group"
                     >
                       <div className="min-w-0 flex items-center gap-1.5">
                         <GripVertical className="w-3 h-3 text-[#787b86]/60 shrink-0 cursor-grab" />
@@ -637,6 +666,13 @@ export const RightWatchlist: React.FC = () => {
                             <FolderMinus className="w-3.5 h-3.5" />
                           </button>
                         )}
+                        <button
+                          onClick={() => bridge.goToOverlayById?.(d.id)}
+                          title="Go to object on chart"
+                          className="p-1 rounded text-[#787b86] hover:text-[#38bdf8] cursor-pointer"
+                        >
+                          <Crosshair className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           onClick={() => bridge.toggleSingleOverlayLock?.(d.id)}
                           title={d.locked ? 'Unlock' : 'Lock'}
@@ -1071,6 +1107,79 @@ export const RightWatchlist: React.FC = () => {
 
       {/* TAB 4: DEDICATED FLAGPRO PANEL */}
       {rightSidebarTab === 'flagpro' && <FlagProSidebarPanel />}
+
+      {/* Floating Right-Click Context Menu for Objects Tab */}
+      {objContextMenu && (
+        <div
+          style={{
+            position: 'fixed',
+            left: Math.min(objContextMenu.x, window.innerWidth - 190),
+            top: Math.min(objContextMenu.y, window.innerHeight - 170),
+            zIndex: 9999,
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="w-44 rounded-lg bg-[#1e222d] border border-[#363a45] shadow-2xl py-1 text-[12px] text-[#d1d4dc]"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              bridge.goToOverlayById?.(objContextMenu.d.id);
+              setObjContextMenu(null);
+            }}
+            className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[#2962ff] hover:text-white text-left cursor-pointer font-semibold"
+          >
+            <Crosshair className="w-3.5 h-3.5 text-[#38bdf8]" />
+            <span>Go to (روی چارت)</span>
+          </button>
+          <div className="my-1 border-t border-[#2a2e39]" />
+          <button
+            type="button"
+            onClick={() => {
+              bridge.toggleSingleOverlayLock?.(objContextMenu.d.id);
+              setObjContextMenu(null);
+            }}
+            className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[#2a2e39] text-left cursor-pointer"
+          >
+            {objContextMenu.d.locked ? (
+              <Unlock className="w-3.5 h-3.5 text-[#f59e0b]" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-[#787b86]" />
+            )}
+            <span>{objContextMenu.d.locked ? 'Unlock' : 'Lock'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              bridge.toggleSingleOverlayVisible?.(objContextMenu.d.id);
+              setObjContextMenu(null);
+            }}
+            className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-[#2a2e39] text-left cursor-pointer"
+          >
+            {objContextMenu.d.visible ? (
+              <EyeOff className="w-3.5 h-3.5 text-[#787b86]" />
+            ) : (
+              <Eye className="w-3.5 h-3.5 text-[#2962ff]" />
+            )}
+            <span>{objContextMenu.d.visible ? 'Hide' : 'Show'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={drawingsLocked || objContextMenu.d.locked}
+            onClick={() => {
+              bridge.deleteSingleOverlay?.(objContextMenu.d.id);
+              setObjContextMenu(null);
+            }}
+            className={`w-full px-3 py-1.5 flex items-center gap-2 text-left ${
+              drawingsLocked || objContextMenu.d.locked
+                ? 'opacity-40 cursor-not-allowed'
+                : 'hover:bg-[#f23645]/20 text-[#f23645] cursor-pointer'
+            }`}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete</span>
+          </button>
+        </div>
+      )}
 
       {/* DuckDB Cache Footer */}
       <div className="px-3 py-2 border-t border-[#2a2e39] bg-[#131722]/60 flex items-center justify-between text-[11px]">

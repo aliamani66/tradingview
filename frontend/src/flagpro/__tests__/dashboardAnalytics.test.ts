@@ -1,0 +1,588 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildAntiSlFilterAudit,
+  buildChainAnalytics,
+  buildFourSlModeBattle,
+  buildPatternKingsLeaderboard,
+  buildPeriodBreakdowns,
+  buildScaleOutComparison,
+  computePortfolioSimulation,
+  DashboardMoneyConfig,
+  defaultPipValuePerStdLot,
+  resolveEffectiveRForExitModel,
+} from '../dashboard/analyticsEngine';
+import { analyzeBacktestRun } from '../dashboard/backtestAnalyzer';
+import { buildNodeTypeTable } from '../dashboard/nodeTypeTable';
+import { simulateSingleNodeTrade } from '../engine/singleNodeSim';
+import {
+  formatPickedKingsCsv,
+  isQualifiedGoldenKing,
+} from '../engine/tradeFilters';
+import { Candle } from '../../types/chart';
+import {
+  DEFAULT_FLAGPRO_SETTINGS,
+  FlagBoxItem,
+  SimulatedTradeSetup,
+  SingleSlModeOutcome,
+  StopLossMode,
+} from '../types';
+import {
+  runPassportPipeline,
+  runVisibleRolesPipeline,
+} from './fixtures/legacyPipelines';
+
+const BASE_CFG: DashboardMoneyConfig = {
+  startingBalance: 100,
+  lotSize: 0.04,
+  pipValuePerStdLot: 10,
+  commissionPerLot: 6,
+  exitModel: 'scale_out_be',
+  slModeOverride: 'atr_buffer',
+};
+
+function makeSlOutcome(
+  mode: StopLossMode,
+  isClosed: boolean,
+  exitTimeMs: number,
+  hitTP: number,
+  scaleOutAvgR: number
+): SingleSlModeOutcome {
+  return {
+    mode,
+    slPrice: 1995,
+    riskPrice: 5,
+    riskPips: 5,
+    hitTP,
+    isClosed,
+    exitTimeMs,
+    exitPrice: isClosed ? (hitTP > 0 ? 2005 : 1995) : 0,
+    standardR: isClosed ? (hitTP > 0 ? hitTP : -1) : 0,
+    scaleOutHitTP: hitTP,
+    scaleOutAvgR,
+    outcomeLabel: hitTP > 0 ? `Win_1:${hitTP}` : isClosed ? 'Loss_SL' : 'Open_Trade',
+  };
+}
+
+function makeSyntheticSetup(
+  idx: number,
+  entryTimeMs: number,
+  exitTimeMs: number,
+  hitTP: number,
+  isClosed: boolean
+): SimulatedTradeSetup {
+  const scaleOutAvgR =
+    hitTP >= 4 ? 2.5 : hitTP === 3 ? 2.0 : hitTP === 2 ? 1.25 : hitTP === 1 ? 0.25 : isClosed ? -1 : 0;
+  return {
+    id: `tr_${idx}`,
+    boxId: `box_${idx}`,
+    boxName: `Box ${idx}`,
+    roleTag: 'Origin-BU',
+    conciseRole: 'Origin-BU',
+    originSourceTfTag: 'H1',
+    tf: '5m',
+    tfTag: 'M5',
+    isBuy: true,
+    boxStartTimeMs: entryTimeMs - 600_000,
+    confirmTimeMs: entryTimeMs - 300_000,
+    entryTimeMs,
+    waitBarsToEntry: 2,
+    entryPrice: 2000,
+    slPrice: 1995,
+    risk: 5,
+    riskPips: 5,
+    spreadPips: 1.5,
+    tp1: 2005,
+    tp2: 2010,
+    tp3: 2015,
+    tp4: 2020,
+    tp1TimeMs: hitTP >= 1 ? exitTimeMs : 0,
+    tp2TimeMs: hitTP >= 2 ? exitTimeMs : 0,
+    tp3TimeMs: hitTP >= 3 ? exitTimeMs : 0,
+    tp4TimeMs: hitTP >= 4 ? exitTimeMs : 0,
+    hitTP,
+    isClosed,
+    exitTimeMs,
+    realizedR: isClosed ? (hitTP > 0 ? hitTP : -1) : 0,
+    scaleOutAvgR,
+    smartScore: 80,
+    isGoldenKing: false,
+    rejectedByChartFilter: null,
+    passesRoleFilter: true,
+    slModes: {
+      fixed_pips: makeSlOutcome('fixed_pips', isClosed, exitTimeMs, hitTP, scaleOutAvgR),
+      atr_buffer: makeSlOutcome('atr_buffer', isClosed, exitTimeMs, hitTP, scaleOutAvgR),
+      pure_atr: makeSlOutcome('pure_atr', isClosed, exitTimeMs, hitTP, scaleOutAvgR),
+      box_percent: makeSlOutcome('box_percent', isClosed, exitTimeMs, hitTP, scaleOutAvgR),
+    },
+    color: '#38bdf8',
+  };
+}
+
+/** Exact O(n^2) concurrency loop captured before Task 1 optimization. */
+function referenceConcurrency(sorted: SimulatedTradeSetup[]): {
+  max: number;
+  sum: number;
+  perTrade: number[];
+} {
+  let sumConcurrent = 0;
+  let maxConcurrent = 0;
+  const perTrade: number[] = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const s = sorted[i];
+    let concurrent = 1;
+    for (let j = 0; j < i; j++) {
+      const prev = sorted[j];
+      const prevEnd =
+        prev.exitTimeMs > prev.entryTimeMs
+          ? prev.exitTimeMs
+          : Number.MAX_SAFE_INTEGER;
+      if (prev.entryTimeMs <= s.entryTimeMs && prevEnd > s.entryTimeMs) {
+        concurrent++;
+      }
+    }
+    sumConcurrent += concurrent;
+    if (concurrent > maxConcurrent) maxConcurrent = concurrent;
+    perTrade.push(concurrent);
+  }
+
+  return { max: maxConcurrent, sum: sumConcurrent, perTrade };
+}
+
+function makeSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+function generateRandomTrades(count: number, seed = 42): SimulatedTradeSetup[] {
+  const rng = makeSeededRng(seed);
+  const baseMs = 1_700_000_000_000;
+  const trades: SimulatedTradeSetup[] = [];
+
+  for (let i = 0; i < count; i++) {
+    // Include equal entry times by quantizing buckets and occasionally reusing previous entryTimeMs
+    const reusePrev = i > 0 && rng() < 0.15;
+    const entryTimeMs = reusePrev
+      ? trades[i - 1].entryTimeMs
+      : baseMs + Math.floor(rng() * 5_000) * 60_000;
+
+    const r = rng();
+    let exitTimeMs: number;
+    let isClosed: boolean;
+    if (r < 0.12) {
+      // Never-closing / open trade (exit == 0 or exit < entry)
+      exitTimeMs = r < 0.06 ? 0 : entryTimeMs - 60_000;
+      isClosed = false;
+    } else if (r < 0.22) {
+      // exit == entry (counts as never closing per legacy rule)
+      exitTimeMs = entryTimeMs;
+      isClosed = false;
+    } else {
+      exitTimeMs = entryTimeMs + Math.floor(1 + rng() * 120) * 60_000;
+      isClosed = true;
+    }
+
+    const hitTP = isClosed ? Math.floor(rng() * 5) : 0;
+    trades.push(makeSyntheticSetup(i, entryTimeMs, exitTimeMs, hitTP, isClosed));
+  }
+
+  return trades;
+}
+
+describe('dashboardAnalytics — linear-time concurrency & backward-compatible guards', () => {
+  it('gives the same max and average concurrency as the reference on 2 000 random trades', () => {
+    const trades = generateRandomTrades(2_000, 20261201);
+    const sorted = [...trades].sort((a, b) => a.entryTimeMs - b.entryTimeMs);
+    const ref = referenceConcurrency(sorted);
+
+    const sim = computePortfolioSimulation(trades, BASE_CFG);
+    const expectedAvg = Number((ref.sum / sorted.length).toFixed(1));
+
+    expect(sim.kpis.maxConcurrent).toBe(ref.max);
+    expect(sim.kpis.avgConcurrent).toBe(expectedAvg);
+    expect(sim.curve.slice(1).map((pt) => pt.concurrentOpen)).toEqual(ref.perTrade);
+  });
+
+  it('all other kpis are unchanged on the legacy fixtures', () => {
+    const passportSnap = runPassportPipeline();
+    const visibleSnap = runVisibleRolesPipeline();
+
+    const simPassport = computePortfolioSimulation(passportSnap.allEvaluatedTrades, BASE_CFG);
+    const sortedPassport = [...passportSnap.allEvaluatedTrades].sort(
+      (a, b) => a.entryTimeMs - b.entryTimeMs
+    );
+    const refPassport = referenceConcurrency(sortedPassport);
+    expect(simPassport.kpis.maxConcurrent).toBe(refPassport.max);
+    expect(simPassport.kpis.avgConcurrent).toBe(
+      sortedPassport.length > 0
+        ? Number((refPassport.sum / sortedPassport.length).toFixed(1))
+        : 0
+    );
+
+    expect(simPassport.kpis).toEqual({
+      startingBalance: 100,
+      finalBalance: 117.56,
+      peakBalance: 117.56,
+      netProfit: 17.56,
+      netProfitPct: 17.6,
+      grossProfit: 17.56,
+      grossLoss: 0,
+      profitFactor: 99.9,
+      maxDdMoney: 0,
+      maxDdPct: 0,
+      maxEquityDdMoney: 0.04,
+      maxEquityDdPct: 0,
+      totalTrades: 1,
+      wins: 1,
+      losses: 0,
+      winRate: 100,
+      avgTradeMoney: 17.56,
+      avgTradeR: 2.5,
+      totalNetR: 2.5,
+      maxConcurrent: 1,
+      avgConcurrent: 1,
+      maxConsecLosses: 0,
+      maxConsecWins: 1,
+    });
+
+    const simVisible = computePortfolioSimulation(visibleSnap.allEvaluatedTrades, BASE_CFG);
+    const sortedVisible = [...visibleSnap.allEvaluatedTrades].sort(
+      (a, b) => a.entryTimeMs - b.entryTimeMs
+    );
+    const refVisible = referenceConcurrency(sortedVisible);
+    expect(simVisible.kpis.maxConcurrent).toBe(refVisible.max);
+    expect(simVisible.curve.slice(1).map((p) => p.concurrentOpen)).toEqual(refVisible.perTrade);
+  });
+
+  it('20 000 trades finish in under 300 ms', () => {
+    const trades = generateRandomTrades(20_000, 99);
+    // Warm up JIT once on a tiny input
+    computePortfolioSimulation(trades.slice(0, 50), BASE_CFG);
+
+    const t0 = performance.now();
+    const sim = computePortfolioSimulation(trades, BASE_CFG);
+    const elapsedMs = performance.now() - t0;
+
+    expect(sim.evaluatedTrades.length).toBe(20_000);
+    expect(elapsedMs).toBeLessThan(300);
+  });
+
+  it('handles older stored trade records missing slModes and passport without throwing', () => {
+    const rawOld = makeSyntheticSetup(1, 1_700_000_000_000, 1_700_000_600_000, 2, true);
+    const legacyRecord = {
+      ...rawOld,
+      slModes: undefined as unknown as SimulatedTradeSetup['slModes'],
+      passport: undefined,
+    };
+
+    const sim = computePortfolioSimulation([legacyRecord], BASE_CFG);
+    expect(sim.evaluatedTrades).toHaveLength(1);
+
+    const battle = buildFourSlModeBattle([legacyRecord], BASE_CFG);
+    expect(battle).toHaveLength(4);
+    expect(battle.every((b) => b.kpis.totalTrades === 0)).toBe(true);
+
+    expect(() => buildScaleOutComparison([legacyRecord], BASE_CFG)).not.toThrow();
+    expect(() => buildAntiSlFilterAudit([legacyRecord], BASE_CFG)).not.toThrow();
+    expect(() => buildPeriodBreakdowns(sim.evaluatedTrades)).not.toThrow();
+    expect(() => buildChainAnalytics(sim.evaluatedTrades)).not.toThrow();
+    expect(() => buildPatternKingsLeaderboard(sim.evaluatedTrades)).not.toThrow();
+  });
+
+  it('computes accurate effective R across all common partial-TP & break-even exit models', () => {
+    const tp2Trade = makeSyntheticSetup(1, 1_700_000_000_000, 1_700_000_600_000, 2, true);
+    const tp3Trade = makeSyntheticSetup(2, 1_700_001_000_000, 1_700_001_600_000, 3, true);
+    const tp1BeTrade = makeSyntheticSetup(3, 1_700_002_000_000, 1_700_002_600_000, 1, true);
+    const lossTrade = makeSyntheticSetup(4, 1_700_003_000_000, 1_700_003_600_000, 0, true);
+
+    const rows = buildScaleOutComparison(
+      [tp2Trade, tp3Trade, tp1BeTrade, lossTrade],
+      BASE_CFG
+    );
+    expect(rows.length).toBeGreaterThanOrEqual(10);
+
+    const byModel = Object.fromEntries(rows.map((r) => [r.model, r.kpis.totalNetR]));
+    // tp2Trade: 1.75, tp3Trade: 1.75, tp1BeTrade: 0.25, loss: -1 => 2.75
+    expect(byModel.scale_25_tp1_75_tp2).toBeCloseTo(2.75, 2);
+    // tp2Trade: 1.5, tp3Trade: 1.5, tp1BeTrade: 0.5, loss: -1 => 2.5
+    expect(byModel.scale_50_tp1_50_tp2).toBeCloseTo(2.5, 2);
+    // tp2Trade: 0.25, tp3Trade: 2.5, tp1BeTrade: 0.25, loss: -1 => 2.0
+    expect(byModel.scale_25_tp1_75_tp3).toBeCloseTo(2.0, 2);
+    // tp2Trade: 0.5, tp3Trade: 2.0, tp1BeTrade: 0.5, loss: -1 => 2.0
+    expect(byModel.scale_50_tp1_50_tp3).toBeCloseTo(2.0, 2);
+    // tp2Trade: 2.0, tp3Trade: 2.0, tp1BeTrade: 0, loss: -1 => 3.0
+    expect(byModel.be_tp1_full_tp2).toBeCloseTo(3.0, 2);
+  });
+
+  it('captures MT5-style floating Equity Drawdown when winning trades dipped near SL', () => {
+    const t = makeSyntheticSetup(1, 1_700_000_000_000, 1_700_000_600_000, 2, true);
+    t.slModes.atr_buffer.maeR = 0.85;
+    const sim = computePortfolioSimulation([t], BASE_CFG);
+
+    // Balance DD is $0 because the single trade closed in profit
+    expect(sim.kpis.maxDdMoney).toBe(0);
+    // Equity DD must reflect the 0.85R floating dip (risk = 5 pips * $10 * 0.04 = $2 => $1.70)
+    expect(sim.kpis.maxEquityDdMoney).toBeCloseTo(1.7, 2);
+    expect(sim.kpis.maxEquityDdPct).toBeCloseTo(1.7, 1);
+
+    // Curve points themselves must carry the floating equity dip & trade MAE for chart rendering
+    expect(sim.curve[1].ddMoney).toBe(0);
+    expect(sim.curve[1].floatingEquity).toBeCloseTo(98.3, 2);
+    expect(sim.curve[1].equityHwm).toBe(100);
+    expect(sim.curve[1].equityDdMoney).toBeCloseTo(1.7, 2);
+    expect(sim.curve[1].equityDdPct).toBeCloseTo(1.7, 1);
+    expect(sim.curve[1].tradeMaeMoney).toBeCloseTo(1.7, 2);
+    expect(sim.curve[1].tradeMaeR).toBeCloseTo(0.85, 2);
+  });
+
+  it('stacks concurrent open winning trades MAE onto floatingEquity curve points', () => {
+    const w1 = makeSyntheticSetup(1, 1_700_000_000_000, 1_700_000_600_000, 2, true);
+    w1.slModes.atr_buffer.maeR = 0.8;
+    const w2 = makeSyntheticSetup(2, 1_700_000_300_000, 1_700_000_900_000, 2, true);
+    w2.slModes.atr_buffer.maeR = 0.9;
+    const sim = computePortfolioSimulation([w1, w2], BASE_CFG);
+
+    // Realized balance went straight up ($0 balance DD) while overlapping trades pulled floating equity down 1.7R ($3.40)
+    expect(sim.kpis.maxDdMoney).toBe(0);
+    expect(sim.kpis.maxEquityDdMoney).toBeCloseTo(3.4, 2);
+    expect(sim.curve[2].floatingEquity).toBeCloseTo(96.6, 2);
+    expect(sim.curve[2].equityDdMoney).toBeCloseTo(3.4, 2);
+    expect(sim.curve[2].tradeMaeR).toBeCloseTo(0.9, 2);
+    expect(sim.curve[2].tradeMaeMoney).toBeCloseTo(1.8, 2);
+  });
+
+  it('does not double-count realized SL losses in floating Equity DD when trades overlap', () => {
+    const l1 = makeSyntheticSetup(1, 1_700_000_000_000, 1_700_000_600_000, 0, true);
+    const l2 = makeSyntheticSetup(2, 1_700_000_300_000, 1_700_000_900_000, 0, true);
+    const sim = computePortfolioSimulation([l1, l2], BASE_CFG);
+
+    // Two losing trades of $2 risk + $0.24 commission each = $4.48 total loss, never $6.24!
+    expect(sim.kpis.maxDdMoney).toBeCloseTo(4.48, 2);
+    expect(sim.kpis.maxEquityDdMoney).toBeCloseTo(4.48, 2);
+  });
+
+  it('uses per-TP MAE (0) and per-mode tpTimes[0] under fixed_1r even if trade later hits SL and slModeOverride differs', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    const box: FlagBoxItem = {
+      id: 'box_tp1_then_sl',
+      tf: '5m',
+      tfTag: 'M5',
+      boxName: 'M5_Test',
+      swingIdx: 1,
+      isBullish: true,
+      top: 2010,
+      bottom: 2005,
+      topPivotTimeMs: baseTs + step,
+      bottomPivotTimeMs: baseTs + 2 * step,
+      t1Ms: baseTs,
+      t2Ms: baseTs + 10 * step,
+      formationTimeMs: baseTs + 2 * step,
+      confirmationTimeMs: baseTs + 3 * step,
+      isMitigated: false,
+      baseColor: '#00e676',
+      baseWidth: 1,
+      baseStyle: 'solid',
+      isOInner: false,
+      isOInnerBull: false,
+      originSourceTfTag: '',
+      isPreIP: false,
+      isLSBull: false,
+      lsSourceTfTag: '',
+      targetIPTimeMs: 0,
+      targetIPIsHigh: false,
+      isBOFlag: false,
+      isRSBull: false,
+      rsTags: [],
+      isSwap: false,
+      isSwapBull: false,
+      swapSourceRole: '',
+      hasTradeEntered: false,
+      passesRoleFilter: true,
+      conciseRoleTag: 'Flag-BU',
+      fullChainRoleTag: 'Flag-BU',
+      displayLabel: 'M5 BU',
+      nodeTypeKey: 'M5 BU',
+      drawColor: '#00e676',
+      drawWidth: 1,
+      drawStyle: 'solid',
+      isMacro: false,
+    };
+
+    const series: Candle[] = [];
+    for (let i = 0; i < 11; i++) {
+      const ts = baseTs + i * step;
+      if (i === 4) {
+        series.push({ timestamp: ts, open: 2010, high: 2016, low: 2009.5, close: 2015, volume: 100 });
+      } else if (i === 5) {
+        series.push({ timestamp: ts, open: 2015, high: 2016, low: 2012, close: 2014, volume: 100 });
+      } else if (i === 6) {
+        series.push({ timestamp: ts, open: 2014, high: 2014, low: 2010, close: 2012, volume: 100 });
+      } else if (i === 7) {
+        // Reaches TP1 cleanly without any adverse excursion below entry (2010)
+        series.push({ timestamp: ts, open: 2012, high: 2016.5, low: 2011, close: 2016, volume: 100 });
+      } else if (i === 8) {
+        series.push({ timestamp: ts, open: 2016, high: 2016.5, low: 2011, close: 2012, volume: 100 });
+      } else if (i >= 9) {
+        // Drops below SL 2 candles after TP1
+        series.push({ timestamp: ts, open: 2012, high: 2012, low: 1990, close: 1992, volume: 100 });
+      } else {
+        series.push({ timestamp: ts, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 });
+      }
+    }
+
+    const trade = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings: { ...DEFAULT_FLAGPRO_SETTINGS, slMode: 'atr_buffer', slFixedPips: 10 },
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      spreadPriceOverride: 0,
+    });
+    expect(trade).not.toBeNull();
+
+    const resolved = resolveEffectiveRForExitModel(trade!, 'fixed_1r', 'fixed_pips');
+    expect(resolved.effectiveR).toBe(1);
+    expect(resolved.maeR).toBe(0);
+    expect(resolved.effectiveExitTimeMs).toBe(baseTs + 7 * step);
+
+    const sim = computePortfolioSimulation([trade!], {
+      ...BASE_CFG,
+      exitModel: 'fixed_1r',
+      slModeOverride: 'fixed_pips',
+    });
+    expect(sim.evaluatedTrades[0].effectiveR).toBe(1);
+    expect(sim.curve[1].tradeMaeR).toBe(0);
+    expect(sim.kpis.maxEquityDdMoney).toBe(0);
+  });
+
+  it('treats scaleOutClosed trade (isOpen=true because TP4 not hit) as closed across sim, nodeTypeTable, and analyzer', () => {
+    const t0 = 1_700_000_000_000;
+    const setup = makeSyntheticSetup(1, t0, 0, 1, false) as SimulatedTradeSetup & { isOpen?: boolean };
+    setup.isOpen = true;
+    setup.nodeTypeKey = 'M5 Origin(H4) BU';
+    setup.slModes.atr_buffer = {
+      ...setup.slModes.atr_buffer,
+      hitTP: 1,
+      isClosed: false,
+      exitTimeMs: 0,
+      scaleOutHitTP: 1,
+      scaleOutAvgR: 0.25,
+      scaleOutClosed: true,
+      scaleOutExitTimeMs: t0 + 600_000,
+    };
+
+    const sim = computePortfolioSimulation([setup], BASE_CFG);
+    expect(sim.evaluatedTrades[0].isClosed).toBe(true);
+    expect(sim.evaluatedTrades[0].exitTimeMs).toBe(t0 + 600_000);
+    expect(sim.kpis.wins).toBe(1);
+
+    const rows = buildNodeTypeTable(sim.evaluatedTrades, { minSample: 1 });
+    expect(rows[0].total).toBe(1);
+    expect(rows[0].open).toBe(0);
+
+    const analysis = analyzeBacktestRun({
+      trades: sim.evaluatedTrades,
+      minTimeMs: t0,
+      maxTimeMs: t0 + 1_200_000,
+      minSample: 1,
+      grouping: 'exact',
+    });
+    expect(analysis.totalClosed).toBe(1);
+    expect(analysis.totalOpen).toBe(0);
+  });
+
+  it('does not deduct commission from closed balance or grossLoss for truly open trades', () => {
+    const t0 = 1_700_000_000_000;
+    const openSetup = makeSyntheticSetup(1, t0, 0, 0, false);
+    const sim = computePortfolioSimulation([openSetup], BASE_CFG);
+
+    expect(sim.evaluatedTrades[0].isClosed).toBe(false);
+    expect(sim.kpis.finalBalance).toBe(100);
+    expect(sim.kpis.grossLoss).toBe(0);
+    expect(sim.kpis.netProfit).toBe(0);
+  });
+
+  it('uses resolved.effectiveExitTimeMs in openExitHeap for concurrent open trade count', () => {
+    const t0 = 1_700_000_000_000;
+    const tr1 = makeSyntheticSetup(1, t0, t0 + 6_000_000, 1, true);
+    tr1.slModes.atr_buffer = {
+      ...tr1.slModes.atr_buffer,
+      scaleOutHitTP: 1,
+      scaleOutAvgR: 0.25,
+      scaleOutClosed: true,
+      scaleOutExitTimeMs: t0 + 600_000, // Closed on scale_out_be at +10m, long before +100m
+    };
+    const tr2 = makeSyntheticSetup(2, t0 + 3_000_000, t0 + 4_000_000, 1, true);
+    tr2.slModes.atr_buffer = {
+      ...tr2.slModes.atr_buffer,
+      scaleOutHitTP: 1,
+      scaleOutAvgR: 0.25,
+      scaleOutClosed: true,
+      scaleOutExitTimeMs: t0 + 3_600_000,
+    };
+
+    const sim = computePortfolioSimulation([tr1, tr2], BASE_CFG);
+    expect(sim.kpis.maxConcurrent).toBe(1);
+    expect(sim.curve[2].concurrentOpen).toBe(1);
+  });
+
+  it('does not clamp riskPips at 60 and computes symbol-aware defaultPipValuePerStdLot', () => {
+    const t0 = 1_700_000_000_000;
+    const wideStop = makeSyntheticSetup(1, t0, t0 + 600_000, 0, true);
+    wideStop.riskPips = 120;
+    wideStop.slModes.atr_buffer.riskPips = 120;
+
+    const sim = computePortfolioSimulation([wideStop], {
+      ...BASE_CFG,
+      lotSize: 0.04,
+      pipValuePerStdLot: 10,
+      commissionPerLot: 0,
+    });
+
+    expect(sim.evaluatedTrades[0].riskMoney).toBe(48);
+    expect(sim.evaluatedTrades[0].netMoney).toBe(-48);
+
+    expect(defaultPipValuePerStdLot('XAUUSD')).toBe(10);
+    expect(defaultPipValuePerStdLot('EURUSD')).toBe(10);
+    expect(defaultPipValuePerStdLot('USDJPY')).toBe(6.7);
+    expect(defaultPipValuePerStdLot('BTCUSD')).toBe(1);
+    expect(defaultPipValuePerStdLot('NAS100')).toBe(1);
+    expect(defaultPipValuePerStdLot('US30')).toBe(1);
+    expect(defaultPipValuePerStdLot('SPX500')).toBe(1);
+  });
+
+  it('matches new nodeTypeKey allowedKingsCsv exactly in isQualifiedGoldenKing and never produces undefined|...', () => {
+    const csv = formatPickedKingsCsv(['M5 Origin(H4) BU', 'M15 S-Origin BE']);
+    expect(csv).toBe('M5 Origin(H4) BU, M15 S-Origin BE');
+    expect(csv).not.toContain('undefined|');
+    expect(formatPickedKingsCsv(['M5 | Origin-BU'])).toBe('Origin-BU|M5');
+
+    const settings = {
+      ...DEFAULT_FLAGPRO_SETTINGS,
+      onlyTradeKings: true,
+      allowedKingsCsv: csv,
+    };
+
+    expect(
+      isQualifiedGoldenKing('5m', 'Origin-BU', settings, 'M5 Origin(H4) BU')
+    ).toBe(true);
+    expect(
+      isQualifiedGoldenKing('15m', 'S-Origin-BE', settings, 'M15 S-Origin BE')
+    ).toBe(true);
+    expect(
+      isQualifiedGoldenKing('5m', 'Origin-BU', settings, 'M5 Origin(H1) BU')
+    ).toBe(false);
+    expect(
+      isQualifiedGoldenKing('15m', 'Flag-BU', settings, 'M15 Flag BU')
+    ).toBe(false);
+  });
+});

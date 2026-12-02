@@ -112,11 +112,9 @@ const LEGACY_ROLES_TEST7: Record<string, [string, string]> = {
   '5m|1700466200000': ['FTR-BU', 'FTR-BU'],
 };
 // `<boxId>|<roleTag>|<isBuy>|<hitTP>|<realizedR>` of every evaluated trade in the test-7 pipeline.
-const LEGACY_TRADES_TEST7 = [
-  '15m_1700379900_1700383500_3|Origin(H4)-BU|true|2|2',
-  '15m_1700540100_1700543700_6|Flag-BE|false|3|3',
-  '5m_1700380100_1700384300_3|Origin(H4)-BU|true|2|2',
-  '5m_1700540600_1700544500_6|Flag-BE|false|3|3',
+// After Task 2 (`didDepart` requires `minDeparturePrice`), the linear trend in test-7 never pulls back after real departure.
+const LEGACY_TRADES_TEST7: string[] = [
+  '5m_ftr_be_1700582900000_1700608100000|FTR-BE|false|4|4',
 ];
 
 function roleMap(boxes: FlagBoxItem[]): Record<string, [string, string]> {
@@ -209,6 +207,7 @@ describe('FlagPro structured node identity', () => {
         if (b.identity) {
           expect(b.displayLabel.endsWith(b.identity.isBullish ? ' BU' : ' BE')).toBe(true);
           expect(b.nodeTypeKey).toBe(formatNodeName(b.identity, { showRefTf: true }));
+          expect(resolveTradeDirection(b, snap.activeSettings)).toBe(b.isBullish);
         } else {
           expect(b.rsTags).toContain('FTR'); // FTR boxes keep the label made by the reaction engine
           expect(b.displayLabel).toMatch(/ FTR B[UE]$/);
@@ -245,12 +244,17 @@ describe('FlagPro structured node identity', () => {
     const origin = snap.boxes.find((b) => b.tf === '5m' && b.isOInner && b.isOInnerBull)!;
     expect(origin).toBeTruthy();
     const { chartCandles, mtfCandles, settings } = passportInputs();
+    // Inject a pullback to origin.top right after real departure (>= minDeparturePrice) so the own-direction test enters
+    const pullbackIdx = chartCandles.findIndex((c) => c.timestamp >= 1700408600000);
+    const candlesWithPullback = chartCandles.map((c, idx) =>
+      idx === pullbackIdx ? { ...c, low: origin.top - 0.3 } : c
+    );
     const simulate = (enableOInner: boolean) =>
       simulateFlagProTrades({
         // Origin direction (bearish) opposite to the box's own direction (bullish)
         boxes: [{ ...origin, isOInnerBull: false, isBullish: true }],
         indepPivots: snap.independentPivots,
-        chartCandles,
+        chartCandles: candlesWithPullback,
         mtfCandles,
         settings: { ...settings, enableOInner },
         pointSize: snap.pointSize,

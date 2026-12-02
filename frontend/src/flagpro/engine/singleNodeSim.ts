@@ -1,0 +1,618 @@
+import { Candle } from '../../types/chart';
+import {
+  FLAGPRO_TF_SECONDS,
+  FlagBoxItem,
+  FlagProSettings,
+  SimulatedTradeSetup,
+  SingleSlModeOutcome,
+  STOP_LOSS_MODES_ORDER,
+  StopLossMode,
+} from '../types';
+import { buildNodeIdentity } from './nodeIdentity';
+import { findBarIndexMs } from './pivotTimeMapper';
+import {
+  calculateSmartSetupScore,
+  evaluateSetupFilterRejection,
+  isQualifiedGoldenKing,
+  TRADE_FILTERS_ACTIVE,
+} from './tradeFilters';
+import {
+  calculateSetupStopLoss,
+  getDistinctTradeColor,
+} from './tradeStopLoss';
+
+export function resolveSimulationRoleTag(box: FlagBoxItem): string {
+  if (box.isSwap && box.swapSourceRole) {
+    return `S-${box.swapSourceRole}`;
+  }
+  return box.fullChainRoleTag || (box.isBullish ? 'Flag-BU' : 'Flag-BE');
+}
+
+/**
+ * Simulates a single SL mode for BOTH:
+ * 1. Standard Fixed-SL outcome (`hitTP`, `standardR`)
+ * 2. 4-Tranche Scale-Out (`0.04` lot = 4 x 0.01) WITH Break-Even trailing
+ *    (`TP1 -> SL=Entry`, `TP2 -> SL=TP1`, `TP3 -> SL=TP2`) matching `Flag_TradeExport.mqh`!
+ */
+export type TrackTrailPolicy = 'fixed' | 'scale_out' | 'be_only';
+
+function simulateSlTrack(p: {
+  policy: TrackTrailPolicy;
+  isBuy: boolean;
+  entryPrice: number;
+  slPrice: number;
+  safeRisk: number;
+  tps: [number, number, number, number];
+  exitSeries: Candle[];
+  exitStartIdx: number;
+  pointSize: number;
+  fallbackSpread: number;
+  hasSpreadOverride: boolean;
+  fixedOverrideSpread: number;
+}): {
+  hitTP: number;
+  closed: boolean;
+  stoppedOut: boolean;
+  exitTimeMs: number;
+  exitPrice: number;
+  maeR: number;
+  maeTimeMs: number;
+  tpTimes: [number, number, number, number];
+  maeBeforeTp: [number, number, number, number];
+} {
+  const {
+    policy,
+    isBuy,
+    entryPrice,
+    slPrice,
+    safeRisk,
+    tps,
+    exitSeries,
+    exitStartIdx,
+    pointSize,
+    fallbackSpread,
+    hasSpreadOverride,
+    fixedOverrideSpread,
+  } = p;
+
+  let hitTP = 0;
+  let trailingSl = slPrice;
+  let closed = false;
+  let stoppedOut = false;
+  let exitTimeMs = 0;
+  let exitPrice = exitSeries[exitSeries.length - 1]?.close ?? entryPrice;
+  let maxAdverseR = 0;
+  let maeTimeMs = 0;
+  const tpTimes: [number, number, number, number] = [0, 0, 0, 0];
+  const maeBeforeTp: [number, number, number, number] = [0, 0, 0, 0];
+
+  for (let m = exitStartIdx; m < exitSeries.length; m++) {
+    const bar = exitSeries[m];
+    const sp = isBuy
+      ? 0
+      : hasSpreadOverride
+      ? fixedOverrideSpread
+      : bar.spread && bar.spread > 0
+      ? bar.spread * pointSize
+      : fallbackSpread;
+
+    const hitStop = isBuy
+      ? bar.low <= trailingSl
+      : bar.high + sp >= trailingSl;
+
+    if (hitStop) {
+      closed = true;
+      stoppedOut = true;
+      exitTimeMs = bar.timestamp;
+      exitPrice = trailingSl;
+      if (hitTP === 0 && 1 > maxAdverseR) {
+        maxAdverseR = 1;
+        maeTimeMs = bar.timestamp;
+      }
+      break;
+    }
+
+    if (hitTP === 0 || policy === 'fixed') {
+      const adv = isBuy
+        ? Math.max(0, Math.min(1, (entryPrice - bar.low) / safeRisk))
+        : Math.max(0, Math.min(1, (bar.high + sp - entryPrice) / safeRisk));
+      if (adv > maxAdverseR) {
+        maxAdverseR = adv;
+        maeTimeMs = bar.timestamp;
+      }
+    }
+
+    for (let t = hitTP; t < 4; t++) {
+      const reached = isBuy ? bar.high >= tps[t] : bar.low + sp <= tps[t];
+      if (!reached) continue;
+      hitTP = t + 1;
+      tpTimes[t] = bar.timestamp;
+      maeBeforeTp[t] = Number(maxAdverseR.toFixed(3));
+      if (policy === 'be_only') {
+        if (hitTP >= 1) trailingSl = entryPrice;
+      } else if (policy === 'scale_out') {
+        if (hitTP === 1) trailingSl = entryPrice;
+        else if (hitTP === 2) trailingSl = tps[0];
+        else if (hitTP === 3) trailingSl = tps[1];
+      }
+    }
+
+    if (hitTP === 4) {
+      closed = true;
+      exitTimeMs = bar.timestamp;
+      exitPrice = tps[3];
+      break;
+    }
+  }
+
+  return {
+    hitTP,
+    closed,
+    stoppedOut,
+    exitTimeMs,
+    exitPrice,
+    maeR: Number(maxAdverseR.toFixed(3)),
+    maeTimeMs,
+    tpTimes,
+    maeBeforeTp,
+  };
+}
+
+export function simulateSingleModeLifecycle(params: {
+  mode: StopLossMode;
+  isBuy: boolean;
+  entryPrice: number;
+  slPrice: number;
+  risk: number;
+  riskPips: number;
+  exitSeries: Candle[];
+  exitStartIdx: number;
+  pointSize: number;
+  fallbackSpread: number;
+  spreadPriceOverride?: number;
+}): {
+  outcome: SingleSlModeOutcome;
+  tpTimes: [number, number, number, number];
+} {
+  const {
+    mode,
+    isBuy,
+    entryPrice,
+    slPrice,
+    risk,
+    riskPips,
+    exitSeries,
+    exitStartIdx,
+    pointSize,
+    fallbackSpread,
+    spreadPriceOverride,
+  } = params;
+
+  const hasSpreadOverride = spreadPriceOverride !== undefined;
+  const fixedOverrideSpread = hasSpreadOverride ? Math.max(0, spreadPriceOverride) : 0;
+
+  const tps: [number, number, number, number] = [
+    isBuy ? entryPrice + risk * 1 : entryPrice - risk * 1,
+    isBuy ? entryPrice + risk * 2 : entryPrice - risk * 2,
+    isBuy ? entryPrice + risk * 3 : entryPrice - risk * 3,
+    isBuy ? entryPrice + risk * 4 : entryPrice - risk * 4,
+  ];
+  const safeRisk = Math.max(pointSize, risk);
+
+  const trackOpts = {
+    isBuy,
+    entryPrice,
+    slPrice,
+    safeRisk,
+    tps,
+    exitSeries,
+    exitStartIdx,
+    pointSize,
+    fallbackSpread,
+    hasSpreadOverride,
+    fixedOverrideSpread,
+  };
+
+  const fixed = simulateSlTrack({ ...trackOpts, policy: 'fixed' });
+  const scale = simulateSlTrack({ ...trackOpts, policy: 'scale_out' });
+  const beOnly = simulateSlTrack({ ...trackOpts, policy: 'be_only' });
+
+  let scaleOutAvgR = 0;
+  if (scale.hitTP === 4) scaleOutAvgR = 2.5;
+  else if (scale.hitTP === 3) scaleOutAvgR = 2.0;
+  else if (scale.hitTP === 2) scaleOutAvgR = 1.25;
+  else if (scale.hitTP === 1) scaleOutAvgR = 0.25;
+  else if (scale.closed) scaleOutAvgR = -1.0;
+  else scaleOutAvgR = 0;
+
+  const standardR = fixed.stoppedOut ? -1 : fixed.hitTP === 4 ? 4 : 0;
+
+  let outcomeLabel = 'Open_Trade';
+  if (scale.hitTP === 4) outcomeLabel = 'Win_1:4';
+  else if (scale.hitTP === 3) outcomeLabel = 'Win_1:3';
+  else if (scale.hitTP === 2) outcomeLabel = 'Win_1:2';
+  else if (scale.hitTP === 1) outcomeLabel = 'Win_1:1';
+  else if (scale.closed || fixed.closed) outcomeLabel = 'Loss_SL';
+
+  return {
+    outcome: {
+      mode,
+      slPrice,
+      riskPrice: risk,
+      riskPips: Number(riskPips.toFixed(1)),
+      hitTP: fixed.hitTP,
+      isClosed: fixed.closed,
+      exitTimeMs: fixed.exitTimeMs,
+      exitPrice: fixed.exitPrice,
+      standardR,
+      scaleOutHitTP: scale.hitTP,
+      scaleOutAvgR,
+      outcomeLabel,
+      maeR: fixed.maeR,
+      maeTimeMs: fixed.maeTimeMs,
+      scaleOutClosed: scale.closed,
+      scaleOutExitTimeMs: scale.exitTimeMs,
+      scaleOutMaeR: scale.maeR,
+      beOnlyHitTP: beOnly.hitTP,
+      beOnlyClosed: beOnly.closed,
+      beOnlyExitTimeMs: beOnly.exitTimeMs,
+      beOnlyMaeR: beOnly.maeR,
+      tpTimes: fixed.tpTimes,
+      maeBeforeTp: fixed.maeBeforeTp,
+      stoppedOut: fixed.stoppedOut,
+    },
+    tpTimes: fixed.tpTimes,
+  };
+}
+
+export interface SingleNodeSimParams {
+  box: FlagBoxItem;
+  isBuy: boolean;
+  originAnchorPrice: number; // 0 when none
+  entrySeries: Candle[]; // candles used for the pattern high/low and the entry scan
+  exitSeries: Candle[]; // candles used for exits (1m when available)
+  atrSeries: Candle[]; // box timeframe candles for ATR-based stops
+  settings: FlagProSettings;
+  pointSize: number;
+  pipSize: number;
+  digits: number;
+  searchStartTimeMs?: number; // entry scan starts at max(confirmation time, this); all waiting limits count from there
+  searchEndTimeMs?: number; // an entry at or after this time is not taken
+  spreadPriceOverride?: number; // when set, used for every bar instead of candle spread / estimatedSpreadPips
+  colorIndex?: number; // optional index for uniqueTradeColors on live chart
+}
+
+function findFirstBarAtOrAfter(candles: Candle[], targetTsMs: number): number {
+  let lo = 0;
+  let hi = candles.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].timestamp < targetTsMs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Shared single-node trade simulation logic used by both the live chart simulator
+ * (`simulateFlagProTrades`) and the walk-forward backtest (`simulateTimelineTrades`).
+ */
+export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeSetup | null {
+  const {
+    box,
+    isBuy,
+    originAnchorPrice,
+    entrySeries,
+    exitSeries,
+    atrSeries,
+    settings,
+    pointSize,
+    pipSize,
+    digits,
+    searchStartTimeMs,
+    searchEndTimeMs,
+    spreadPriceOverride,
+    colorIndex = 0,
+  } = p;
+
+  if (entrySeries.length < 5) return null;
+
+  const safePip = pipSize > 0 ? pipSize : pointSize * 10;
+  const fallbackSpread = Math.max(0, settings.estimatedSpreadPips * safePip);
+  const hasSpreadOverride = spreadPriceOverride !== undefined;
+  const fixedOverrideSpread = hasSpreadOverride ? Math.max(0, spreadPriceOverride) : 0;
+
+  const role = resolveSimulationRoleTag(box);
+  const isGoldenKing = isQualifiedGoldenKing(
+    box.tf,
+    role,
+    settings,
+    box.nodeTypeKey || box.displayLabel
+  );
+
+  const bStartIdx = Math.max(0, findBarIndexMs(entrySeries, box.t1Ms));
+  const formEndMs = box.formationTimeMs > 0 ? box.formationTimeMs : box.t1Ms;
+  const bEndIdx = Math.max(bStartIdx, findBarIndexMs(entrySeries, formEndMs));
+
+  let patternHigh = box.top;
+  let patternLow = box.bottom;
+
+  if (box.isOInner && originAnchorPrice > 0) {
+    if (originAnchorPrice > patternHigh) patternHigh = originAnchorPrice;
+    if (originAnchorPrice < patternLow) patternLow = originAnchorPrice;
+  }
+
+  for (let ck = bStartIdx; ck <= bEndIdx && ck < entrySeries.length; ck++) {
+    if (entrySeries[ck].high > patternHigh) patternHigh = entrySeries[ck].high;
+    if (entrySeries[ck].low < patternLow) patternLow = entrySeries[ck].low;
+  }
+
+  const boxHeight = Math.abs(box.top - box.bottom);
+  const entryPrice = isBuy ? box.top : box.bottom;
+  const effectiveAtrSeries = atrSeries.length > 0 ? atrSeries : entrySeries;
+
+  const activeSlPrice = calculateSetupStopLoss({
+    isBuy,
+    entryPrice,
+    patternHigh,
+    patternLow,
+    boxHeight,
+    evalTimeMs: formEndMs,
+    atrCandles: effectiveAtrSeries,
+    settings,
+    pipSize: safePip,
+    pointSize,
+    digits,
+  });
+
+  const activeRisk = Math.max(pointSize * 2, Math.abs(entryPrice - activeSlPrice));
+  const activeRiskPips = activeRisk / safePip;
+
+  const tfMs = FLAGPRO_TF_SECONDS[box.tf] * 1000;
+  const baseTimeMs = formEndMs;
+  let confirmTimeMs = box.confirmationTimeMs;
+  if (confirmTimeMs <= 0 || confirmTimeMs < baseTimeMs) {
+    confirmTimeMs = baseTimeMs;
+  }
+
+  let confirmIdx = findBarIndexMs(entrySeries, confirmTimeMs);
+  if (confirmIdx < 0) confirmIdx = bEndIdx;
+
+  const waitAnchorMs =
+    searchStartTimeMs !== undefined ? Math.max(confirmTimeMs, searchStartTimeMs) : confirmTimeMs;
+
+  let scanStartIdx = confirmIdx;
+  if (searchStartTimeMs !== undefined && searchStartTimeMs > confirmTimeMs) {
+    scanStartIdx = findFirstBarAtOrAfter(entrySeries, waitAnchorMs);
+    if (scanStartIdx >= entrySeries.length) return null;
+  }
+
+  const minDeparturePrice = isBuy
+    ? entryPrice + boxHeight * 0.15
+    : entryPrice - boxHeight * 0.15;
+
+  let isEntered = false;
+  let entryBarIdx = -1;
+  let departedBar = -1;
+  let entryTimeMs = 0;
+  let entryBarSpread = hasSpreadOverride ? fixedOverrideSpread : fallbackSpread;
+  let entrySpreadPips = hasSpreadOverride
+    ? Number((fixedOverrideSpread / safePip).toFixed(2))
+    : settings.estimatedSpreadPips;
+  const maxBoxTimeMs = waitAnchorMs + tfMs * 60;
+
+  const boxBreakTs =
+    box.isMitigated && box.mitigationTimeMs && box.mitigationTimeMs > 0
+      ? box.mitigationTimeMs
+      : 0;
+
+  for (let k = scanStartIdx; k < entrySeries.length; k++) {
+    const c = entrySeries[k];
+    if (searchStartTimeMs !== undefined && c.timestamp < searchStartTimeMs) continue;
+    if (searchEndTimeMs !== undefined && c.timestamp >= searchEndTimeMs) break;
+    if (boxBreakTs > 0 && c.timestamp > boxBreakTs) break;
+    if (departedBar < 0 && c.timestamp > maxBoxTimeMs) break;
+
+    const barSpread = hasSpreadOverride
+      ? fixedOverrideSpread
+      : c.spread && c.spread > 0
+      ? c.spread * pointSize
+      : fallbackSpread;
+
+    if (departedBar < 0) {
+      if (k > bEndIdx) {
+        if (isBuy && c.low <= activeSlPrice) break;
+        if (!isBuy && c.high + barSpread >= activeSlPrice) break;
+        if (
+          c.timestamp > confirmTimeMs &&
+          (isBuy ? c.low < box.bottom : c.high > box.top)
+        ) {
+          break;
+        }
+      }
+
+      const didDepart = isBuy
+        ? c.high >= minDeparturePrice
+        : c.low <= minDeparturePrice;
+
+      if (didDepart) {
+        departedBar = k;
+      } else if (c.timestamp > waitAnchorMs + tfMs * 40) {
+        break;
+      }
+    } else {
+      const touchedEntry = isBuy
+        ? c.low + barSpread <= entryPrice
+        : c.high >= entryPrice;
+
+      if (touchedEntry) {
+        isEntered = true;
+        entryBarIdx = k;
+        entryTimeMs = c.timestamp;
+        entryBarSpread = barSpread;
+        entrySpreadPips = Number((barSpread / safePip).toFixed(2));
+        break;
+      }
+
+      if (isBuy && (c.low <= activeSlPrice || c.low < box.bottom)) break;
+      if (!isBuy && (c.high + barSpread >= activeSlPrice || c.high > box.top)) break;
+
+      const maxLimitMs =
+        entrySeries[departedBar].timestamp +
+        tfMs * Math.max(5, settings.limitExpirationBars);
+      if (c.timestamp > maxLimitMs) break;
+    }
+  }
+
+  if (!isEntered || entryBarIdx < 0) return null;
+
+  const waitBarsToEntry = Math.max(
+    1,
+    Math.round((entryTimeMs - waitAnchorMs) / Math.max(60_000, tfMs))
+  );
+
+  const effectiveExitSeries =
+    exitSeries.length > 2 && entryTimeMs >= exitSeries[0].timestamp
+      ? exitSeries
+      : entrySeries;
+
+  const exitStartIdx = Math.max(0, findBarIndexMs(effectiveExitSeries, entryTimeMs) + 1);
+
+  const slModesMap = {} as Record<StopLossMode, SingleSlModeOutcome>;
+  let activeTpTimes: [number, number, number, number] = [0, 0, 0, 0];
+
+  for (const mode of STOP_LOSS_MODES_ORDER) {
+    const mSl =
+      mode === settings.slMode
+        ? activeSlPrice
+        : calculateSetupStopLoss({
+            isBuy,
+            entryPrice,
+            patternHigh,
+            patternLow,
+            boxHeight,
+            evalTimeMs: formEndMs,
+            atrCandles: effectiveAtrSeries,
+            settings,
+            pipSize: safePip,
+            pointSize,
+            digits,
+            overrideMode: mode,
+          });
+    const mRisk = Math.max(pointSize * 2, Math.abs(entryPrice - mSl));
+    const mRiskPips = mRisk / safePip;
+    const entryBar = entrySeries[entryBarIdx];
+    const entryBarHitSl = isBuy
+      ? entryBar.low <= mSl
+      : entryBar.high + entryBarSpread >= mSl;
+    if (entryBarHitSl) {
+      slModesMap[mode] = {
+        mode,
+        slPrice: mSl,
+        riskPrice: mRisk,
+        riskPips: Number(mRiskPips.toFixed(1)),
+        hitTP: 0,
+        isClosed: true,
+        exitTimeMs: entryTimeMs,
+        exitPrice: mSl,
+        standardR: -1,
+        scaleOutHitTP: 0,
+        scaleOutAvgR: -1,
+        outcomeLabel: 'Loss_SL',
+        maeR: 1,
+        maeTimeMs: entryTimeMs,
+        scaleOutClosed: true,
+        scaleOutExitTimeMs: entryTimeMs,
+        scaleOutMaeR: 1,
+        beOnlyHitTP: 0,
+        beOnlyClosed: true,
+        beOnlyExitTimeMs: entryTimeMs,
+        beOnlyMaeR: 1,
+        tpTimes: [0, 0, 0, 0],
+        maeBeforeTp: [0, 0, 0, 0],
+        stoppedOut: true,
+      };
+      if (mode === settings.slMode) {
+        activeTpTimes = [0, 0, 0, 0];
+      }
+      continue;
+    }
+    const sim = simulateSingleModeLifecycle({
+      mode,
+      isBuy,
+      entryPrice,
+      slPrice: mSl,
+      risk: mRisk,
+      riskPips: mRiskPips,
+      exitSeries: effectiveExitSeries,
+      exitStartIdx,
+      pointSize,
+      fallbackSpread,
+      spreadPriceOverride,
+    });
+    slModesMap[mode] = sim.outcome;
+    if (mode === settings.slMode) {
+      activeTpTimes = sim.tpTimes;
+    }
+  }
+
+  const activeOutcome = slModesMap[settings.slMode];
+
+  let rejectedReason = evaluateSetupFilterRejection(
+    role,
+    entryTimeMs,
+    activeRiskPips,
+    settings
+  );
+  if (TRADE_FILTERS_ACTIVE && !rejectedReason && settings.onlyTradeKings && !isGoldenKing) {
+    rejectedReason = 'خارج از لیست سلاطین برگزیده (Kings Only)';
+  }
+
+  return {
+    id: `tr_${box.id}_${entryTimeMs}`,
+    boxId: box.id,
+    boxName: box.boxName,
+    roleTag: role,
+    conciseRole: box.conciseRoleTag,
+    originSourceTfTag: box.originSourceTfTag,
+    tf: box.tf,
+    tfTag: box.tfTag,
+    isBuy,
+    boxStartTimeMs: box.t1Ms,
+    confirmTimeMs,
+    entryTimeMs,
+    waitBarsToEntry,
+    entryPrice,
+    slPrice: activeSlPrice,
+    risk: activeRisk,
+    riskPips: Number(activeRiskPips.toFixed(1)),
+    spreadPips: entrySpreadPips,
+    tp1: isBuy ? entryPrice + activeRisk * 1 : entryPrice - activeRisk * 1,
+    tp2: isBuy ? entryPrice + activeRisk * 2 : entryPrice - activeRisk * 2,
+    tp3: isBuy ? entryPrice + activeRisk * 3 : entryPrice - activeRisk * 3,
+    tp4: isBuy ? entryPrice + activeRisk * 4 : entryPrice - activeRisk * 4,
+    tp1TimeMs: activeTpTimes[0],
+    tp2TimeMs: activeTpTimes[1],
+    tp3TimeMs: activeTpTimes[2],
+    tp4TimeMs: activeTpTimes[3],
+    hitTP: activeOutcome.hitTP,
+    isClosed: activeOutcome.isClosed,
+    exitTimeMs: activeOutcome.exitTimeMs,
+    realizedR: activeOutcome.standardR,
+    scaleOutAvgR: activeOutcome.scaleOutAvgR,
+    smartScore: calculateSmartSetupScore(role, entryTimeMs, activeRiskPips),
+    isGoldenKing,
+    rejectedByChartFilter: rejectedReason,
+    passesRoleFilter: box.passesRoleFilter,
+    nodeName: box.displayLabel,
+    nodeTypeKey: box.nodeTypeKey ?? box.displayLabel,
+    identity: box.identity ?? buildNodeIdentity(box, settings),
+    slModes: slModesMap,
+    passport: box.passport,
+    color: settings.uniqueTradeColors
+      ? getDistinctTradeColor(colorIndex)
+      : isBuy
+      ? '#00e676'
+      : '#ff5252',
+  };
+}

@@ -56,4 +56,51 @@ describe('reloadReplayForTimeframe', () => {
     expect(st.replay.cutIndex).toBe(1499);
     expect(api.getCandles).toHaveBeenCalledWith('XAUUSD', '15m', 1500, ANCHOR);
   });
+
+  it('fetches back to visible right-edge timestamp on LTF switch and scrolls back to it', async () => {
+    const { useChartStore } = await import('../useChartStore');
+    const { api } = await import('../../services/api');
+
+    const M1 = 60_000;
+    const viewedTs = ANCHOR - 2000 * M1; // Older than initial 1,500 1m bars!
+    const recent1m = Array.from({ length: 1500 }, (_, i) => bar(ANCHOR - (1500 - i) * M1));
+    const older1m = Array.from({ length: 1000 }, (_, i) => bar(ANCHOR - (2500 - i) * M1));
+    const win1m = [
+      ...Array.from({ length: 60 }, (_, i) => bar(ANCHOR - (60 - i) * M1)),
+      ...Array.from({ length: 200 }, (_, i) => bar(ANCHOR + i * M1)),
+    ];
+
+    (api.getCandles as any).mockImplementation(async (_sym: string, _tf: string, _lim: number, beforeTs?: number) => {
+      if (beforeTs && beforeTs <= recent1m[0].timestamp) {
+        return { candles: older1m, has_more: true };
+      }
+      return { candles: recent1m, has_more: true };
+    });
+    (api.getCandlesWindow as any).mockResolvedValueOnce({ candles: win1m, has_more: true });
+
+    const scrollToTimestamp = vi.fn();
+    useChartStore.setState((s) => ({
+      symbol: 'XAUUSD',
+      timeframe: '1m',
+      bridge: {
+        ...s.bridge,
+        getVisibleRightTimestamp: () => viewedTs,
+        scrollToTimestamp,
+      },
+      replay: {
+        ...s.replay,
+        isActive: true,
+        isSelectingCut: false,
+        stepTimeframe: '1m',
+        replayTimeMs: ANCHOR,
+      },
+    }));
+
+    await useChartStore.getState().reloadReplayForTimeframe('1m');
+
+    const st = useChartStore.getState();
+    expect(st.candles[0].timestamp).toBeLessThanOrEqual(viewedTs);
+    expect(st.candles[st.candles.length - 1].timestamp + M1).toBeLessThanOrEqual(ANCHOR);
+    expect(scrollToTimestamp).toHaveBeenCalledWith(viewedTs);
+  });
 });

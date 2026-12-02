@@ -1,0 +1,1401 @@
+import {
+  SimulatedTradeSetup,
+  STOP_LOSS_MODES_ORDER,
+  StopLossMode,
+} from '../types';
+import {
+  computePortfolioSimulation,
+  DashboardMoneyConfig,
+  EvaluatedMoneyTrade,
+  EXIT_STRATEGY_MODELS,
+  ExitStrategyModel,
+  resolveEffectiveRForExitModel,
+} from './analyticsEngine';
+import {
+  buildNodeTypeTable,
+  buildTimeframeSummary,
+  isTradeStillOpen,
+  NodeGroupingMode,
+  NodeTypeRow,
+  nodeTypeKeyOf,
+  splitTimeMs,
+  TimeframeSummaryRow,
+} from './nodeTypeTable';
+import { buildMouthDpTable, MouthDpRow } from './mouthDpTable';
+
+export type MarketSessionId =
+  | 'all_24h'
+  | 'no_rollover'
+  | 'london_ny'
+  | 'london_overlap'
+  | 'overlap_ny'
+  | 'peak_overlap';
+
+export interface MarketSessionPreset {
+  id: MarketSessionId;
+  titleFa: string;
+  iranRangeFa: string;
+  hoursUtc: number[];
+}
+
+const rangeHours = (from: number, to: number): number[] =>
+  Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+export const MARKET_SESSION_PRESETS: MarketSessionPreset[] = [
+  {
+    id: 'all_24h',
+    titleFa: 'همه ۲۴ ساعت شبانه‌روز',
+    iranRangeFa: 'کل شبانه‌روز',
+    hoursUtc: rangeHours(0, 23),
+  },
+  {
+    id: 'no_rollover',
+    titleFa: 'حذف شبانه و اسپرد رول‌اور',
+    iranRangeFa: '۰۷:۳۰ تا ۰۱:۳۰ بامداد',
+    hoursUtc: rangeHours(4, 21),
+  },
+  {
+    id: 'london_ny',
+    titleFa: 'روز اصلی: لندن تا پایان نیویورک',
+    iranRangeFa: '۱۰:۳۰ تا ۰۰:۳۰ بامداد',
+    hoursUtc: rangeHours(7, 20),
+  },
+  {
+    id: 'london_overlap',
+    titleFa: 'سشن لندن + هم‌پوشانی',
+    iranRangeFa: '۱۰:۳۰ تا ۱۹:۳۰ عصر',
+    hoursUtc: rangeHours(7, 15),
+  },
+  {
+    id: 'overlap_ny',
+    titleFa: 'هم‌پوشانی + سشن نیویورک',
+    iranRangeFa: '۱۵:۳۰ تا ۰۰:۳۰ بامداد',
+    hoursUtc: rangeHours(12, 20),
+  },
+  {
+    id: 'peak_overlap',
+    titleFa: 'اوج نقدینگی لندن-نیویورک',
+    iranRangeFa: '۱۵:۳۰ تا ۱۹:۳۰ عصر',
+    hoursUtc: rangeHours(12, 15),
+  },
+];
+
+export function utcHourToIranLabel(hourUtc: number): string {
+  const totalMinutes = (((Math.floor(hourUtc) * 60 + 210) % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+  const mm = String(totalMinutes % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export interface AnalyzerRecommendation {
+  row: NodeTypeRow;
+  tfTag: string;
+  consistent7030: boolean;
+  reasonFa: string;
+}
+
+export interface HourSummaryRow {
+  hourUtc: number;
+  total: number;
+  wins: number;
+  losses: number;
+  winRate: number | null;
+  profitFactor: number | null;
+  netMoney: number;
+  sumR: number;
+}
+
+export interface DirectionSummaryRow {
+  side: 'BUY' | 'SELL';
+  total: number;
+  wins: number;
+  losses: number;
+  winRate: number | null;
+  profitFactor: number | null;
+  netMoney: number;
+  sumR: number;
+}
+
+export interface BacktestAnalysisReport {
+  totalClosed: number;
+  totalOpen: number;
+  overallWinRate: number | null;
+  overallPf: number | null;
+  overallNetMoney: number;
+  overallNetR: number;
+  bestTimeframes: TimeframeSummaryRow[];
+  worstTimeframes: TimeframeSummaryRow[];
+  allTimeframes: TimeframeSummaryRow[];
+  hourlySummary: HourSummaryRow[];
+  directionSummary: DirectionSummaryRow[];
+  recommendedZones: AnalyzerRecommendation[];
+  avoidZones: AnalyzerRecommendation[];
+  rareExactSetups: AnalyzerRecommendation[];
+  mouthDpSummary: MouthDpRow[];
+  whatIfRecommended: {
+    trades: number;
+    winRate: number | null;
+    profitFactor: number | null;
+    netMoney: number;
+    netR: number;
+  };
+  plainSummaryText: string;
+}
+
+export function filterTradesForAnalyzer(
+  trades: EvaluatedMoneyTrade[],
+  opts: {
+    allowedTfs?: Set<string>;
+    allowedHours?: Set<number>;
+    side?: 'ALL' | 'BUY' | 'SELL';
+  }
+): EvaluatedMoneyTrade[] {
+  const { allowedTfs, allowedHours, side = 'ALL' } = opts;
+  return trades.filter((t) => {
+    const tfTag = t.setup.tfTag || 'M5';
+    if (allowedTfs && !allowedTfs.has(tfTag)) return false;
+    if (side === 'BUY' && !t.setup.isBuy) return false;
+    if (side === 'SELL' && t.setup.isBuy) return false;
+    if (allowedHours) {
+      const hr = new Date(t.setup.entryTimeMs).getUTCHours();
+      if (!allowedHours.has(hr)) return false;
+    }
+    return true;
+  });
+}
+
+function isConsistentBothHalves(row: NodeTypeRow): boolean {
+  if (!row.first || !row.last) return false;
+  if (row.first.total < 5 || row.last.total < 3) return false;
+  return (row.first.profitFactor ?? 0) >= 1.05 && (row.last.profitFactor ?? 0) >= 1.05;
+}
+
+export function analyzeBacktestRun(params: {
+  trades: EvaluatedMoneyTrade[];
+  minTimeMs?: number;
+  maxTimeMs?: number;
+  grouping?: NodeGroupingMode;
+  minSample?: number;
+}): BacktestAnalysisReport {
+  const {
+    trades,
+    minTimeMs = 0,
+    maxTimeMs = 0,
+    grouping = 'tf_role_family',
+    minSample = 20,
+  } = params;
+
+  const splitAtMs =
+    maxTimeMs > minTimeMs ? splitTimeMs(minTimeMs, maxTimeMs) : undefined;
+
+  const tfRows = buildTimeframeSummary(trades);
+  const groupedRows = buildNodeTypeTable(trades, {
+    minSample,
+    splitAtMs,
+    grouping,
+  });
+  const exactRows = buildNodeTypeTable(trades, {
+    minSample: 3,
+    splitAtMs,
+    grouping: 'exact',
+  });
+  const mouthDpSummary = buildMouthDpTable(trades);
+
+  let totalClosed = 0;
+  let totalOpen = 0;
+  let wins = 0;
+  let losses = 0;
+  let gp = 0;
+  let gl = 0;
+  let netMoney = 0;
+  let netR = 0;
+
+  for (const t of trades) {
+    if (isTradeStillOpen(t)) {
+      totalOpen++;
+      continue;
+    }
+    totalClosed++;
+    if (t.effectiveR > 0) wins++;
+    else if (t.effectiveR < 0) losses++;
+    if (t.netMoney >= 0) gp += t.netMoney;
+    else gl += Math.abs(t.netMoney);
+    netMoney += t.netMoney;
+    netR += t.effectiveR;
+  }
+
+  const overallWinRate =
+    wins + losses > 0 ? Number(((wins / (wins + losses)) * 100).toFixed(1)) : null;
+  const overallPf =
+    totalClosed === 0 ? null : gl > 0 ? Number((gp / gl).toFixed(2)) : gp > 0 ? 99.9 : 0;
+
+  const bestTimeframes = tfRows
+    .filter((r) => r.total >= 10 && (r.profitFactor ?? 0) >= 1.05)
+    .sort((a, b) => b.sumR - a.sumR);
+  const worstTimeframes = tfRows
+    .filter((r) => r.total >= 10 && (r.profitFactor ?? 0) < 1.0)
+    .sort((a, b) => a.sumR - b.sumR);
+
+  // Merge grouped + exact candidates so user sees both clean families and strong exact setups
+  const candidatePool = grouping === 'exact' ? exactRows : groupedRows;
+
+  const recommendedZones: AnalyzerRecommendation[] = candidatePool
+    .filter(
+      (r) =>
+        r.total >= Math.max(2, minSample) &&
+        (r.profitFactor ?? 0) >= 1.0 &&
+        r.netMoney > 0
+    )
+    .sort(
+      (a, b) =>
+        (b.profitFactor ?? 0) - (a.profitFactor ?? 0) || b.netMoney - a.netMoney
+    )
+    .map((row) => {
+      const consistent7030 = isConsistentBothHalves(row);
+      const reasonFa = consistent7030
+        ? `پایدار در ۷۰٪ اول و ۳۰٪ آخر · ${row.total} معامله با PF=${row.profitFactor?.toFixed(2)}`
+        : `${row.total} معامله سودده با PF=${row.profitFactor?.toFixed(2)} (در ۳۰٪ آخر نیاز به پایش دارد)`;
+      return { row, tfTag: row.tfTag, consistent7030, reasonFa };
+    });
+
+  const avoidZones: AnalyzerRecommendation[] = candidatePool
+    .filter(
+      (r) =>
+        r.total >= Math.max(3, minSample) &&
+        ((r.profitFactor ?? 0) < 0.92 || r.netMoney < -5)
+    )
+    .sort((a, b) => a.netMoney - b.netMoney)
+    .slice(0, 10)
+    .map((row) => ({
+      row,
+      tfTag: row.tfTag,
+      consistent7030: false,
+      reasonFa: `${row.total} معامله فرسایشی با PF=${(row.profitFactor ?? 0).toFixed(2)} و ضرر $${Math.abs(row.netMoney).toFixed(2)}`,
+    }));
+
+  const rareExactSetups: AnalyzerRecommendation[] = exactRows
+    .filter((r) => r.total >= 3 && (r.profitFactor ?? 0) >= 1.8 && r.netMoney > 0)
+    .sort((a, b) => b.netMoney - a.netMoney || (b.profitFactor ?? 0) - (a.profitFactor ?? 0))
+    .slice(0, 20)
+    .map((row) => ({
+      row,
+      tfTag: row.tfTag,
+      consistent7030: isConsistentBothHalves(row),
+      reasonFa: `${row.total} معامله · وین‌ریت ${row.winRate ?? '—'}% · PF=${row.profitFactor?.toFixed(2) ?? '—'}`,
+    }));
+
+  // What-If: aggregate performance if ONLY `recommendedZones` were traded
+  const recKeys = new Set(recommendedZones.map((r) => r.row.key));
+  let wiTrades = 0;
+  let wiWins = 0;
+  let wiLosses = 0;
+  let wiGp = 0;
+  let wiGl = 0;
+  let wiNetMoney = 0;
+  let wiNetR = 0;
+
+  for (const r of candidatePool) {
+    if (!recKeys.has(r.key)) continue;
+    wiTrades += r.total;
+    wiWins += r.wins;
+    wiLosses += r.losses;
+    wiNetMoney += r.netMoney;
+    wiNetR += (r.avgR ?? 0) * r.total;
+    // Approximate gross profit/loss from PF & netMoney is not exact, so compute directly from trades when needed:
+  }
+  if (recKeys.size > 0) {
+    wiGp = 0;
+    wiGl = 0;
+    wiTrades = 0;
+    wiWins = 0;
+    wiLosses = 0;
+    wiNetMoney = 0;
+    wiNetR = 0;
+    for (const t of trades) {
+      if (isTradeStillOpen(t)) continue;
+      const setup = t.setup as { isOpen?: boolean; tfTag?: string; nodeTypeKey?: string; conciseRole?: string; identity?: { roles?: string[] } };
+      let k = setup.nodeTypeKey || `${setup.tfTag} | ${setup.conciseRole}`;
+      if (grouping !== 'exact') {
+        const roles = setup.identity?.roles;
+        const fam =
+          roles && roles.length > 0
+            ? roles.join('+')
+            : k.includes('Origin')
+            ? 'Origin'
+            : k.includes('DP')
+            ? 'DP'
+            : k.includes('Mouth')
+            ? 'Mouth'
+            : k.includes('Swap') || k.includes('S-')
+            ? 'Swap'
+            : k.includes('RS')
+            ? 'RS'
+            : k.includes('LS')
+            ? 'LS'
+            : 'فلگ ساده (Plain)';
+        k = grouping === 'role_family' ? fam : `${setup.tfTag} · ${fam}`;
+      }
+      if (!recKeys.has(k)) continue;
+      wiTrades++;
+      if (t.effectiveR > 0) wiWins++;
+      else if (t.effectiveR < 0) wiLosses++;
+      if (t.netMoney >= 0) wiGp += t.netMoney;
+      else wiGl += Math.abs(t.netMoney);
+      wiNetMoney += t.netMoney;
+      wiNetR += t.effectiveR;
+    }
+  }
+
+  const whatIfRecommended = {
+    trades: wiTrades,
+    winRate:
+      wiWins + wiLosses > 0
+        ? Number(((wiWins / (wiWins + wiLosses)) * 100).toFixed(1))
+        : null,
+    profitFactor:
+      wiTrades === 0
+        ? null
+        : wiGl > 0
+        ? Number((wiGp / wiGl).toFixed(2))
+        : wiGp > 0
+        ? 99.9
+        : 0,
+    netMoney: Number(wiNetMoney.toFixed(2)),
+    netR: Number(wiNetR.toFixed(2)),
+  };
+
+  const lines: string[] = [
+    `خلاصه کل: ${totalClosed} معامله بسته (${totalOpen} باز) | وین‌ریت ${overallWinRate ?? '—'}% | PF=${overallPf ?? '—'} | مجموع ${netR.toFixed(1)}R ($${netMoney.toFixed(2)})`,
+    '',
+    'تایم‌فریم‌ها:',
+    ...tfRows.map(
+      (tf) =>
+        `- ${tf.tfTag}: ${tf.total} معامله | WR=${tf.winRate ?? '—'}% | PF=${tf.profitFactor ?? '—'} | ${tf.sumR >= 0 ? '+' : ''}${tf.sumR}R`
+    ),
+    '',
+    'نواحی پیشنهادی (سودده):',
+    ...recommendedZones.map(
+      (z) =>
+        `- ${z.row.key}: n=${z.row.total} | WR=${z.row.winRate ?? '—'}% | PF=${z.row.profitFactor ?? '—'} | $${z.row.netMoney} | ${z.consistent7030 ? 'پایدار ۷۰/۳۰' : 'نوسانی'}`
+    ),
+    '',
+    'نواحی فرسایشی (پیشنهاد حذف):',
+    ...avoidZones.map(
+      (z) =>
+        `- ${z.row.key}: n=${z.row.total} | WR=${z.row.winRate ?? '—'}% | PF=${z.row.profitFactor ?? '—'} | $${z.row.netMoney}`
+    ),
+  ];
+
+  // Hourly & Direction Breakdowns
+  const hrMap = new Map<number, { total: number; wins: number; losses: number; gp: number; gl: number; netMoney: number; sumR: number }>();
+  const dirMap = new Map<'BUY' | 'SELL', { total: number; wins: number; losses: number; gp: number; gl: number; netMoney: number; sumR: number }>([
+    ['BUY', { total: 0, wins: 0, losses: 0, gp: 0, gl: 0, netMoney: 0, sumR: 0 }],
+    ['SELL', { total: 0, wins: 0, losses: 0, gp: 0, gl: 0, netMoney: 0, sumR: 0 }],
+  ]);
+
+  for (const t of trades) {
+    if (isTradeStillOpen(t)) continue;
+    const setup = t.setup as { isOpen?: boolean; entryTimeMs: number; isBuy: boolean };
+    const hr = new Date(setup.entryTimeMs).getUTCHours();
+    let ha = hrMap.get(hr);
+    if (!ha) {
+      ha = { total: 0, wins: 0, losses: 0, gp: 0, gl: 0, netMoney: 0, sumR: 0 };
+      hrMap.set(hr, ha);
+    }
+    const da = dirMap.get(setup.isBuy ? 'BUY' : 'SELL')!;
+    for (const acc of [ha, da]) {
+      acc.total++;
+      if (t.effectiveR > 0) acc.wins++;
+      else if (t.effectiveR < 0) acc.losses++;
+      if (t.netMoney >= 0) acc.gp += t.netMoney;
+      else acc.gl += Math.abs(t.netMoney);
+      acc.netMoney += t.netMoney;
+      acc.sumR += t.effectiveR;
+    }
+  }
+
+  const hourlySummary: HourSummaryRow[] = Array.from(hrMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([hourUtc, acc]) => ({
+      hourUtc,
+      total: acc.total,
+      wins: acc.wins,
+      losses: acc.losses,
+      winRate: acc.wins + acc.losses > 0 ? Number(((acc.wins / (acc.wins + acc.losses)) * 100).toFixed(1)) : null,
+      profitFactor: acc.total === 0 ? null : acc.gl > 0 ? Number((acc.gp / acc.gl).toFixed(2)) : acc.gp > 0 ? 99.9 : 0,
+      netMoney: Number(acc.netMoney.toFixed(2)),
+      sumR: Number(acc.sumR.toFixed(2)),
+    }));
+
+  const directionSummary: DirectionSummaryRow[] = (['BUY', 'SELL'] as const).map((side) => {
+    const acc = dirMap.get(side)!;
+    return {
+      side,
+      total: acc.total,
+      wins: acc.wins,
+      losses: acc.losses,
+      winRate: acc.wins + acc.losses > 0 ? Number(((acc.wins / (acc.wins + acc.losses)) * 100).toFixed(1)) : null,
+      profitFactor: acc.total === 0 ? null : acc.gl > 0 ? Number((acc.gp / acc.gl).toFixed(2)) : acc.gp > 0 ? 99.9 : 0,
+      netMoney: Number(acc.netMoney.toFixed(2)),
+      sumR: Number(acc.sumR.toFixed(2)),
+    };
+  });
+
+  return {
+    totalClosed,
+    totalOpen,
+    overallWinRate,
+    overallPf,
+    overallNetMoney: Number(netMoney.toFixed(2)),
+    overallNetR: Number(netR.toFixed(2)),
+    bestTimeframes,
+    worstTimeframes,
+    allTimeframes: tfRows,
+    hourlySummary,
+    directionSummary,
+    recommendedZones,
+    avoidZones,
+    rareExactSetups,
+    mouthDpSummary,
+    whatIfRecommended,
+    plainSummaryText: lines.join('\n'),
+  };
+}
+
+export type OptimizerGoal = 'min_dd' | 'max_pf' | 'max_wr' | 'max_profit';
+
+export type StrategyRankSortBy =
+  | 'composite'
+  | 'net_profit'
+  | 'return_to_dd'
+  | 'win_rate'
+  | 'min_eq_dd'
+  | 'profit_factor';
+
+export const SL_MODE_LABELS_FA: Record<StopLossMode, string> = {
+  fixed_pips: 'پیپ ثابت (Fixed Pips)',
+  atr_buffer: 'ATR + بافر (ATR Buffer)',
+  pure_atr: 'ATR خالص (Pure ATR)',
+  box_percent: 'درصدی باکس (Box %)',
+};
+
+export interface OptimizerProfile {
+  rank: number;
+  goal: OptimizerGoal;
+  compositeScore: number;
+  returnToDdRatio: number;
+  titleFa: string;
+  subtitleFa: string;
+  slMode: StopLossMode;
+  slModeTitleFa: string;
+  exitModel: ExitStrategyModel;
+  exitModelTitleFa: string;
+  sessionId: MarketSessionId;
+  sessionTitleFa: string;
+  allowedTfs: string[];
+  allowedHours: number[];
+  side: 'ALL' | 'BUY' | 'SELL';
+  selectedZoneKeys: string[];
+  trades: number;
+  winRate: number;
+  profitFactor: number;
+  netProfit: number;
+  maxDdMoney: number;
+  maxDdPct: number;
+  maxEquityDdMoney: number;
+  maxEquityDdPct: number;
+  oosConsistent: boolean;
+  last30Pf: number | null;
+  last30NetMoney: number;
+}
+
+const CANONICAL_TF_ORDER: Record<string, number> = {
+  M1: 1,
+  M5: 2,
+  M15: 3,
+  H1: 4,
+  H4: 5,
+  D1: 6,
+  W1: 7,
+};
+
+export function extractTopStrategies(params: {
+  rawSetups: SimulatedTradeSetup[];
+  moneyCfg: DashboardMoneyConfig;
+  excludeH4AndAbove: boolean;
+  minSample: number;
+  maxEquityDdCapPct?: number;
+  topN?: number;
+}): OptimizerProfile[] {
+  const {
+    rawSetups,
+    moneyCfg,
+    excludeH4AndAbove,
+    minSample,
+    maxEquityDdCapPct,
+    topN = 20,
+  } = params;
+
+  const macroTfs = new Set(['H4', 'D1', 'W1']);
+  const pool = (
+    excludeH4AndAbove
+      ? rawSetups.filter((s) => !macroTfs.has(s.tfTag || ''))
+      : [...rawSetups]
+  ).sort(
+    (a, b) =>
+      a.entryTimeMs - b.entryTimeMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+
+  const N = pool.length;
+  if (N === 0) return [];
+
+  const startBal = Math.max(10, moneyCfg.startingBalance || 100);
+  const lot = Math.max(0.01, moneyCfg.lotSize || 0.04);
+  const pipVal = Math.max(0.1, moneyCfg.pipValuePerStdLot || 10);
+  const commPerTrade = Math.max(0, (moneyCfg.commissionPerLot || 0) * lot);
+
+  const minEntryMs = pool[0].entryTimeMs;
+  const maxEntryMs = pool[N - 1].entryTimeMs;
+  const splitAtMs =
+    maxEntryMs > minEntryMs ? splitTimeMs(minEntryMs, maxEntryMs) : undefined;
+
+  // Discover timeframes deterministically
+  const tfList = Array.from(new Set(pool.map((s) => s.tfTag || 'M5'))).sort(
+    (a, b) =>
+      (CANONICAL_TF_ORDER[a] ?? 99) - (CANONICAL_TF_ORDER[b] ?? 99) ||
+      a.localeCompare(b)
+  );
+  // Cap TF bitmask dimensions to 6 if somehow > 6, though normally <= 4 when excludeH4AndAbove
+  const tfMap = new Map<string, number>();
+  tfList.forEach((tf, idx) => tfMap.set(tf, idx));
+  const tfCount = tfList.length;
+  const maxTfMask = (1 << tfCount) - 1;
+
+  // Map sessions: 6 presets -> hour -> 6-bit mask, and collapse 24 hours into S <= 6 disjoint session-mask slices
+  const hourSessMask = new Uint8Array(24);
+  for (let sIdx = 0; sIdx < MARKET_SESSION_PRESETS.length; sIdx++) {
+    for (const hr of MARKET_SESSION_PRESETS[sIdx].hoursUtc) {
+      if (hr >= 0 && hr < 24) hourSessMask[hr] |= 1 << sIdx;
+    }
+  }
+  const sliceMasks: number[] = [];
+  const hourToSlice = new Uint8Array(24);
+  for (let hr = 0; hr < 24; hr++) {
+    const m = hourSessMask[hr];
+    let sIdx = sliceMasks.indexOf(m);
+    if (sIdx === -1) {
+      sIdx = sliceMasks.length;
+      sliceMasks.push(m);
+    }
+    hourToSlice[hr] = sIdx;
+  }
+  const S = sliceMasks.length;
+
+  // Map zones deterministically
+  const zoneKeyToId = new Map<string, number>();
+  const zoneKeys: string[] = [];
+  const zoneTfList: number[] = [];
+
+  const tfIdxArr = new Uint8Array(N);
+  const sessMaskArr = new Uint8Array(N);
+  const tradeSliceArr = new Uint8Array(N);
+  const isBuyArr = new Uint8Array(N);
+  const zoneIdArr = new Int32Array(N);
+  const rawTrainArr = new Uint8Array(N);
+  let rawTrainCount = 0;
+
+  for (let i = 0; i < N; i++) {
+    const s = pool[i];
+    const tIdx = tfMap.get(s.tfTag || 'M5') ?? 0;
+    tfIdxArr[i] = tIdx;
+    const hr = ((Math.floor(s.entryTimeMs / 3_600_000) % 24) + 24) % 24;
+    sessMaskArr[i] = hourSessMask[hr] ?? 1;
+    tradeSliceArr[i] = hourToSlice[hr] ?? 0;
+    isBuyArr[i] = s.isBuy ? 1 : 0;
+    const zKey = nodeTypeKeyOf(s);
+    let zId = zoneKeyToId.get(zKey);
+    if (zId === undefined) {
+      zId = zoneKeys.length;
+      zoneKeyToId.set(zKey, zId);
+      zoneKeys.push(zKey);
+      zoneTfList.push(tIdx);
+    }
+    zoneIdArr[i] = zId;
+    const isTr = splitAtMs === undefined || s.entryTimeMs < splitAtMs ? 1 : 0;
+    rawTrainArr[i] = isTr;
+    rawTrainCount += isTr;
+  }
+  const useTrainSplit = splitAtMs !== undefined && rawTrainCount >= 15;
+  const isTrainArr = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    isTrainArr[i] = useTrainSplit ? rawTrainArr[i] : 1;
+  }
+
+  const Z = zoneKeys.length;
+  const sessCount = MARKET_SESSION_PRESETS.length;
+  const zoneTiers = [
+    { label: 'همه نواحی سودده (PF ≥ 1.0)', minPf: 1.0, minWr: 0 },
+    { label: 'نواحی منتخب (PF ≥ 1.25 و WR ≥ 45%)', minPf: 1.25, minWr: 45 },
+    { label: 'نواحی قوی (PF ≥ 1.50 و WR ≥ 52%)', minPf: 1.5, minWr: 52 },
+    { label: 'نواحی نخبه (PF ≥ 1.80 و WR ≥ 58%)', minPf: 1.8, minWr: 58 },
+  ];
+
+  // Precomputed per-slMode arrays (avoids calling resolveEffectiveRForExitModel 40*N times with object allocations!)
+  const slRiskMoneyArr = new Float64Array(N);
+  const slHitTpArr = new Uint8Array(N);
+  const slIsClosedArr = new Uint8Array(N);
+  const slScaleAvgRArr = new Float64Array(N);
+  const slScaleHitArr = new Uint8Array(N);
+  const slScaleClosedArr = new Uint8Array(N);
+  const slHasBeOnlyArr = new Uint8Array(N);
+  const slBeHitArr = new Uint8Array(N);
+  const slBeClosedArr = new Uint8Array(N);
+
+  const zTrTot = new Int32Array(Z);
+  const zTrWins = new Int32Array(Z);
+  const zTrLosses = new Int32Array(Z);
+  const zTrGp = new Float64Array(Z);
+  const zTrGl = new Float64Array(Z);
+  const zTrNet = new Float64Array(Z);
+  const zTierMask = new Uint8Array(Z);
+
+  const zsSize = Z * 2;
+  const zsTot = new Int32Array(zsSize);
+  const zsWins = new Int32Array(zsSize);
+  const zsLosses = new Int32Array(zsSize);
+  const zsGp = new Float64Array(zsSize);
+  const zsGl = new Float64Array(zsSize);
+  const zsNet = new Float64Array(zsSize);
+  const zsLastCnt = new Int32Array(zsSize);
+  const zsLastGp = new Float64Array(zsSize);
+  const zsLastGl = new Float64Array(zsSize);
+  const zsLastNet = new Float64Array(zsSize);
+
+  // Per-(slice, zone, ...) typed accumulators filled in ONE single pass 0..N-1 per (slIdx, emIdx)
+  const slZSize = S * Z;
+  const slZTrTot = new Int32Array(slZSize);
+  const slZTrWins = new Int32Array(slZSize);
+  const slZTrLosses = new Int32Array(slZSize);
+  const slZTrGp = new Float64Array(slZSize);
+  const slZTrGl = new Float64Array(slZSize);
+  const slZTrNet = new Float64Array(slZSize);
+
+  const slZsSize = S * zsSize;
+  const slZsTot = new Int32Array(slZsSize);
+  const slZsWins = new Int32Array(slZsSize);
+  const slZsLosses = new Int32Array(slZsSize);
+  const slZsGp = new Float64Array(slZsSize);
+  const slZsGl = new Float64Array(slZsSize);
+  const slZsNet = new Float64Array(slZsSize);
+  const slZsLastCnt = new Int32Array(slZsSize);
+  const slZsLastGp = new Float64Array(slZsSize);
+  const slZsLastGl = new Float64Array(slZsSize);
+  const slZsLastNet = new Float64Array(slZsSize);
+
+  // Buckets per (tfIdx, side(0=SELL,1=BUY), tier(0..3)) inside one session
+  const bSize = tfCount * 2 * 4;
+  const bTot = new Int32Array(bSize);
+  const bWins = new Int32Array(bSize);
+  const bLosses = new Int32Array(bSize);
+  const bGp = new Float64Array(bSize);
+  const bGl = new Float64Array(bSize);
+  const bNet = new Float64Array(bSize);
+  const bLastCnt = new Int32Array(bSize);
+  const bLastGp = new Float64Array(bSize);
+  const bLastGl = new Float64Array(bSize);
+  const bLastNet = new Float64Array(bSize);
+
+  interface Stage1Candidate {
+    slIdx: number;
+    emIdx: number;
+    tfMask: number;
+    sessIdx: number;
+    sideIdx: 0 | 1 | 2; // 0=ALL, 1=BUY, 2=SELL
+    tierIdx: number;
+    zoneMaskSet: Uint8Array;
+    zoneSig: string;
+    trades: number;
+    winRate: number;
+    profitFactor: number;
+    netProfit: number;
+    gl: number;
+    prelimScore: number;
+    last30Pf: number | null;
+    last30NetMoney: number;
+    oosConsistent: boolean;
+  }
+
+  const byProfit: Stage1Candidate[] = [];
+  const byScore: Stage1Candidate[] = [];
+  const byPf: Stage1Candidate[] = [];
+  const byWr: Stage1Candidate[] = [];
+  const byLowGl: Stage1Candidate[] = [];
+
+  const minFloor = Math.max(3, minSample);
+
+  const tryInsertTop = (
+    arr: Stage1Candidate[],
+    k: number,
+    newVal: number,
+    getVal: (c: Stage1Candidate) => number,
+    asc: boolean
+  ): boolean => {
+    if (arr.length < k) return true;
+    const worst = getVal(arr[k - 1]);
+    return asc ? newVal < worst : newVal > worst;
+  };
+
+  const insertTop = (arr: Stage1Candidate[], item: Stage1Candidate, k: number, cmp: (a: Stage1Candidate, b: Stage1Candidate) => number) => {
+    if (arr.length < k) {
+      arr.push(item);
+      if (arr.length === k) arr.sort(cmp);
+      return;
+    }
+    if (cmp(item, arr[k - 1]) < 0) {
+      arr[k - 1] = item;
+      arr.sort(cmp);
+    }
+  };
+
+  for (let slIdx = 0; slIdx < STOP_LOSS_MODES_ORDER.length; slIdx++) {
+    const slMode = STOP_LOSS_MODES_ORDER[slIdx];
+
+    // Pre-extract SL mode fields once per slMode (only 4*N instead of 40*N!)
+    for (let i = 0; i < N; i++) {
+      const s = pool[i];
+      const m = s.slModes?.[slMode];
+      const hitTP = m ? m.hitTP : s.hitTP ?? 0;
+      const isClosed = m ? (m.isClosed ? 1 : 0) : s.isClosed ? 1 : 0;
+      const rPips = Math.max(1.5, (m ? m.riskPips : s.riskPips) || 5);
+      slRiskMoneyArr[i] = rPips * pipVal * lot;
+      slHitTpArr[i] = hitTP;
+      slIsClosedArr[i] = isClosed;
+      const scaleAvg = m ? m.scaleOutAvgR : s.scaleOutAvgR ?? s.realizedR ?? 0;
+      const scaleHit = m ? m.scaleOutHitTP : hitTP;
+      slScaleAvgRArr[i] = scaleAvg;
+      slScaleHitArr[i] = scaleHit;
+      slScaleClosedArr[i] =
+        m?.scaleOutClosed !== undefined
+          ? m.scaleOutClosed ? 1 : 0
+          : isClosed || scaleHit >= 4 || scaleAvg < 0
+          ? 1
+          : 0;
+      if (m?.beOnlyHitTP !== undefined) {
+        slHasBeOnlyArr[i] = 1;
+        slBeHitArr[i] = m.beOnlyHitTP;
+        slBeClosedArr[i] = m.beOnlyClosed ? 1 : 0;
+      } else {
+        slHasBeOnlyArr[i] = 0;
+        slBeHitArr[i] = scaleHit;
+        slBeClosedArr[i] = slScaleClosedArr[i];
+      }
+    }
+
+    for (let emIdx = 0; emIdx < EXIT_STRATEGY_MODELS.length; emIdx++) {
+      const emModel = EXIT_STRATEGY_MODELS[emIdx].model;
+
+      slZTrTot.fill(0);
+      slZTrWins.fill(0);
+      slZTrLosses.fill(0);
+      slZTrGp.fill(0);
+      slZTrGl.fill(0);
+      slZTrNet.fill(0);
+      slZsTot.fill(0);
+      slZsWins.fill(0);
+      slZsLosses.fill(0);
+      slZsGp.fill(0);
+      slZsGl.fill(0);
+      slZsNet.fill(0);
+      slZsLastCnt.fill(0);
+      slZsLastGp.fill(0);
+      slZsLastGl.fill(0);
+      slZsLastNet.fill(0);
+
+      // Single pass over 0..N-1 accumulating directly into disjoint session-mask slices
+      for (let i = 0; i < N; i++) {
+        let effR = 0;
+        let effClosed = 0;
+        if (emModel === 'scale_out_be') {
+          effR = slScaleAvgRArr[i];
+          effClosed = slScaleClosedArr[i];
+        } else if (
+          emModel === 'scale_25_tp1_75_tp2' ||
+          emModel === 'scale_50_tp1_50_tp2' ||
+          emModel === 'scale_25_tp1_75_tp3' ||
+          emModel === 'scale_50_tp1_50_tp3' ||
+          emModel === 'be_tp1_full_tp2'
+        ) {
+          const tp1Frac =
+            emModel === 'be_tp1_full_tp2'
+              ? 0
+              : emModel === 'scale_25_tp1_75_tp2' || emModel === 'scale_25_tp1_75_tp3'
+              ? 0.25
+              : 0.5;
+          const runnerTp =
+            emModel === 'scale_25_tp1_75_tp3' || emModel === 'scale_50_tp1_50_tp3' ? 3 : 2;
+          const hasBe = slHasBeOnlyArr[i] === 1;
+          const trHit = slBeHitArr[i];
+          const trClosed = slBeClosedArr[i];
+          const sHit = slScaleHitArr[i];
+          const hTp = slHitTpArr[i];
+          const reachedRunner = hasBe
+            ? trHit >= runnerTp
+            : sHit >= runnerTp || (sHit === 0 && hTp >= runnerTp);
+          if (reachedRunner) {
+            effR = Math.round((tp1Frac + (1 - tp1Frac) * runnerTp) * 100) / 100;
+            effClosed = 1;
+          } else if (trHit >= 1 || (!hasBe && hTp >= 1)) {
+            effR = tp1Frac;
+            effClosed = trClosed;
+          } else if (trClosed || slIsClosedArr[i]) {
+            effR = -1;
+            effClosed = 1;
+          }
+        } else {
+          const target =
+            emModel === 'fixed_1r'
+              ? 1
+              : emModel === 'fixed_2r'
+              ? 2
+              : emModel === 'fixed_3r'
+              ? 3
+              : 4;
+          if (slHitTpArr[i] >= target) {
+            effR = target;
+            effClosed = 1;
+          } else if (slIsClosedArr[i]) {
+            effR = -1;
+            effClosed = 1;
+          }
+        }
+
+        if (!effClosed) continue;
+
+        const net = Math.round((effR * slRiskMoneyArr[i] - commPerTrade) * 100) / 100;
+        const w = effR > 0 ? 1 : 0;
+        const l = effR < 0 ? 1 : 0;
+        const slIdxBucket = tradeSliceArr[i];
+        const z = zoneIdArr[i];
+        const szOff = slIdxBucket * Z + z;
+        const szsOff = slIdxBucket * zsSize + z * 2 + isBuyArr[i];
+
+        slZsTot[szsOff] += 1;
+        slZsWins[szsOff] += w;
+        slZsLosses[szsOff] += l;
+        if (net >= 0) slZsGp[szsOff] += net;
+        else slZsGl[szsOff] += -net;
+        slZsNet[szsOff] += net;
+
+        if (isTrainArr[i]) {
+          slZTrTot[szOff] += 1;
+          slZTrWins[szOff] += w;
+          slZTrLosses[szOff] += l;
+          if (net >= 0) slZTrGp[szOff] += net;
+          else slZTrGl[szOff] += -net;
+          slZTrNet[szOff] += net;
+        }
+        if (splitAtMs !== undefined && !rawTrainArr[i]) {
+          slZsLastCnt[szsOff] += 1;
+          if (net >= 0) slZsLastGp[szsOff] += net;
+          else slZsLastGl[szsOff] += -net;
+          slZsLastNet[szsOff] += net;
+        }
+      }
+
+      for (let sessIdx = 0; sessIdx < sessCount; sessIdx++) {
+        const sBit = 1 << sessIdx;
+
+        zTrTot.fill(0);
+        zTrWins.fill(0);
+        zTrLosses.fill(0);
+        zTrGp.fill(0);
+        zTrGl.fill(0);
+        zTrNet.fill(0);
+        zTierMask.fill(0);
+        zsTot.fill(0);
+        zsWins.fill(0);
+        zsLosses.fill(0);
+        zsGp.fill(0);
+        zsGl.fill(0);
+        zsNet.fill(0);
+        zsLastCnt.fill(0);
+        zsLastGp.fill(0);
+        zsLastGl.fill(0);
+        zsLastNet.fill(0);
+
+        for (let slIdxBucket = 0; slIdxBucket < S; slIdxBucket++) {
+          if ((sliceMasks[slIdxBucket] & sBit) === 0) continue;
+          const zBase = slIdxBucket * Z;
+          for (let z = 0; z < Z; z++) {
+            const szOff = zBase + z;
+            const c = slZTrTot[szOff];
+            if (c > 0) {
+              zTrTot[z] += c;
+              zTrWins[z] += slZTrWins[szOff];
+              zTrLosses[z] += slZTrLosses[szOff];
+              zTrGp[z] += slZTrGp[szOff];
+              zTrGl[z] += slZTrGl[szOff];
+              zTrNet[z] += slZTrNet[szOff];
+            }
+          }
+          const zsBase = slIdxBucket * zsSize;
+          for (let zs = 0; zs < zsSize; zs++) {
+            const szsOff = zsBase + zs;
+            const c = slZsTot[szsOff];
+            if (c > 0) {
+              zsTot[zs] += c;
+              zsWins[zs] += slZsWins[szsOff];
+              zsLosses[zs] += slZsLosses[szsOff];
+              zsGp[zs] += slZsGp[szsOff];
+              zsGl[zs] += slZsGl[szsOff];
+              zsNet[zs] += slZsNet[szsOff];
+              zsLastCnt[zs] += slZsLastCnt[szsOff];
+              zsLastGp[zs] += slZsLastGp[szsOff];
+              zsLastGl[zs] += slZsLastGl[szsOff];
+              zsLastNet[zs] += slZsLastNet[szsOff];
+            }
+          }
+        }
+
+        let anyZonePasses = false;
+        bTot.fill(0);
+        bWins.fill(0);
+        bLosses.fill(0);
+        bGp.fill(0);
+        bGl.fill(0);
+        bNet.fill(0);
+        bLastCnt.fill(0);
+        bLastGp.fill(0);
+        bLastGl.fill(0);
+        bLastNet.fill(0);
+
+        for (let z = 0; z < Z; z++) {
+          const tot = zTrTot[z];
+          if (tot < minSample) continue;
+          const net = zTrNet[z];
+          const gl = zTrGl[z];
+          const gp = zTrGp[z];
+          const pf = gl > 0 ? gp / gl : gp > 0 ? 99.9 : 0;
+          const dec = zTrWins[z] + zTrLosses[z];
+          const wr = dec > 0 ? (zTrWins[z] / dec) * 100 : 0;
+          let mask = 0;
+          if (net > 0 && pf >= zoneTiers[0].minPf) mask |= 1;
+          if (pf >= zoneTiers[1].minPf && wr >= zoneTiers[1].minWr) mask |= 2;
+          if (pf >= zoneTiers[2].minPf && wr >= zoneTiers[2].minWr) mask |= 4;
+          if (pf >= zoneTiers[3].minPf && wr >= zoneTiers[3].minWr) mask |= 8;
+          zTierMask[z] = mask;
+          if (mask === 0) continue;
+          anyZonePasses = true;
+
+          const tfBase = zoneTfList[z] * 2;
+          for (let sd = 0; sd < 2; sd++) {
+            const zs = z * 2 + sd;
+            const zt = zsTot[zs];
+            if (zt === 0) continue;
+            const zw = zsWins[zs];
+            const zl = zsLosses[zs];
+            const zgp = zsGp[zs];
+            const zgl = zsGl[zs];
+            const znet = zsNet[zs];
+            const zlc = zsLastCnt[zs];
+            const zlgp = zsLastGp[zs];
+            const zlgl = zsLastGl[zs];
+            const zlnet = zsLastNet[zs];
+            for (let tier = 0; tier < 4; tier++) {
+              if ((mask & (1 << tier)) === 0) continue;
+              const idx = (tfBase + sd) * 4 + tier;
+              bTot[idx] += zt;
+              bWins[idx] += zw;
+              bLosses[idx] += zl;
+              bGp[idx] += zgp;
+              bGl[idx] += zgl;
+              bNet[idx] += znet;
+              bLastCnt[idx] += zlc;
+              bLastGp[idx] += zlgp;
+              bLastGl[idx] += zlgl;
+              bLastNet[idx] += zlnet;
+            }
+          }
+        }
+        if (!anyZonePasses) continue;
+
+        const seenTierZoneSigs = new Set<string>();
+        for (let tierIdx = 0; tierIdx < 4; tierIdx++) {
+          const tierBit = 1 << tierIdx;
+          let tfHasZoneMask = 0;
+          const tierZones: number[] = [];
+          for (let z = 0; z < Z; z++) {
+            if (zTierMask[z] & tierBit) {
+              tfHasZoneMask |= 1 << zoneTfList[z];
+              tierZones.push(z);
+            }
+          }
+          if (tfHasZoneMask === 0) continue;
+          const tierZoneSig = tierZones.join(',');
+          if (seenTierZoneSigs.has(tierZoneSig)) continue;
+          seenTierZoneSigs.add(tierZoneSig);
+
+          for (let tfMask = 1; tfMask <= maxTfMask; tfMask++) {
+            if ((tfMask & tfHasZoneMask) !== tfMask) continue;
+
+            for (let sideIdx = 0 as 0 | 1 | 2; sideIdx <= 2; sideIdx = (sideIdx + 1) as 0 | 1 | 2) {
+              let tot = 0;
+              let wins = 0;
+              let losses = 0;
+              let gp = 0;
+              let gl = 0;
+              let net = 0;
+              let lastCnt = 0;
+              let lastGp = 0;
+              let lastGl = 0;
+              let lastNet = 0;
+
+              for (let tfIdx = 0; tfIdx < tfCount; tfIdx++) {
+                if ((tfMask & (1 << tfIdx)) === 0) continue;
+                if (sideIdx === 0 || sideIdx === 1) {
+                  const idx = (tfIdx * 2 + 1) * 4 + tierIdx;
+                  tot += bTot[idx];
+                  wins += bWins[idx];
+                  losses += bLosses[idx];
+                  gp += bGp[idx];
+                  gl += bGl[idx];
+                  net += bNet[idx];
+                  lastCnt += bLastCnt[idx];
+                  lastGp += bLastGp[idx];
+                  lastGl += bLastGl[idx];
+                  lastNet += bLastNet[idx];
+                }
+                if (sideIdx === 0 || sideIdx === 2) {
+                  const idx = (tfIdx * 2 + 0) * 4 + tierIdx;
+                  tot += bTot[idx];
+                  wins += bWins[idx];
+                  losses += bLosses[idx];
+                  gp += bGp[idx];
+                  gl += bGl[idx];
+                  net += bNet[idx];
+                  lastCnt += bLastCnt[idx];
+                  lastGp += bLastGp[idx];
+                  lastGl += bLastGl[idx];
+                  lastNet += bLastNet[idx];
+                }
+              }
+
+              if (tot < minFloor || net <= 0) continue;
+
+              const dec = wins + losses;
+              const wr = Number((dec > 0 ? (wins / dec) * 100 : 0).toFixed(1));
+              const pf = Number((gl > 0 ? gp / gl : gp > 0 ? 99.9 : 0).toFixed(2));
+              const netRounded = Number(net.toFixed(2));
+
+              const last30Pf =
+                lastCnt === 0
+                  ? null
+                  : lastGl > 0
+                  ? Number((lastGp / lastGl).toFixed(2))
+                  : lastGp > 0
+                  ? 99.9
+                  : 0;
+              const oosConsistent =
+                splitAtMs === undefined
+                  ? true
+                  : lastCnt >= 3
+                  ? (last30Pf ?? 0) >= 1.0 && lastNet > 0
+                  : lastNet >= 0;
+
+              const wrScore = Math.max(0, Math.min(1, (wr - 35) / 50)) * 20;
+              const pfScore = Math.max(0, Math.min(1, (Math.min(pf, 4.0) - 1.0) / 3.0)) * 15;
+              const oosScore =
+                splitAtMs === undefined || (lastNet > 0 && (last30Pf ?? 0) >= 1.05)
+                  ? 10
+                  : lastNet >= 0
+                  ? 5
+                  : 0;
+              const retRatio = net / Math.max(startBal * 0.05, gl * 0.25 + startBal * 0.05);
+              const prelimScore =
+                Math.log1p(net) * 6 + Math.min(10, retRatio) * 2.5 + wrScore + pfScore + oosScore;
+
+              const wantScore = tryInsertTop(byScore, 35, prelimScore, (c) => c.prelimScore, false);
+              const wantProfit = tryInsertTop(byProfit, 25, netRounded, (c) => c.netProfit, false);
+              const wantPf = tryInsertTop(byPf, 15, pf, (c) => c.profitFactor, false);
+              const wantWr = tryInsertTop(byWr, 15, wr, (c) => c.winRate, false);
+              const wantLowGl = tryInsertTop(byLowGl, 15, gl, (c) => c.gl, true);
+
+              if (!wantScore && !wantProfit && !wantPf && !wantWr && !wantLowGl) continue;
+
+              const zoneMaskSet = new Uint8Array(Z);
+              const pickedZones: number[] = [];
+              for (let ti = 0; ti < tierZones.length; ti++) {
+                const z = tierZones[ti];
+                if (tfMask & (1 << zoneTfList[z])) {
+                  zoneMaskSet[z] = 1;
+                  pickedZones.push(z);
+                }
+              }
+
+              const cand: Stage1Candidate = {
+                slIdx,
+                emIdx,
+                tfMask,
+                sessIdx,
+                sideIdx,
+                tierIdx,
+                zoneMaskSet,
+                zoneSig: pickedZones.join(','),
+                trades: tot,
+                winRate: wr,
+                profitFactor: pf,
+                netProfit: netRounded,
+                gl,
+                prelimScore,
+                last30Pf,
+                last30NetMoney: Number(lastNet.toFixed(2)),
+                oosConsistent,
+              };
+
+              if (wantScore) insertTop(byScore, cand, 35, (a, b) => b.prelimScore - a.prelimScore);
+              if (wantProfit) insertTop(byProfit, cand, 25, (a, b) => b.netProfit - a.netProfit);
+              if (wantPf) insertTop(byPf, cand, 15, (a, b) => b.profitFactor - a.profitFactor || b.netProfit - a.netProfit);
+              if (wantWr) insertTop(byWr, cand, 15, (a, b) => b.winRate - a.winRate || b.netProfit - a.netProfit);
+              if (wantLowGl) insertTop(byLowGl, cand, 15, (a, b) => a.gl - b.gl || b.netProfit - a.netProfit);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Merge unique Stage 1 candidates (capped proportional to topN for Stage 2 exact portfolio simulation)
+  const stage2Cap = Math.max(45, topN * 2);
+  const mergedMap = new Map<string, Stage1Candidate>();
+  for (const list of [byScore, byProfit, byPf, byWr, byLowGl]) {
+    for (const c of list) {
+      const k = `${c.slIdx}|${c.emIdx}|${c.sessIdx}|${c.sideIdx}|${c.zoneSig}`;
+      if (!mergedMap.has(k)) mergedMap.set(k, c);
+      if (mergedMap.size >= stage2Cap) break;
+    }
+    if (mergedMap.size >= stage2Cap) break;
+  }
+
+  if (mergedMap.size === 0) return [];
+
+  // Stage 2: Exact portfolio simulation on top ~150 candidates
+  interface Stage2Eval {
+    cand: Stage1Candidate;
+    sim: ReturnType<typeof computePortfolioSimulation>;
+    allowedTfs: string[];
+    selectedZoneKeys: string[];
+    tradeSig: string;
+    returnToDdRatio: number;
+  }
+  const stage2: Stage2Eval[] = [];
+
+  for (const cand of mergedMap.values()) {
+    const slMode = STOP_LOSS_MODES_ORDER[cand.slIdx];
+    const em = EXIT_STRATEGY_MODELS[cand.emIdx];
+    const sBit = 1 << cand.sessIdx;
+
+    const subSetups: SimulatedTradeSetup[] = [];
+    let h1 = 0x811c9dc5;
+    let h2 = 0;
+    for (let i = 0; i < N; i++) {
+      if ((cand.tfMask & (1 << tfIdxArr[i])) === 0) continue;
+      if ((sessMaskArr[i] & sBit) === 0) continue;
+      if (cand.sideIdx === 1 && !isBuyArr[i]) continue;
+      if (cand.sideIdx === 2 && isBuyArr[i]) continue;
+      if (!cand.zoneMaskSet[zoneIdArr[i]]) continue;
+      subSetups.push(pool[i]);
+      h1 = (Math.imul(h1 ^ i, 16777619)) >>> 0;
+      h2 = (h2 + Math.imul(i + 1, 2654435761)) >>> 0;
+    }
+    if (subSetups.length === 0) continue;
+
+    const sim = computePortfolioSimulation(
+      subSetups,
+      {
+        ...moneyCfg,
+        slModeOverride: slMode,
+        exitModel: em.model,
+      },
+      { kpisOnly: true, alreadySorted: true }
+    );
+    if (sim.kpis.totalTrades < Math.max(3, minSample) || sim.kpis.netProfit <= 0) continue;
+    if (
+      maxEquityDdCapPct !== undefined &&
+      maxEquityDdCapPct > 0 &&
+      sim.kpis.maxEquityDdPct > maxEquityDdCapPct
+    ) {
+      continue;
+    }
+
+    const allowedTfs = tfList.filter((_, idx) => (cand.tfMask & (1 << idx)) !== 0);
+    const selectedZoneKeys = zoneKeys.filter((_, idx) => cand.zoneMaskSet[idx] === 1);
+    const denom = Math.max(startBal * 0.05, sim.kpis.maxEquityDdMoney);
+    const returnToDdRatio = Number((sim.kpis.netProfit / denom).toFixed(2));
+
+    stage2.push({
+      cand,
+      sim,
+      allowedTfs,
+      selectedZoneKeys,
+      tradeSig: `${slMode}|${em.model}|${subSetups.length}|${h1}|${h2}`,
+      returnToDdRatio,
+    });
+  }
+
+  if (stage2.length === 0) return [];
+
+  // Deduplicate identical trade sets under the same (slMode, exitModel), preferring simpler description
+  const dedupedMap = new Map<string, Stage2Eval>();
+  for (const item of stage2) {
+    const prev = dedupedMap.get(item.tradeSig);
+    if (!prev) {
+      dedupedMap.set(item.tradeSig, item);
+    } else {
+      const prevComplexity = prev.allowedTfs.length * 100 - prev.cand.sessIdx;
+      const itemComplexity = item.allowedTfs.length * 100 - item.cand.sessIdx;
+      if (itemComplexity < prevComplexity) {
+        dedupedMap.set(item.tradeSig, item);
+      }
+    }
+  }
+  const uniqueEvals = Array.from(dedupedMap.values());
+
+  let maxCandProfit = 1e-6;
+  let maxCandReturnToDd = 1e-6;
+  for (const e of uniqueEvals) {
+    if (e.sim.kpis.netProfit > maxCandProfit) maxCandProfit = e.sim.kpis.netProfit;
+    if (e.returnToDdRatio > maxCandReturnToDd) maxCandReturnToDd = e.returnToDdRatio;
+  }
+
+  const scored: OptimizerProfile[] = uniqueEvals.map((e) => {
+    const { cand, sim, allowedTfs, selectedZoneKeys, returnToDdRatio } = e;
+    const slMode = STOP_LOSS_MODES_ORDER[cand.slIdx];
+    const em = EXIT_STRATEGY_MODELS[cand.emIdx];
+    const preset = MARKET_SESSION_PRESETS[cand.sessIdx];
+    const sideStr: 'ALL' | 'BUY' | 'SELL' =
+      cand.sideIdx === 1 ? 'BUY' : cand.sideIdx === 2 ? 'SELL' : 'ALL';
+
+    const profitNorm =
+      Math.max(0, Math.min(1, sim.kpis.netProfit / maxCandProfit)) * 30;
+    const returnToDdNorm =
+      Math.max(0, Math.min(1, returnToDdRatio / maxCandReturnToDd)) * 25;
+    const winRateNorm =
+      Math.max(0, Math.min(1, (sim.kpis.winRate - 35) / 50)) * 20;
+    const pfNorm =
+      Math.max(0, Math.min(1, (Math.min(sim.kpis.profitFactor, 4.0) - 1.0) / 3.0)) * 15;
+    const oosBonus =
+      splitAtMs === undefined ||
+      (cand.last30NetMoney > 0 && (cand.last30Pf ?? 0) >= 1.05)
+        ? 10
+        : cand.last30NetMoney >= 0
+        ? 5
+        : 0;
+    const compositeScore = Number(
+      (profitNorm + returnToDdNorm + winRateNorm + pfNorm + oosBonus).toFixed(1)
+    );
+
+    const tfLabel =
+      allowedTfs.length === tfList.length
+        ? excludeH4AndAbove
+          ? 'همه تایم‌های مجاز'
+          : 'همه تایم‌ها'
+        : allowedTfs.join('+');
+
+    return {
+      rank: 0,
+      goal: 'max_profit',
+      compositeScore,
+      returnToDdRatio,
+      titleFa: `${SL_MODE_LABELS_FA[slMode]} · ${em.title}`,
+      subtitleFa: `${tfLabel} · ${preset.titleFa} · ${sideStr === 'ALL' ? 'همه جهت‌ها' : sideStr} · ${zoneTiers[cand.tierIdx].label} (${selectedZoneKeys.length} ناحیه)`,
+      slMode,
+      slModeTitleFa: SL_MODE_LABELS_FA[slMode],
+      exitModel: em.model,
+      exitModelTitleFa: em.title,
+      sessionId: preset.id,
+      sessionTitleFa: preset.titleFa,
+      allowedTfs,
+      allowedHours: [...preset.hoursUtc],
+      side: sideStr,
+      selectedZoneKeys,
+      trades: sim.kpis.totalTrades,
+      winRate: sim.kpis.winRate,
+      profitFactor: sim.kpis.profitFactor,
+      netProfit: sim.kpis.netProfit,
+      maxDdMoney: sim.kpis.maxDdMoney,
+      maxDdPct: sim.kpis.maxDdPct,
+      maxEquityDdMoney: sim.kpis.maxEquityDdMoney,
+      maxEquityDdPct: sim.kpis.maxEquityDdPct,
+      oosConsistent: cand.oosConsistent,
+      last30Pf: cand.last30Pf,
+      last30NetMoney: cand.last30NetMoney,
+    };
+  });
+
+  scored.sort(
+    (a, b) =>
+      b.compositeScore - a.compositeScore ||
+      b.netProfit - a.netProfit ||
+      b.profitFactor - a.profitFactor ||
+      a.slMode.localeCompare(b.slMode) ||
+      a.exitModel.localeCompare(b.exitModel) ||
+      a.sessionId.localeCompare(b.sessionId)
+  );
+
+  const finalList = scored.slice(0, topN);
+  for (let i = 0; i < finalList.length; i++) {
+    finalList[i].rank = i + 1;
+  }
+  return finalList;
+}
+
+export function optimizeAnalyzerStrategies(params: {
+  trades: EvaluatedMoneyTrade[];
+  moneyCfg: DashboardMoneyConfig;
+  excludeH4AndAbove: boolean;
+  minSample: number;
+}): OptimizerProfile[] {
+  return extractTopStrategies({
+    rawSetups: params.trades.map((t) => t.setup),
+    moneyCfg: params.moneyCfg,
+    excludeH4AndAbove: params.excludeH4AndAbove,
+    minSample: params.minSample,
+    topN: 4,
+  });
+}
+
+export const LS_ANALYZER_RULES_KEY = 'flagpro_analyzer_rules_v1';
+
+export interface AnalyzerRulesConfig {
+  excludeH4Plus: boolean;
+  minSample: number;
+  autoRunSmart: boolean;
+  preferredGoal: OptimizerGoal;
+}
+
+export function loadAnalyzerRules(): AnalyzerRulesConfig {
+  try {
+    const raw = localStorage.getItem(LS_ANALYZER_RULES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        excludeH4Plus: parsed.excludeH4Plus !== false,
+        minSample: Math.max(2, Number(parsed.minSample ?? 3) || 3),
+        autoRunSmart: parsed.autoRunSmart !== false,
+        preferredGoal: (parsed.preferredGoal as OptimizerGoal) || 'min_dd',
+      };
+    }
+  } catch {}
+  return {
+    excludeH4Plus: true,
+    minSample: 3,
+    autoRunSmart: true,
+    preferredGoal: 'min_dd',
+  };
+}
+
+export function saveAnalyzerRules(next: AnalyzerRulesConfig): void {
+  try {
+    localStorage.setItem(LS_ANALYZER_RULES_KEY, JSON.stringify(next));
+  } catch {}
+}

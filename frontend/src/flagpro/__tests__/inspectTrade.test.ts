@@ -1,0 +1,308 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { BacktestTrade } from '../backtest/tradePass';
+import {
+  buildInspectOverlay,
+  inspectWindowFor,
+  replayStartMs,
+} from '../overlay/inspectTrade';
+import {
+  FlagProBroadcastMessage,
+  isChartTabOpen,
+  sendChartPong,
+  sendDashboardCommandToChart,
+  subscribeFlagProSync,
+} from '../sync/flagProSyncBus';
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+const origBroadcastChannel = (globalThis as Record<string, unknown>).BroadcastChannel;
+const origFetch = globalThis.fetch;
+
+class FakeBroadcastChannel {
+  static channels = new Map<string, Set<FakeBroadcastChannel>>();
+  readonly name: string;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  private listeners = new Set<(ev: MessageEvent) => void>();
+
+  constructor(name: string) {
+    this.name = name;
+    let set = FakeBroadcastChannel.channels.get(name);
+    if (!set) {
+      set = new Set();
+      FakeBroadcastChannel.channels.set(name, set);
+    }
+    set.add(this);
+  }
+
+  addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+    if (type === 'message') this.listeners.add(fn);
+  }
+
+  removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
+    if (type === 'message') this.listeners.delete(fn);
+  }
+
+  postMessage(data: unknown) {
+    const peers = FakeBroadcastChannel.channels.get(this.name);
+    if (!peers) return;
+    for (const peer of peers) {
+      if (peer === this) continue;
+      const ev = { data } as MessageEvent;
+      peer.onmessage?.(ev);
+      for (const fn of peer.listeners) fn(ev);
+    }
+  }
+
+  close() {
+    FakeBroadcastChannel.channels.get(this.name)?.delete(this);
+    this.listeners.clear();
+    this.onmessage = null;
+  }
+
+  static reset() {
+    FakeBroadcastChannel.channels.clear();
+  }
+}
+
+afterEach(() => {
+  FakeBroadcastChannel.reset();
+  if (origBroadcastChannel === undefined) {
+    delete (globalThis as Record<string, unknown>).BroadcastChannel;
+  } else {
+    (globalThis as Record<string, unknown>).BroadcastChannel = origBroadcastChannel;
+  }
+  globalThis.fetch = origFetch;
+});
+
+function makeTrade(overrides: Partial<BacktestTrade> = {}): BacktestTrade {
+  const t1Ms = Date.UTC(2026, 5, 10, 8, 0, 0);
+  const entryTimeMs = Date.UTC(2026, 5, 10, 10, 0, 0);
+  const exitTimeMs = Date.UTC(2026, 5, 10, 14, 0, 0);
+  return {
+    id: 'bt_5m_1',
+    boxId: 'box_1',
+    boxName: 'M5_1',
+    roleTag: 'Origin-BU',
+    conciseRole: 'Origin-BU',
+    originSourceTfTag: 'H4',
+    tf: '5m',
+    tfTag: 'M5',
+    isBuy: true,
+    boxStartTimeMs: t1Ms,
+    confirmTimeMs: t1Ms + 900_000,
+    entryTimeMs,
+    waitBarsToEntry: 3,
+    entryPrice: 2010,
+    slPrice: 2005,
+    risk: 5,
+    riskPips: 50,
+    spreadPips: 0.8,
+    tp1: 2015,
+    tp2: 2020,
+    tp3: 2025,
+    tp4: 2030,
+    tp1TimeMs: 0,
+    tp2TimeMs: 0,
+    tp3TimeMs: 0,
+    tp4TimeMs: exitTimeMs,
+    hitTP: 4,
+    isClosed: true,
+    exitTimeMs,
+    realizedR: 4,
+    scaleOutAvgR: 2.5,
+    smartScore: 50,
+    isGoldenKing: false,
+    rejectedByChartFilter: null,
+    passesRoleFilter: true,
+    nodeName: 'M5 Origin(H4) BU',
+    nodeTypeKey: 'M5 Origin(H4) BU',
+    slModes: {} as BacktestTrade['slModes'],
+    color: '#00e676',
+    nodeKey: '5m|1|2',
+    labelFirstSeenMs: t1Ms + 900_000,
+    isOpen: false,
+    dpBreakDir: null,
+    mouthBreakDir: null,
+    mouthParentTfTag: '',
+    boxGeometry: {
+      t1Ms,
+      t2Ms: entryTimeMs,
+      top: 2010,
+      bottom: 2005,
+      confirmationTimeMs: t1Ms + 900_000,
+    },
+    ...overrides,
+  };
+}
+
+describe('inspectTrade window, overlay and sync bus', () => {
+  it('inspectWindowFor surrounds box start and exit by 12 hours', () => {
+    const tr = makeTrade();
+    const w = inspectWindowFor(tr);
+    expect(w.fromMs).toBe(tr.boxGeometry.t1Ms - 12 * HOUR_MS);
+    expect(w.toMs).toBe(tr.exitTimeMs + 12 * HOUR_MS);
+  });
+
+  it('inspectWindowFor caps the span at 14 days and keeps the entry inside', () => {
+    const t1Ms = Date.UTC(2026, 4, 1, 0, 0, 0);
+    const entryTimeMs = Date.UTC(2026, 4, 15, 12, 0, 0);
+    const exitTimeMs = Date.UTC(2026, 5, 5, 12, 0, 0); // > 30 days span
+    const tr = makeTrade({
+      entryTimeMs,
+      exitTimeMs,
+      boxGeometry: {
+        t1Ms,
+        t2Ms: entryTimeMs,
+        top: 2010,
+        bottom: 2005,
+        confirmationTimeMs: t1Ms + 600_000,
+      },
+    });
+    const w = inspectWindowFor(tr);
+    expect(w.toMs - w.fromMs).toBeLessThanOrEqual(14 * DAY_MS);
+    expect(tr.entryTimeMs).toBeGreaterThanOrEqual(w.fromMs);
+    expect(tr.entryTimeMs).toBeLessThan(w.toMs);
+  });
+
+  it('inspectWindowFor handles an open trade (exitTimeMs 0)', () => {
+    const tr = makeTrade({ isOpen: true, isClosed: false, exitTimeMs: 0 });
+    const w = inspectWindowFor(tr);
+    expect(w.fromMs).toBe(tr.boxGeometry.t1Ms - 12 * HOUR_MS);
+    expect(w.toMs).toBe(tr.entryTimeMs + 12 * HOUR_MS);
+  });
+
+  it('replayStartMs is one minute before the entry', () => {
+    const tr = makeTrade();
+    expect(replayStartMs(tr)).toBe(tr.entryTimeMs - 60_000);
+  });
+
+  it('buildInspectOverlay maps box geometry, name, entry, SL and four TPs', () => {
+    const tr = makeTrade();
+    const ov = buildInspectOverlay(tr);
+    expect(ov.box.label).toBe('M5 Origin(H4) BU');
+    expect(ov.box.isBuy).toBe(true);
+    expect(ov.box.top).toBe(2010);
+    expect(ov.box.bottom).toBe(2005);
+    expect(ov.lines).toHaveLength(6);
+    expect(ov.lines.map((l) => l.kind)).toEqual(['entry', 'sl', 'tp1', 'tp2', 'tp3', 'tp4']);
+    expect(ov.entry).toEqual({ timeMs: tr.entryTimeMs, price: 2010 });
+    expect(ov.exit).toEqual({
+      timeMs: tr.exitTimeMs,
+      price: 2030,
+      reason: 'TP4 ✓ (+2.5R)',
+      isWin: true,
+    });
+  });
+
+  it('buildInspectOverlay has no exit for an open trade', () => {
+    const tr = makeTrade({ isOpen: true, isClosed: false, exitTimeMs: 0 });
+    expect(buildInspectOverlay(tr).exit).toBeNull();
+  });
+
+  it('isChartTabOpen resolves false when nobody answers', async () => {
+    (globalThis as Record<string, unknown>).BroadcastChannel = FakeBroadcastChannel;
+    const open = await isChartTabOpen(40);
+    expect(open).toBe(false);
+  });
+
+  it('isChartTabOpen resolves true on chart_pong', async () => {
+    (globalThis as Record<string, unknown>).BroadcastChannel = FakeBroadcastChannel;
+    const unsub = subscribeFlagProSync((msg) => {
+      if (msg.type === 'chart_ping') {
+        sendChartPong('XAUUSD');
+      }
+    });
+    const open = await isChartTabOpen(500);
+    unsub();
+    expect(open).toBe(true);
+  });
+
+  it('the new message types pass through subscribeFlagProSync', () => {
+    (globalThis as Record<string, unknown>).BroadcastChannel = FakeBroadcastChannel;
+    const received: FlagProBroadcastMessage[] = [];
+    const unsub = subscribeFlagProSync((msg) => received.push(msg));
+
+    // Send from a peer channel simulating the dashboard tab
+    const dashPeer = new FakeBroadcastChannel('flagpro_live_sync_v1');
+    const tr = makeTrade();
+    dashPeer.postMessage({
+      type: 'inspect_backtest_trade',
+      symbol: 'XAUUSD',
+      trade: tr,
+      sentAtMs: 123,
+    });
+    dashPeer.close();
+    unsub();
+
+    expect(received).toHaveLength(1);
+    expect(received[0].type).toBe('inspect_backtest_trade');
+    void sendDashboardCommandToChart;
+  });
+
+  it('uses explicit exitModel=fixed_2r and slMode=fixed_pips for SL, TP1..TP4, exit time, and reason', () => {
+    const t0 = Date.UTC(2026, 5, 10, 10, 0, 0);
+    const tp1Ts = t0 + 15 * 60_000;
+    const tp2Ts = t0 + 45 * 60_000;
+    const tr = makeTrade({
+      entryTimeMs: t0,
+      entryPrice: 2010,
+      slPrice: 2005, // atr_buffer SL (5 risk)
+      risk: 5,
+      tp1: 2015,
+      tp2: 2020,
+      tp3: 2025,
+      tp4: 2030,
+      hitTP: 1,
+      exitTimeMs: t0 + 180 * 60_000,
+      slModes: {
+        atr_buffer: {
+          slPrice: 2005,
+          riskPrice: 5,
+          riskPips: 50,
+          hitTP: 1,
+          isClosed: true,
+          exitTimeMs: t0 + 180 * 60_000,
+          exitPrice: 2005,
+          standardR: -1,
+          scaleOutHitTP: 1,
+          scaleOutAvgR: 0.25,
+          outcomeLabel: 'Win_Partial_BE',
+          tpTimes: [tp1Ts, 0, 0, 0],
+        },
+        fixed_pips: {
+          slPrice: 2000, // 10 risk under fixed_pips
+          riskPrice: 10,
+          riskPips: 100,
+          hitTP: 2,
+          isClosed: true,
+          exitTimeMs: t0 + 120 * 60_000,
+          exitPrice: 2000,
+          standardR: -1,
+          scaleOutHitTP: 2,
+          scaleOutAvgR: 0.75,
+          outcomeLabel: 'Win_Partial_BE',
+          tpTimes: [tp1Ts, tp2Ts, 0, 0],
+        },
+      } as BacktestTrade['slModes'],
+    });
+
+    const ov = buildInspectOverlay(tr, {
+      exitModel: 'fixed_2r',
+      slMode: 'fixed_pips',
+    });
+
+    expect(ov.lines.find((l) => l.kind === 'sl')?.price).toBe(2000);
+    expect(ov.lines.find((l) => l.kind === 'tp1')?.price).toBe(2020);
+    expect(ov.lines.find((l) => l.kind === 'tp2')?.price).toBe(2030);
+    expect(ov.lines.find((l) => l.kind === 'tp3')?.price).toBe(2040);
+    expect(ov.lines.find((l) => l.kind === 'tp4')?.price).toBe(2050);
+    expect(ov.lines.find((l) => l.kind === 'tp2')?.hitTimeMs).toBe(tp2Ts);
+    expect(ov.exit).toEqual({
+      timeMs: tp2Ts,
+      price: 2030,
+      reason: 'TP2 ✓ (+2R)',
+      isWin: true,
+    });
+  });
+});

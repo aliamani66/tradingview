@@ -1,0 +1,375 @@
+import { SimulatedTradeSetup, StopLossMode } from '../types';
+import {
+  EvaluatedMoneyTrade,
+  EXIT_STRATEGY_MODELS,
+  ExitStrategyModel,
+  resolveEffectiveRForExitModel,
+} from './analyticsEngine';
+
+export const EXIT_MODEL_SHORT_LABELS: Record<ExitStrategyModel, string> = {
+  scale_out_be: 'پلکانی ۴ پله',
+  scale_25_tp1_75_tp2: '25/75 TP2',
+  scale_50_tp1_50_tp2: '50/50 TP2',
+  scale_25_tp1_75_tp3: '25/75 TP3',
+  scale_50_tp1_50_tp3: '50/50 TP3',
+  be_tp1_full_tp2: 'BE + TP2',
+  fixed_1r: 'Fixed 1:1',
+  fixed_2r: 'Fixed 1:2',
+  fixed_3r: 'Fixed 1:3',
+  fixed_4r: 'Fixed 1:4',
+};
+
+type MaybeBacktestFields = {
+  isOpen?: boolean;
+};
+
+export interface TypeSplitStats {
+  total: number;
+  winRate: number | null;
+  profitFactor: number | null;
+}
+
+export interface NodeTypeRow {
+  key: string;
+  tfTag: string;
+  total: number;
+  open: number;
+  wins: number;
+  losses: number;
+  winRate: number | null;
+  profitFactor: number | null;
+  netMoney: number;
+  avgR: number | null;
+  lowSample: boolean;
+  first: TypeSplitStats | null;
+  last: TypeSplitStats | null;
+  tp1Pct: number | null;
+  tp2Pct: number | null;
+  tp3Pct: number | null;
+  tp4Pct: number | null;
+  bestExitModel: ExitStrategyModel | null;
+  bestExitShortLabel: string;
+}
+
+interface SplitAccumulator {
+  total: number;
+  wins: number;
+  losses: number;
+  gp: number;
+  gl: number;
+}
+
+interface NodeTypeAccumulator {
+  tfTag: string;
+  total: number;
+  open: number;
+  wins: number;
+  losses: number;
+  gp: number;
+  gl: number;
+  netMoney: number;
+  sumR: number;
+  tp1Hits: number;
+  tp2Hits: number;
+  tp3Hits: number;
+  tp4Hits: number;
+  exitSumR: Float64Array;
+  first: SplitAccumulator;
+  last: SplitAccumulator;
+}
+
+function createSplitAcc(): SplitAccumulator {
+  return { total: 0, wins: 0, losses: 0, gp: 0, gl: 0 };
+}
+
+function finalizeSplit(acc: SplitAccumulator): TypeSplitStats {
+  const decided = acc.wins + acc.losses;
+  return {
+    total: acc.total,
+    winRate: decided === 0 ? null : Number(((acc.wins / decided) * 100).toFixed(1)),
+    profitFactor:
+      acc.total === 0
+        ? null
+        : acc.gl > 0
+        ? Number((acc.gp / acc.gl).toFixed(2))
+        : acc.gp > 0
+        ? 99.9
+        : 0,
+  };
+}
+
+export function nodeTypeKeyOf(setup: SimulatedTradeSetup): string {
+  return setup.nodeTypeKey || `${setup.tfTag} | ${setup.conciseRole}`;
+}
+
+export function splitTimeMs(fromMs: number, toMs: number, firstShare = 0.7): number {
+  return fromMs + (toMs - fromMs) * firstShare;
+}
+
+export type NodeGroupingMode = 'exact' | 'role_family' | 'tf_role_family';
+
+export interface TimeframeSummaryRow {
+  tfTag: string;
+  total: number;
+  open: number;
+  wins: number;
+  losses: number;
+  winRate: number | null;
+  profitFactor: number | null;
+  netMoney: number;
+  sumR: number;
+}
+
+const TF_TAG_ORDER: Record<string, number> = {
+  W1: 1,
+  D1: 2,
+  H4: 3,
+  H1: 4,
+  M15: 5,
+  M5: 6,
+  M1: 7,
+};
+
+export function roleFamilyOf(setup: SimulatedTradeSetup): string {
+  const roles = setup.identity?.roles;
+  if (roles && roles.length > 0) {
+    return roles.join('+');
+  }
+  const key = nodeTypeKeyOf(setup);
+  if (key.includes('Origin')) return 'Origin';
+  if (key.includes('DP')) return 'DP';
+  if (key.includes('Mouth')) return 'Mouth';
+  if (key.includes('Swap') || key.includes('S-')) return 'Swap';
+  if (key.includes('RS')) return 'RS';
+  if (key.includes('LS')) return 'LS';
+  return 'فلگ ساده (Plain)';
+}
+
+export function nodeGroupKeyOf(
+  setup: SimulatedTradeSetup,
+  mode: NodeGroupingMode
+): string {
+  if (mode === 'exact') return nodeTypeKeyOf(setup);
+  const fam = roleFamilyOf(setup);
+  if (mode === 'role_family') return fam;
+  return `${setup.tfTag} · ${fam}`;
+}
+
+export function isTradeStillOpen(t: EvaluatedMoneyTrade): boolean {
+  if (typeof t.isClosed === 'boolean') return !t.isClosed;
+  const setup = t.setup as SimulatedTradeSetup & MaybeBacktestFields;
+  return setup.isOpen === true || setup.isClosed === false;
+}
+
+export function buildTimeframeSummary(
+  trades: EvaluatedMoneyTrade[]
+): TimeframeSummaryRow[] {
+  const map = new Map<
+    string,
+    {
+      total: number;
+      open: number;
+      wins: number;
+      losses: number;
+      gp: number;
+      gl: number;
+      netMoney: number;
+      sumR: number;
+    }
+  >();
+
+  for (let i = 0; i < trades.length; i++) {
+    const t = trades[i];
+    const setup = t.setup as SimulatedTradeSetup & MaybeBacktestFields;
+    const tfTag = setup.tfTag || 'M5';
+    let acc = map.get(tfTag);
+    if (!acc) {
+      acc = { total: 0, open: 0, wins: 0, losses: 0, gp: 0, gl: 0, netMoney: 0, sumR: 0 };
+      map.set(tfTag, acc);
+    }
+    if (isTradeStillOpen(t)) {
+      acc.open += 1;
+      continue;
+    }
+    acc.total += 1;
+    if (t.effectiveR > 0) acc.wins += 1;
+    else if (t.effectiveR < 0) acc.losses += 1;
+    if (t.netMoney >= 0) acc.gp += t.netMoney;
+    else acc.gl += Math.abs(t.netMoney);
+    acc.netMoney += t.netMoney;
+    acc.sumR += t.effectiveR;
+  }
+
+  const out: TimeframeSummaryRow[] = [];
+  for (const [tfTag, acc] of map.entries()) {
+    const decided = acc.wins + acc.losses;
+    out.push({
+      tfTag,
+      total: acc.total,
+      open: acc.open,
+      wins: acc.wins,
+      losses: acc.losses,
+      winRate: decided === 0 ? null : Number(((acc.wins / decided) * 100).toFixed(1)),
+      profitFactor:
+        acc.total === 0
+          ? null
+          : acc.gl > 0
+          ? Number((acc.gp / acc.gl).toFixed(2))
+          : acc.gp > 0
+          ? 99.9
+          : 0,
+      netMoney: Number(acc.netMoney.toFixed(2)),
+      sumR: Number(acc.sumR.toFixed(2)),
+    });
+  }
+
+  return out.sort(
+    (a, b) => (TF_TAG_ORDER[a.tfTag] ?? 99) - (TF_TAG_ORDER[b.tfTag] ?? 99)
+  );
+}
+
+export function buildNodeTypeTable(
+  trades: EvaluatedMoneyTrade[],
+  opts: {
+    minSample: number;
+    splitAtMs?: number;
+    grouping?: NodeGroupingMode;
+    tfFilter?: string;
+    slMode?: StopLossMode;
+  }
+): NodeTypeRow[] {
+  const hasSplit = opts.splitAtMs !== undefined;
+  const splitAt = opts.splitAtMs ?? 0;
+  const grouping: NodeGroupingMode = opts.grouping ?? 'exact';
+  const tfFilter = opts.tfFilter && opts.tfFilter !== 'ALL' ? opts.tfFilter : '';
+  const slMode: StopLossMode = opts.slMode ?? 'atr_buffer';
+  const exitCount = EXIT_STRATEGY_MODELS.length;
+  const map = new Map<string, NodeTypeAccumulator>();
+
+  for (let i = 0; i < trades.length; i++) {
+    const t = trades[i];
+    const setup = t.setup as SimulatedTradeSetup & MaybeBacktestFields;
+    if (tfFilter && setup.tfTag !== tfFilter) continue;
+    const key = nodeGroupKeyOf(setup, grouping);
+
+    let acc = map.get(key);
+    if (!acc) {
+      acc = {
+        tfTag: grouping === 'role_family' ? 'همه' : setup.tfTag,
+        total: 0,
+        open: 0,
+        wins: 0,
+        losses: 0,
+        gp: 0,
+        gl: 0,
+        netMoney: 0,
+        sumR: 0,
+        tp1Hits: 0,
+        tp2Hits: 0,
+        tp3Hits: 0,
+        tp4Hits: 0,
+        exitSumR: new Float64Array(exitCount),
+        first: createSplitAcc(),
+        last: createSplitAcc(),
+      };
+      map.set(key, acc);
+    }
+
+    if (isTradeStillOpen(t)) {
+      acc.open += 1;
+      continue;
+    }
+
+    acc.total += 1;
+    if (t.effectiveR > 0) acc.wins += 1;
+    else if (t.effectiveR < 0) acc.losses += 1;
+
+    if (t.netMoney >= 0) acc.gp += t.netMoney;
+    else acc.gl += Math.abs(t.netMoney);
+
+    acc.netMoney += t.netMoney;
+    acc.sumR += t.effectiveR;
+
+    const rawHitTP = setup.slModes?.[slMode]?.hitTP ?? setup.hitTP ?? 0;
+    if (rawHitTP >= 1) acc.tp1Hits += 1;
+    if (rawHitTP >= 2) acc.tp2Hits += 1;
+    if (rawHitTP >= 3) acc.tp3Hits += 1;
+    if (rawHitTP >= 4) acc.tp4Hits += 1;
+
+    for (let m = 0; m < exitCount; m++) {
+      acc.exitSumR[m] += resolveEffectiveRForExitModel(
+        setup,
+        EXIT_STRATEGY_MODELS[m].model,
+        slMode
+      ).effectiveR;
+    }
+
+    if (hasSplit) {
+      const target = setup.entryTimeMs < splitAt ? acc.first : acc.last;
+      target.total += 1;
+      if (t.effectiveR > 0) target.wins += 1;
+      else if (t.effectiveR < 0) target.losses += 1;
+      if (t.netMoney >= 0) target.gp += t.netMoney;
+      else target.gl += Math.abs(t.netMoney);
+    }
+  }
+
+  const pctOrNull = (hits: number, total: number): number | null =>
+    total > 0 ? Number(((hits / total) * 100).toFixed(1)) : null;
+
+  const rows: NodeTypeRow[] = [];
+  for (const [key, acc] of map.entries()) {
+    const decided = acc.wins + acc.losses;
+    const winRate =
+      decided === 0 ? null : Number(((acc.wins / decided) * 100).toFixed(1));
+    const profitFactor =
+      acc.total === 0
+        ? null
+        : acc.gl > 0
+        ? Number((acc.gp / acc.gl).toFixed(2))
+        : acc.gp > 0
+        ? 99.9
+        : 0;
+    const avgR =
+      acc.total === 0 ? null : Number((acc.sumR / acc.total).toFixed(2));
+
+    let bestExitModel: ExitStrategyModel | null = null;
+    let bestExitShortLabel = '—';
+    if (acc.total >= 2) {
+      let bestIdx = 0;
+      let bestSum = acc.exitSumR[0];
+      for (let m = 1; m < exitCount; m++) {
+        if (acc.exitSumR[m] > bestSum) {
+          bestSum = acc.exitSumR[m];
+          bestIdx = m;
+        }
+      }
+      bestExitModel = EXIT_STRATEGY_MODELS[bestIdx].model;
+      bestExitShortLabel = EXIT_MODEL_SHORT_LABELS[bestExitModel];
+    }
+
+    rows.push({
+      key,
+      tfTag: acc.tfTag,
+      total: acc.total,
+      open: acc.open,
+      wins: acc.wins,
+      losses: acc.losses,
+      winRate,
+      profitFactor,
+      netMoney: Number(acc.netMoney.toFixed(2)),
+      avgR,
+      lowSample: acc.total < opts.minSample,
+      first: hasSplit ? finalizeSplit(acc.first) : null,
+      last: hasSplit ? finalizeSplit(acc.last) : null,
+      tp1Pct: pctOrNull(acc.tp1Hits, acc.total),
+      tp2Pct: pctOrNull(acc.tp2Hits, acc.total),
+      tp3Pct: pctOrNull(acc.tp3Hits, acc.total),
+      tp4Pct: pctOrNull(acc.tp4Hits, acc.total),
+      bestExitModel,
+      bestExitShortLabel,
+    });
+  }
+
+  return rows.sort((a, b) => b.total - a.total || a.key.localeCompare(b.key));
+}

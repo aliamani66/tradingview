@@ -1,0 +1,432 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildPatternKingsLeaderboard,
+  EvaluatedMoneyTrade,
+} from '../dashboard/analyticsEngine';
+import {
+  MARKET_SESSION_PRESETS,
+  utcHourToIranLabel,
+} from '../dashboard/backtestAnalyzer';
+import {
+  buildNodeTypeTable,
+  buildTimeframeSummary,
+  isTradeStillOpen,
+  nodeTypeKeyOf,
+  splitTimeMs,
+} from '../dashboard/nodeTypeTable';
+import {
+  FlagProTimeframe,
+  SimulatedTradeSetup,
+  SingleSlModeOutcome,
+  StopLossMode,
+} from '../types';
+
+function makeDummySlModes(): Record<StopLossMode, SingleSlModeOutcome> {
+  const base: SingleSlModeOutcome = {
+    mode: 'atr_buffer',
+    slPrice: 1995,
+    riskPrice: 5,
+    riskPips: 5,
+    hitTP: 2,
+    isClosed: true,
+    exitTimeMs: 1_700_000_600_000,
+    exitPrice: 2010,
+    standardR: 2,
+    scaleOutHitTP: 2,
+    scaleOutAvgR: 1.25,
+    outcomeLabel: 'Win_1:2',
+  };
+  return {
+    fixed_pips: { ...base, mode: 'fixed_pips' },
+    atr_buffer: base,
+    pure_atr: { ...base, mode: 'pure_atr' },
+    box_percent: { ...base, mode: 'box_percent' },
+  };
+}
+
+interface TradeFixtureOpts {
+  id?: string;
+  tf?: FlagProTimeframe;
+  tfTag?: string;
+  conciseRole?: string;
+  nodeTypeKey?: string;
+  entryTimeMs?: number;
+  effectiveR?: number;
+  netMoney?: number;
+  isOpen?: boolean;
+}
+
+function makeEvalTrade(opts: TradeFixtureOpts): EvaluatedMoneyTrade {
+  const effectiveR = opts.effectiveR ?? 1;
+  const netMoney = opts.netMoney ?? effectiveR * 2;
+  const isOpen = opts.isOpen ?? false;
+  const entryTimeMs = opts.entryTimeMs ?? 1_700_000_000_000;
+  const setup: SimulatedTradeSetup & { isOpen?: boolean } = {
+    id: opts.id ?? 'tr_1',
+    boxId: 'box_1',
+    boxName: 'Box 1',
+    roleTag: opts.conciseRole ?? 'Origin-BU',
+    conciseRole: opts.conciseRole ?? 'Origin-BU',
+    originSourceTfTag: 'H4',
+    tf: opts.tf ?? '5m',
+    tfTag: opts.tfTag ?? 'M5',
+    isBuy: true,
+    boxStartTimeMs: entryTimeMs - 600_000,
+    confirmTimeMs: entryTimeMs - 300_000,
+    entryTimeMs,
+    waitBarsToEntry: 2,
+    entryPrice: 2000,
+    slPrice: 1995,
+    risk: 5,
+    riskPips: 5,
+    spreadPips: 1,
+    tp1: 2005,
+    tp2: 2010,
+    tp3: 2015,
+    tp4: 2020,
+    tp1TimeMs: effectiveR > 0 ? entryTimeMs + 60_000 : 0,
+    tp2TimeMs: effectiveR >= 1.25 ? entryTimeMs + 120_000 : 0,
+    tp3TimeMs: 0,
+    tp4TimeMs: 0,
+    hitTP: effectiveR > 0 ? 2 : 0,
+    isClosed: !isOpen,
+    exitTimeMs: isOpen ? 0 : entryTimeMs + 300_000,
+    realizedR: effectiveR,
+    scaleOutAvgR: effectiveR,
+    smartScore: 80,
+    isGoldenKing: false,
+    rejectedByChartFilter: null,
+    passesRoleFilter: true,
+    nodeTypeKey: opts.nodeTypeKey,
+    slModes: makeDummySlModes(),
+    color: '#38bdf8',
+    isOpen: opts.isOpen,
+  };
+
+  return {
+    setup,
+    effectiveR,
+    riskPips: 5,
+    riskMoney: 2,
+    grossMoney: netMoney + 0.24,
+    commissionMoney: 0.24,
+    netMoney,
+    isWin: effectiveR > 0 || netMoney > 0,
+    hitTP: effectiveR > 0 ? 2 : 0,
+    outcomeLabel: isOpen ? 'Open_Trade' : effectiveR > 0 ? 'Win_1:2' : 'Loss_SL',
+  };
+}
+
+describe('dashboardNodeTypes — nodeTypeTable & leaderboard key', () => {
+  it('groups by nodeTypeKey and falls back to the old key', () => {
+    const t1 = makeEvalTrade({
+      id: '1',
+      tfTag: 'M5',
+      conciseRole: 'Origin-BU',
+      nodeTypeKey: 'M5 Origin(H4) BU',
+      effectiveR: 2,
+      netMoney: 4,
+    });
+    const t2 = makeEvalTrade({
+      id: '2',
+      tfTag: 'M5',
+      conciseRole: 'Origin-BU ⬅ H4',
+      nodeTypeKey: 'M5 Origin(H4) BU',
+      effectiveR: -1,
+      netMoney: -2,
+    });
+    const tLegacy = makeEvalTrade({
+      id: '3',
+      tfTag: 'M15',
+      conciseRole: 'LS-BE',
+      nodeTypeKey: undefined,
+      effectiveR: 1,
+      netMoney: 2,
+    });
+
+    expect(nodeTypeKeyOf(t1.setup)).toBe('M5 Origin(H4) BU');
+    expect(nodeTypeKeyOf(tLegacy.setup)).toBe('M15 | LS-BE');
+
+    const rows = buildNodeTypeTable([t1, t2, tLegacy], { minSample: 30 });
+    expect(rows).toHaveLength(2);
+    expect(rows[0].key).toBe('M5 Origin(H4) BU');
+    expect(rows[0].total).toBe(2);
+    expect(rows[1].key).toBe('M15 | LS-BE');
+    expect(rows[1].total).toBe(1);
+  });
+
+  it('excludes open trades from every ratio and counts them', () => {
+    const trades = [
+      makeEvalTrade({ id: '1', nodeTypeKey: 'M5 DP(H1) BU', effectiveR: 2, netMoney: 5, isOpen: false }),
+      makeEvalTrade({ id: '2', nodeTypeKey: 'M5 DP(H1) BU', effectiveR: 1, netMoney: 3, isOpen: false }),
+      makeEvalTrade({ id: '3', nodeTypeKey: 'M5 DP(H1) BU', effectiveR: -1, netMoney: -2, isOpen: false }),
+      makeEvalTrade({ id: '4', nodeTypeKey: 'M5 DP(H1) BU', effectiveR: 4, netMoney: 20, isOpen: true }),
+      makeEvalTrade({ id: '5', nodeTypeKey: 'M5 DP(H1) BU', effectiveR: -1, netMoney: -10, isOpen: true }),
+    ];
+
+    const [row] = buildNodeTypeTable(trades, { minSample: 30 });
+    expect(row.total).toBe(3);
+    expect(row.open).toBe(2);
+    expect(row.wins).toBe(2);
+    expect(row.losses).toBe(1);
+    expect(row.winRate).toBe(66.7);
+    expect(row.profitFactor).toBe(4);
+    expect(row.netMoney).toBe(6);
+    expect(row.avgR).toBe(0.67);
+  });
+
+  it('a type with only open trades has null ratios', () => {
+    const trades = [
+      makeEvalTrade({ id: '1', nodeTypeKey: 'M1 Mouth(H1) BU', effectiveR: 0, netMoney: -0.24, isOpen: true }),
+      makeEvalTrade({ id: '2', nodeTypeKey: 'M1 Mouth(H1) BU', effectiveR: 1, netMoney: 2, isOpen: true }),
+    ];
+
+    const [row] = buildNodeTypeTable(trades, { minSample: 30 });
+    expect(row.total).toBe(0);
+    expect(row.open).toBe(2);
+    expect(row.wins).toBe(0);
+    expect(row.losses).toBe(0);
+    expect(row.winRate).toBeNull();
+    expect(row.profitFactor).toBeNull();
+    expect(row.avgR).toBeNull();
+    expect(row.netMoney).toBe(0);
+  });
+
+  it('lowSample follows minSample', () => {
+    const k29 = Array.from({ length: 29 }, (_, i) =>
+      makeEvalTrade({ id: `a_${i}`, nodeTypeKey: 'M5 LS(H4) BU', effectiveR: 1, netMoney: 2 })
+    );
+    const k30 = Array.from({ length: 30 }, (_, i) =>
+      makeEvalTrade({ id: `b_${i}`, nodeTypeKey: 'M5 Origin(H4) BU', effectiveR: 1, netMoney: 2 })
+    );
+
+    const rows = buildNodeTypeTable([...k29, ...k30], { minSample: 30 });
+    const row30 = rows.find((r) => r.key === 'M5 Origin(H4) BU')!;
+    const row29 = rows.find((r) => r.key === 'M5 LS(H4) BU')!;
+
+    expect(row30.total).toBe(30);
+    expect(row30.lowSample).toBe(false);
+    expect(row29.total).toBe(29);
+    expect(row29.lowSample).toBe(true);
+  });
+
+  it('70/30 split assigns by entry time', () => {
+    const fromMs = 1_000;
+    const toMs = 11_000;
+    const splitAt = splitTimeMs(fromMs, toMs); // 8_000
+    expect(splitAt).toBe(8_000);
+
+    const trades = [
+      makeEvalTrade({ id: '1', nodeTypeKey: 'M5 RS BU', entryTimeMs: 2_000, effectiveR: 2, netMoney: 4 }),
+      makeEvalTrade({ id: '2', nodeTypeKey: 'M5 RS BU', entryTimeMs: 7_999, effectiveR: -1, netMoney: -2 }),
+      makeEvalTrade({ id: '3', nodeTypeKey: 'M5 RS BU', entryTimeMs: 8_000, effectiveR: 1.5, netMoney: 3 }),
+      makeEvalTrade({ id: '4', nodeTypeKey: 'M5 RS BU', entryTimeMs: 10_000, effectiveR: 1, netMoney: 2 }),
+      makeEvalTrade({ id: '5', nodeTypeKey: 'M5 RS BU', entryTimeMs: 5_000, effectiveR: 1, netMoney: 2, isOpen: true }),
+    ];
+
+    const [row] = buildNodeTypeTable(trades, { minSample: 10, splitAtMs: splitAt });
+    expect(row.total).toBe(4);
+    expect(row.first).not.toBeNull();
+    expect(row.last).not.toBeNull();
+    expect(row.first!.total + row.last!.total).toBe(row.total);
+    expect(row.first).toEqual({ total: 2, winRate: 50, profitFactor: 2 });
+    expect(row.last).toEqual({ total: 2, winRate: 100, profitFactor: 99.9 });
+  });
+
+  it('no split when splitAtMs is undefined', () => {
+    const trades = [
+      makeEvalTrade({ id: '1', nodeTypeKey: 'M5 RS BU', effectiveR: 1, netMoney: 2 }),
+    ];
+    const [row] = buildNodeTypeTable(trades, { minSample: 30 });
+    expect(row.first).toBeNull();
+    expect(row.last).toBeNull();
+  });
+
+  it('rows carry no verdict', () => {
+    const trades = [
+      makeEvalTrade({ id: '1', nodeTypeKey: 'M5 Origin(H4) BU', effectiveR: 2.5, netMoney: 8 }),
+      makeEvalTrade({ id: '2', nodeTypeKey: 'M5 Origin(H4) BU', effectiveR: 2.5, netMoney: 8 }),
+    ];
+    const rows = buildNodeTypeTable(trades, { minSample: 30 });
+    expect('verdict' in rows[0]).toBe(false);
+  });
+
+  it('legacy leaderboard now keys by nodeTypeKey', () => {
+    const tWithKey = makeEvalTrade({
+      id: '1',
+      tfTag: 'M5',
+      conciseRole: 'Origin-BU',
+      nodeTypeKey: 'M5 Origin(H4) BU',
+      effectiveR: 2,
+      netMoney: 5,
+    });
+    const tWithoutKey = makeEvalTrade({
+      id: '2',
+      tfTag: 'M15',
+      conciseRole: 'LS-BE',
+      nodeTypeKey: undefined,
+      effectiveR: 1,
+      netMoney: 2,
+    });
+
+    const board = buildPatternKingsLeaderboard([tWithKey, tWithoutKey]);
+    expect(board.map((r) => r.key)).toEqual(['M5 Origin(H4) BU', 'M15 | LS-BE']);
+    expect('verdict' in board[0]).toBe(true);
+  });
+
+  it('20 000 trades under 200 ms', () => {
+    const keys = [
+      'M1 Mouth(H1) BU',
+      'M1 Origin(M15)+Mouth(H1) BE',
+      'M5 Origin(H4) BU',
+      'M5 LS(H4) BE',
+      'M5 DP(H1) BU',
+      'M15 RS BU',
+      'M15 S-Origin BE',
+      'H1 Origin(H4) BU',
+    ];
+    const trades: EvaluatedMoneyTrade[] = new Array(20_000);
+    for (let i = 0; i < 20_000; i++) {
+      trades[i] = makeEvalTrade({
+        id: `t_${i}`,
+        nodeTypeKey: keys[i % keys.length],
+        entryTimeMs: 1_700_000_000_000 + i * 60_000,
+        effectiveR: i % 3 === 0 ? -1 : 1.5,
+        netMoney: i % 3 === 0 ? -2 : 3,
+        isOpen: i % 25 === 0,
+      });
+    }
+
+    // Warm up JIT once
+    buildNodeTypeTable(trades.slice(0, 40), {
+      minSample: 30,
+      splitAtMs: 1_700_000_500_000,
+    });
+
+    const t0 = performance.now();
+    const rows = buildNodeTypeTable(trades, {
+      minSample: 30,
+      splitAtMs: 1_700_800_000_000,
+    });
+    const elapsedMs = performance.now() - t0;
+
+    expect(rows).toHaveLength(keys.length);
+    expect(elapsedMs).toBeLessThan(200);
+  });
+
+  it('groups by role_family and tf_role_family and filters by tf', () => {
+    const trades = [
+      makeEvalTrade({ id: '1', tfTag: 'M5', nodeTypeKey: 'M5 Origin(H4) BU', effectiveR: 2, netMoney: 4 }),
+      makeEvalTrade({ id: '2', tfTag: 'M5', nodeTypeKey: 'M5 Origin(H1) BE', effectiveR: -1, netMoney: -2 }),
+      makeEvalTrade({ id: '3', tfTag: 'M15', nodeTypeKey: 'M15 Origin(H4) BU', effectiveR: 1, netMoney: 2 }),
+    ];
+
+    const byRole = buildNodeTypeTable(trades, { minSample: 1, grouping: 'role_family' });
+    expect(byRole).toHaveLength(1);
+    expect(byRole[0].key).toBe('Origin');
+    expect(byRole[0].total).toBe(3);
+
+    const byTfRole = buildNodeTypeTable(trades, { minSample: 1, grouping: 'tf_role_family', tfFilter: 'M5' });
+    expect(byTfRole).toHaveLength(1);
+    expect(byTfRole[0].key).toBe('M5 · Origin');
+    expect(byTfRole[0].total).toBe(2);
+  });
+
+  it('buildTimeframeSummary aggregates closed/open/WR/sumR per timeframe', () => {
+    const trades = [
+      makeEvalTrade({ id: '1', tfTag: 'M15', effectiveR: 2, netMoney: 4 }),
+      makeEvalTrade({ id: '2', tfTag: 'M15', effectiveR: -1, netMoney: -2 }),
+      makeEvalTrade({ id: '3', tfTag: 'M5', effectiveR: 1, netMoney: 2, isOpen: true }),
+    ];
+    const sum = buildTimeframeSummary(trades);
+    expect(sum.map((s) => s.tfTag)).toEqual(['M15', 'M5']);
+    expect(sum[0].total).toBe(2);
+    expect(sum[0].winRate).toBe(50);
+    expect(sum[1].total).toBe(0);
+    expect(sum[1].open).toBe(1);
+  });
+
+  it('isTradeStillOpen returns true for live chart trade with isClosed=false and undefined isOpen', () => {
+    const liveOpen = makeEvalTrade({ id: 'live_open', nodeTypeKey: 'M5 RS BU', effectiveR: 0, netMoney: 0 });
+    delete (liveOpen.setup as { isOpen?: boolean }).isOpen;
+    liveOpen.setup.isClosed = false;
+
+    expect(isTradeStillOpen(liveOpen)).toBe(true);
+    const [row] = buildNodeTypeTable([liveOpen], { minSample: 1 });
+    expect(row.total).toBe(0);
+    expect(row.open).toBe(1);
+  });
+
+  it('computes raw TP1..TP4 hit percentages independent of active exitModel', () => {
+    const rawHits = [4, 2, 1, 0];
+    const trades = rawHits.map((rawHit, idx) => {
+      const tr = makeEvalTrade({
+        id: `tp_${idx}`,
+        nodeTypeKey: 'M5 Origin(H4) BU',
+        effectiveR: rawHit >= 1 ? 1 : -1,
+        netMoney: rawHit >= 1 ? 2 : -2,
+      });
+      // Simulate fixed_1r clamped EvaluatedMoneyTrade while slModes.atr_buffer keeps structural hitTP
+      tr.hitTP = rawHit >= 1 ? 1 : 0;
+      tr.setup.slModes.atr_buffer = {
+        ...tr.setup.slModes.atr_buffer,
+        hitTP: rawHit,
+        isClosed: true,
+        scaleOutHitTP: rawHit,
+        scaleOutAvgR: rawHit >= 4 ? 2.5 : rawHit === 2 ? 1.25 : rawHit === 1 ? 0.25 : -1,
+      };
+      return tr;
+    });
+
+    const [row] = buildNodeTypeTable(trades, { minSample: 1, slMode: 'atr_buffer' });
+    expect(row.tp1Pct).toBe(75);
+    expect(row.tp2Pct).toBe(50);
+    expect(row.tp3Pct).toBe(25);
+    expect(row.tp4Pct).toBe(25);
+  });
+
+  it('suggests fixed_1r as bestExitModel when all trades only reach TP1 and reverse before TP2', () => {
+    const trades = [0, 1, 2].map((idx) => {
+      const tr = makeEvalTrade({
+        id: `tp1_only_${idx}`,
+        nodeTypeKey: 'M5 DP(H1) BU',
+        effectiveR: 0.25,
+        netMoney: 0.5,
+      });
+      tr.setup.hitTP = 1;
+      tr.setup.slModes.atr_buffer = {
+        ...tr.setup.slModes.atr_buffer,
+        hitTP: 1,
+        isClosed: true,
+        stoppedOut: true,
+        standardR: -1,
+        scaleOutHitTP: 1,
+        scaleOutAvgR: 0.25,
+        scaleOutClosed: true,
+        beOnlyHitTP: 1,
+        beOnlyClosed: true,
+      };
+      return tr;
+    });
+
+    const [row] = buildNodeTypeTable(trades, { minSample: 1, slMode: 'atr_buffer' });
+    expect(row.bestExitModel).toBe('fixed_1r');
+    expect(row.bestExitShortLabel).toBe('Fixed 1:1');
+  });
+
+  it('converts UTC hours to Iran (UTC+03:30) and defines all 6 market session presets', () => {
+    expect(utcHourToIranLabel(0)).toBe('03:30');
+    expect(utcHourToIranLabel(7)).toBe('10:30');
+    expect(utcHourToIranLabel(20)).toBe('23:30');
+    expect(utcHourToIranLabel(21)).toBe('00:30');
+
+    expect(MARKET_SESSION_PRESETS).toHaveLength(6);
+    const byId = Object.fromEntries(MARKET_SESSION_PRESETS.map((s) => [s.id, s]));
+    expect(byId.all_24h.hoursUtc).toHaveLength(24);
+    expect(byId.no_rollover.hoursUtc).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+    expect(byId.london_ny.hoursUtc).toEqual([7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    expect(byId.london_overlap.hoursUtc).toEqual([7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    expect(byId.overlap_ny.hoursUtc).toEqual([12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    expect(byId.peak_overlap.hoursUtc).toEqual([12, 13, 14, 15]);
+  });
+});

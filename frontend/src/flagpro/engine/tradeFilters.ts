@@ -65,19 +65,47 @@ export function isRewardLessThanFriction(
   return riskPips <= minRequiredPips;
 }
 
+/**
+ * Formats picked Golden King keys into CSV tokens for `settings.allowedKingsCsv`.
+ * Supports new `nodeTypeKey` format (no `|`, e.g. `"M5 Origin(H4) BU"`) as well as
+ * legacy `"TF | Role"` format (`"Role|TF"`).
+ */
+export function formatPickedKingsCsv(keys: string[]): string {
+  return keys
+    .map((raw) => {
+      const k = raw.trim();
+      if (!k) return '';
+      if (k.includes('|')) {
+        const parts = k.split('|').map((s) => s.trim());
+        if (parts.length === 2 && parts[0] && parts[1]) {
+          return `${parts[1]}|${parts[0]}`;
+        }
+      }
+      return k;
+    })
+    .filter(Boolean)
+    .join(', ');
+}
+
 export function isQualifiedGoldenKing(
   tf: FlagProTimeframe,
   rawRole: string,
-  settings: FlagProSettings
+  settings: FlagProSettings,
+  nodeTypeKey?: string
 ): boolean {
   const role = canonicalizeRoleForFilter(rawRole);
   const tfLabel = FLAGPRO_TF_LABELS[tf];
   const customCsv = (settings.allowedKingsCsv || '').trim();
   if (customCsv.length > 0) {
-    const tokens = customCsv
+    const rawTokens = customCsv
       .split(',')
-      .map((s) => canonicalizeRoleForFilter(s.trim()))
+      .map((s) => s.trim())
       .filter(Boolean);
+    const exactKey = (nodeTypeKey || '').trim();
+    if (exactKey && rawTokens.includes(exactKey)) return true;
+    const rawTrimmed = rawRole.trim();
+    if (rawTrimmed && rawTokens.includes(rawTrimmed)) return true;
+    const tokens = rawTokens.map((s) => canonicalizeRoleForFilter(s));
     const k1 = `${role}|${tfLabel}`;
     const k2 = `${role} [${tfLabel}]`;
     return tokens.includes(k1) || tokens.includes(k2) || tokens.includes(role);

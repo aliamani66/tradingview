@@ -1,0 +1,479 @@
+import { describe, expect, it } from 'vitest';
+import type { Candle } from '../../types/chart';
+import { simulateSingleModeLifecycle, simulateSingleNodeTrade } from '../engine/singleNodeSim';
+import {
+  DEFAULT_FLAGPRO_SETTINGS,
+  FlagBoxItem,
+  SimulatedTradeSetup,
+} from '../types';
+import goldenOrigin from './fixtures/golden/trades-origin.json';
+import goldenPassport from './fixtures/golden/trades-passport.json';
+import goldenVisibleRoles from './fixtures/golden/trades-visible-roles.json';
+import { runPassportPipeline, runVisibleRolesPipeline } from './fixtures/legacyPipelines';
+import { buildOriginScenario, runScenarioAt } from './fixtures/originScenario';
+
+function stripPassport(trades: SimulatedTradeSetup[]) {
+  return trades.map(({ passport: _p, slModes, ...rest }) => {
+    const cleanSlModes = Object.fromEntries(
+      Object.entries(slModes).map(([mode, out]) => {
+        const {
+          maeR: _maeR,
+          maeTimeMs: _maeTimeMs,
+          scaleOutClosed: _sc,
+          scaleOutExitTimeMs: _se,
+          scaleOutMaeR: _sm,
+          beOnlyHitTP: _bh,
+          beOnlyClosed: _bc,
+          beOnlyExitTimeMs: _be,
+          beOnlyMaeR: _bm,
+          tpTimes: _tt,
+          maeBeforeTp: _mbt,
+          stoppedOut: _so,
+          ...legacyOut
+        } = out;
+        return [mode, legacyOut];
+      })
+    );
+    return { ...rest, slModes: cleanSlModes };
+  });
+}
+
+function runOriginWithMicroBoxes() {
+  const s = buildOriginScenario({ mouthAtBreak: true });
+  const d = DEFAULT_FLAGPRO_SETTINGS;
+  return runScenarioAt(s, s.tEnd, {
+    timeframes: {
+      ...d.timeframes,
+      '4h': { ...d.timeframes['4h'], useAsIndepPivot: true },
+      '15m': { ...d.timeframes['15m'], showBoxes: true },
+      '5m': { ...d.timeframes['5m'], showBoxes: true },
+      '1m': { ...d.timeframes['1m'], showBoxes: true },
+    },
+  });
+}
+
+function makeSimpleBox(overrides: Partial<FlagBoxItem> = {}): FlagBoxItem {
+  const baseTs = 1_700_000_000_000;
+  return {
+    id: 'test_box_1',
+    tf: '5m',
+    tfTag: 'M5',
+    boxName: 'M5_Test',
+    swingIdx: 1,
+    isBullish: true,
+    top: 2010,
+    bottom: 2005,
+    topPivotTimeMs: baseTs + 300_000,
+    bottomPivotTimeMs: baseTs + 600_000,
+    t1Ms: baseTs,
+    t2Ms: baseTs + 3_000_000,
+    formationTimeMs: baseTs + 600_000,
+    confirmationTimeMs: baseTs + 900_000,
+    isMitigated: false,
+    baseColor: '#00e676',
+    baseWidth: 1,
+    baseStyle: 'solid',
+    isOInner: false,
+    isOInnerBull: false,
+    originSourceTfTag: '',
+    isPreIP: false,
+    isLSBull: false,
+    lsSourceTfTag: '',
+    targetIPTimeMs: 0,
+    targetIPIsHigh: false,
+    isBOFlag: false,
+    isRSBull: false,
+    rsTags: [],
+    isSwap: false,
+    isSwapBull: false,
+    swapSourceRole: '',
+    hasTradeEntered: false,
+    passesRoleFilter: true,
+    conciseRoleTag: 'Flag-BU',
+    fullChainRoleTag: 'Flag-BU',
+    displayLabel: 'M5 BU',
+    nodeTypeKey: 'M5 BU',
+    drawColor: '#00e676',
+    drawWidth: 1,
+    drawStyle: 'solid',
+    isMacro: false,
+    ...overrides,
+  };
+}
+
+describe('singleNodeSim shared trade logic', () => {
+  it('golden: live simulator output is byte-identical after the extraction', () => {
+    expect(stripPassport(runVisibleRolesPipeline().allEvaluatedTrades)).toEqual(
+      goldenVisibleRoles,
+    );
+    expect(stripPassport(runPassportPipeline().allEvaluatedTrades)).toEqual(
+      goldenPassport,
+    );
+    expect(stripPassport(runOriginWithMicroBoxes().allEvaluatedTrades)).toEqual(
+      goldenOrigin,
+    );
+  });
+
+  it('searchStartTimeMs delays the entry scan', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000; // 5m
+    const box = makeSimpleBox();
+    const series: Candle[] = [];
+    for (let i = 0; i < 30; i++) {
+      const ts = baseTs + i * step;
+      // Confirm at i=3, depart at i=4, first pullback touch at i=6, second pullback at i=20
+      let open = 2008;
+      let high = 2009;
+      let low = 2006;
+      let close = 2008;
+      if (i === 4) {
+        open = 2010;
+        high = 2016;
+        low = 2009.5;
+        close = 2015;
+      } else if (i === 5) {
+        open = 2015;
+        high = 2017;
+        low = 2012;
+        close = 2014;
+      } else if (i === 6) {
+        open = 2014;
+        high = 2014.5;
+        low = 2009.5; // touches 2010 entry
+        close = 2012;
+      } else if (i >= 7 && i < 18) {
+        open = 2013;
+        high = 2016;
+        low = 2011.5;
+        close = 2014;
+      } else if (i === 18) {
+        open = 2014;
+        high = 2018;
+        low = 2013;
+        close = 2017;
+      } else if (i === 19) {
+        open = 2017;
+        high = 2018;
+        low = 2012;
+        close = 2016;
+      } else if (i === 20) {
+        open = 2016;
+        high = 2016.5;
+        low = 2009.6; // second pullback touch
+        close = 2013;
+      } else if (i > 20) {
+        open = 2014;
+        high = 2025;
+        low = 2012;
+        close = 2022;
+      }
+      series.push({ timestamp: ts, open, high, low, close, volume: 100 });
+    }
+
+    const first = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      spreadPriceOverride: 0,
+    });
+    expect(first).not.toBeNull();
+    const tE = first!.entryTimeMs;
+    expect(tE).toBe(baseTs + 6 * step);
+
+    const delayed = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      searchStartTimeMs: tE + 10 * step,
+      spreadPriceOverride: 0,
+    });
+    expect(delayed).not.toBeNull();
+    expect(delayed!.entryTimeMs).toBeGreaterThan(tE);
+    expect(delayed!.entryTimeMs).toBe(baseTs + 20 * step);
+  });
+
+  it('searchEndTimeMs blocks a later entry', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    const box = makeSimpleBox();
+    const series: Candle[] = [];
+    for (let i = 0; i < 12; i++) {
+      const ts = baseTs + i * step;
+      if (i === 4) {
+        series.push({ timestamp: ts, open: 2010, high: 2016, low: 2010, close: 2015, volume: 100 });
+      } else if (i === 5) {
+        series.push({ timestamp: ts, open: 2015, high: 2016, low: 2012, close: 2015, volume: 100 });
+      } else if (i === 6) {
+        series.push({ timestamp: ts, open: 2015, high: 2015, low: 2009.5, close: 2012, volume: 100 });
+      } else if (i > 6) {
+        series.push({ timestamp: ts, open: 2012, high: 2015, low: 2011, close: 2014, volume: 100 });
+      } else {
+        series.push({ timestamp: ts, open: 2008, high: 2009.5, low: 2006, close: 2008.5, volume: 100 });
+      }
+    }
+    const tE = baseTs + 6 * step;
+
+    const blocked = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      searchEndTimeMs: tE,
+      spreadPriceOverride: 0,
+    });
+    expect(blocked).toBeNull();
+
+    const allowed = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      searchEndTimeMs: tE + 1,
+      spreadPriceOverride: 0,
+    });
+    expect(allowed).not.toBeNull();
+    expect(allowed!.entryTimeMs).toBe(tE);
+  });
+
+  it('spreadPriceOverride replaces candle spread and the setting', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    const box = makeSimpleBox(); // buy entry = 2010
+    const settings = {
+      ...DEFAULT_FLAGPRO_SETTINGS,
+      estimatedSpreadPips: 50, // 5.0 price units
+    };
+
+    // Bar 5 has low = 2011.0 (does NOT touch 2010 with 0 spread, WOULD touch with 500pt spread!)
+    // Bar 7 has low = 2010.0 (touches 2010 with 0 spread)
+    const series: Candle[] = [];
+    for (let i = 0; i < 12; i++) {
+      const ts = baseTs + i * step;
+      if (i === 4) {
+        series.push({ timestamp: ts, open: 2011, high: 2018, low: 2011, close: 2017, volume: 100, spread: 500 });
+      } else if (i === 5 || i === 6) {
+        series.push({ timestamp: ts, open: 2017, high: 2017, low: 2011.0, close: 2015, volume: 100, spread: 500 });
+      } else if (i === 7) {
+        series.push({ timestamp: ts, open: 2015, high: 2015, low: 2010.0, close: 2013, volume: 100, spread: 500 });
+      } else if (i > 7) {
+        series.push({ timestamp: ts, open: 2013, high: 2016, low: 2012.0, close: 2015, volume: 100, spread: 500 });
+      } else {
+        series.push({ timestamp: ts, open: 2008, high: 2009.5, low: 2006, close: 2008.5, volume: 100, spread: 500 });
+      }
+    }
+
+    const trade = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      spreadPriceOverride: 0,
+    });
+    expect(trade).not.toBeNull();
+    expect(trade!.entryTimeMs).toBe(baseTs + 7 * step);
+    expect(trade!.spreadPips).toBe(0);
+  });
+
+  it('waiting limits count from the search start', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    const box = makeSimpleBox(); // confirms at i=3
+    const series: Candle[] = [];
+
+    // 100 bars after confirmation (well past 40-bar & 60-bar limits from confirmTimeMs),
+    // price departs at i=102 and pulls back at i=104
+    for (let i = 0; i < 110; i++) {
+      const ts = baseTs + i * step;
+      if (i === 102) {
+        series.push({ timestamp: ts, open: 2010, high: 2018, low: 2009.5, close: 2016, volume: 100 });
+      } else if (i === 103) {
+        series.push({ timestamp: ts, open: 2016, high: 2017, low: 2012, close: 2016, volume: 100 });
+      } else if (i === 104) {
+        series.push({ timestamp: ts, open: 2016, high: 2016, low: 2009.8, close: 2013, volume: 100 });
+      } else if (i > 104) {
+        series.push({ timestamp: ts, open: 2013, high: 2016, low: 2012, close: 2015, volume: 100 });
+      } else {
+        series.push({ timestamp: ts, open: 2008, high: 2009.5, low: 2006.5, close: 2008, volume: 100 });
+      }
+    }
+
+    // Without searchStartTimeMs, the 40-bar / 60-bar limit expires long before i=102
+    const withoutSearchStart = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      spreadPriceOverride: 0,
+    });
+    expect(withoutSearchStart).toBeNull();
+
+    // With searchStartTimeMs at i=100, departure at i=102 and pullback at i=104 succeed!
+    const withSearchStart = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      searchStartTimeMs: baseTs + 100 * step,
+      spreadPriceOverride: 0,
+    });
+    expect(withSearchStart).not.toBeNull();
+    expect(withSearchStart!.entryTimeMs).toBe(baseTs + 104 * step);
+  });
+
+  it('marks standardR = -1 and stoppedOut = true when BUY hits TP2 then stops out before TP4', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    const exitSeries: Candle[] = [
+      { timestamp: baseTs, open: 2010, high: 2011, low: 2010, close: 2010, volume: 100 },
+      { timestamp: baseTs + step, open: 2010, high: 2021, low: 2010.5, close: 2020, volume: 100 }, // hits TP1(2015) & TP2(2020), not TP4(2030)
+      { timestamp: baseTs + 2 * step, open: 2020, high: 2020, low: 2004, close: 2005, volume: 100 }, // hits SL(2005)
+    ];
+
+    const { outcome } = simulateSingleModeLifecycle({
+      mode: 'atr_buffer',
+      isBuy: true,
+      entryPrice: 2010,
+      slPrice: 2005,
+      risk: 5,
+      riskPips: 50,
+      exitSeries,
+      exitStartIdx: 1,
+      pointSize: 0.01,
+      fallbackSpread: 0,
+      spreadPriceOverride: 0,
+    });
+
+    expect(outcome.hitTP).toBe(2);
+    expect(outcome.isClosed).toBe(true);
+    expect(outcome.stoppedOut).toBe(true);
+    expect(outcome.standardR).toBe(-1);
+  });
+
+  it('didDepart requires high >= minDeparturePrice and ignores close 0.02 above box.top', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 60_000; // 1m
+    const box = makeSimpleBox({
+      tf: '1m',
+      tfTag: 'M1',
+      top: 2010,
+      bottom: 2005, // height = 5 -> minDeparturePrice = 2010.75
+      t1Ms: baseTs,
+      t2Ms: baseTs + 10 * step,
+      formationTimeMs: baseTs + 2 * step,
+      confirmationTimeMs: baseTs + 3 * step,
+    });
+
+    const series: Candle[] = [
+      { timestamp: baseTs, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + 2 * step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + 3 * step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      // Close is 0.02 above box.top (2010.02), but high (2010.2) < minDeparturePrice (2010.75) -> must NOT depart!
+      { timestamp: baseTs + 4 * step, open: 2009.5, high: 2010.2, low: 2009, close: 2010.02, volume: 100 },
+      // Pulls back to entry (2010) at i=5; must NOT enter because no real departure happened yet
+      { timestamp: baseTs + 5 * step, open: 2010.02, high: 2010.3, low: 2009.8, close: 2009.9, volume: 100 },
+      { timestamp: baseTs + 6 * step, open: 2009.9, high: 2010.1, low: 2009.5, close: 2009.8, volume: 100 },
+    ];
+
+    const noTrade = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      spreadPriceOverride: 0,
+    });
+    expect(noTrade).toBeNull();
+  });
+
+  it('closes immediately at -1R on the entry candle when entry candle also breaks activeSlPrice', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000; // 5m
+    const box = makeSimpleBox(); // top=2010, bottom=2005, confirms at i=3
+    const settings = { ...DEFAULT_FLAGPRO_SETTINGS, slMode: 'fixed_pips' as const, slFixedPips: 10 }; // activeSlPrice = 2004
+
+    const series: Candle[] = [
+      { timestamp: baseTs, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + 2 * step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + 3 * step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + 4 * step, open: 2010, high: 2016, low: 2009.5, close: 2015, volume: 100 }, // departs
+      // Sharp spike bar: touches entryPrice (2010) AND breaks activeSlPrice (2004)!
+      { timestamp: baseTs + 5 * step, open: 2015, high: 2015, low: 2002, close: 2012, volume: 100 },
+      // Subsequent candles rally past TP4
+      { timestamp: baseTs + 6 * step, open: 2012, high: 2060, low: 2012, close: 2055, volume: 100 },
+      { timestamp: baseTs + 7 * step, open: 2055, high: 2070, low: 2050, close: 2065, volume: 100 },
+    ];
+
+    const trade = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      settings,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      spreadPriceOverride: 0,
+    });
+
+    expect(trade).not.toBeNull();
+    expect(trade!.entryTimeMs).toBe(baseTs + 5 * step);
+    expect(trade!.hitTP).toBe(0);
+    expect(trade!.isClosed).toBe(true);
+    expect(trade!.exitTimeMs).toBe(trade!.entryTimeMs);
+    expect(trade!.scaleOutAvgR).toBe(-1);
+    expect(trade!.realizedR).toBe(-1);
+  });
+});

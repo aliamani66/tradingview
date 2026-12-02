@@ -4,6 +4,7 @@ import {
   simulatePaperBarTick,
   sliceCandlesAtReplayTime,
 } from '../services/replayEngine';
+import { fetchOlderPagesToReach } from '../services/replayChartView';
 import {
   AccountSummary,
   ActiveIndicator,
@@ -86,6 +87,9 @@ export interface ChartActionsBridge {
   applyReplaySlice?: (candles: Candle[]) => void;
   updateReplayCandle?: (candle: Candle) => void;
   restoreAllCandles?: (candles: Candle[]) => void;
+  getVisibleViewportTimestamps?: () => { leftTs: number | null; rightTs: number | null };
+  getVisibleRightTimestamp?: () => number | null;
+  scrollToTimestamp?: (ts: number) => void;
   setVisibleRangeBars?: (bars: number) => void;
   resetChartScale?: () => void;
   captureChartBaseImage?: () => string | null;
@@ -130,6 +134,7 @@ export interface ChartActionsBridge {
   copyOverlayById?: (id: string) => void;
   renameOverlayGroup?: (groupId: string, newName: string) => void;
   selectOverlayById?: (id: string) => void;
+  goToOverlayById?: (id: string) => void;
   loadMoreDeepHistory?: (bars?: number) => void;
   jumpToDate?: (dateStr: string) => void;
   zoomInChart?: () => void;
@@ -596,7 +601,7 @@ export const useChartStore = create<ChartStore>((set, get) => ({
   secondaryPanes: loadLS<Record<SecondaryPaneId, PaneConfig>>('tv_secondary_panes', {
     ...DEFAULT_SECONDARY_PANES,
   }),
-  rightSidebarTab: 'watchlist',
+  rightSidebarTab: 'flagpro',
   watchlistSymbols: loadInitialWatchlist(),
   collapsedSections: {},
   watchlistVisible: true,
@@ -643,7 +648,7 @@ export const useChartStore = create<ChartStore>((set, get) => ({
   account: null,
   positions: [],
   orders: [],
-  tradeDockOpen: true,
+  tradeDockOpen: false,
   defaultLot: 0.01,
   riskPct: 1.0,
   mt5WindowHidden: false,
@@ -1862,6 +1867,13 @@ export const useChartStore = create<ChartStore>((set, get) => ({
     const state = get();
     if (!state.replay.isActive) return;
     const anchorMs = state.replay.replayTimeMs;
+    const viewport = state.bridge.getVisibleViewportTimestamps?.() ?? {
+      leftTs: null,
+      rightTs: state.bridge.getVisibleRightTimestamp?.() ?? null,
+    };
+    const restoreRightTs = viewport.rightTs ?? state.bridge.getVisibleRightTimestamp?.() ?? null;
+    const coverageTargetTs = restoreRightTs ?? viewport.leftTs;
+
     set((s) => ({
       replay: { ...s.replay, isPlaying: false, isLoadingReplayData: true },
     }));
@@ -1877,6 +1889,16 @@ export const useChartStore = create<ChartStore>((set, get) => ({
       const olderHistory = (histRes?.candles ?? []).filter((c) => c.timestamp < windowStartTs);
       if (olderHistory.length > 0) {
         res.candles = [...olderHistory, ...res.candles];
+      }
+      if (coverageTargetTs !== null && coverageTargetTs < anchorMs) {
+        const extended = await fetchOlderPagesToReach(
+          res.candles,
+          coverageTargetTs,
+          Boolean(histRes?.has_more ?? true),
+          (beforeTs) => api.getCandles(state.symbol, tf, 5000, beforeTs),
+          2
+        );
+        res.candles = extended.candles;
       }
       const tfSec = getTimeframeSeconds(tf);
       const tfMs = tfSec * 1000;
@@ -1921,6 +1943,9 @@ export const useChartStore = create<ChartStore>((set, get) => ({
 
       get().bridge.applyReplaySlice?.(visible);
       const last = visible[visible.length - 1];
+      if (restoreRightTs !== null && last && restoreRightTs < last.timestamp) {
+        get().bridge.scrollToTimestamp?.(restoreRightTs);
+      }
       set((s) => ({
         candles: visible,
         replay: {

@@ -23,8 +23,8 @@ The user is a trader. The chart draws "nodes" (flag boxes) on seven timeframes a
 | Plan | What it delivers | Status | Branch |
 |---|---|---|---|
 | 1. Chart engine | zigzag registers points on closed candles only; independent pivots as soon as the node shape completes (timely Origin); short structured node names; DP role; mouth node | **Done** — 105/105 frontend tests, type-check and build clean; pushed | `feat/flagpro-phase1-engine` |
-| 2. Backtest data and engine | separate real-1m store + import job; walk-forward engine that labels each trade with the node's name at entry | Not started | `feat/flagpro-phase1-backtest` (create from the Plan 1 branch) |
-| 3. Dashboard and inspection | dashboard reads a stored run; node-type table; mouth/DP table; "deep backtest" tab; open a trade on the chart in replay | Not started | `feat/flagpro-phase1-dashboard` (create from the Plan 2 branch) |
+| 2. Backtest data and engine | separate real-1m store + import job; walk-forward engine that labels each trade with the node's name at entry | **Done** — store, import, API, HTF builder, slicer, timelines, trade pass, worker & API client verified | `main` |
+| 3. Dashboard and inspection | dashboard reads a stored run; node-type table; mouth/DP table; "deep backtest" tab; open a trade on the chart in replay | **Done** — linear concurrency, node-type & mouth/DP tables, deep-backtest tab, inspect-window & replay overlay verified | `main` |
 
 Order is fixed: 3 needs 2, 2 needs 1.
 

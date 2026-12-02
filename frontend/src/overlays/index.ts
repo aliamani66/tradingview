@@ -1,5 +1,5 @@
 import { registerOverlay, OverlayTemplate } from 'klinecharts';
-import { DrawingExtendConfig, FibLevelItem, getContrastTextColor } from '../types/chart';
+import { DrawingExtendConfig, FibLevelItem, getContrastTextColor, getTimeframeSeconds } from '../types/chart';
 import { useChartStore } from '../store/useChartStore';
 import { riskRewardLongOverlay, riskRewardShortOverlay } from './riskRewardOverlay';
 import { rulerMeasureOverlay } from './rulerOverlay';
@@ -302,6 +302,64 @@ export function isOverlayVisibleForTimeframe(extendData: any): boolean {
   if (!vis || vis.allTimeframes !== false) return true;
   if (!Array.isArray(vis.timeframes)) return true;
   return vis.timeframes.includes(activeOverlayTimeframe);
+}
+
+/**
+ * KLineCharts `timestampToDataIndex` clamps timestamps outside `[candles[0], candles[last]]`
+ * onto bar `0` or `length - 2`, pulling historical HTF drawings or future replay drawings onto
+ * the visible candles after a timeframe switch. Extrapolate those off-range X coordinates linearly
+ * into off-screen left / future space instead.
+ */
+export function resolveOverlayCoordinates(
+  coordinates: Array<{ x: number; y: number }>,
+  overlay?: { points?: Array<{ timestamp?: number; dataIndex?: number; value?: number }> } | null
+): Array<{ x: number; y: number }> {
+  const points = overlay?.points;
+  if (!Array.isArray(points) || points.length === 0 || coordinates.length === 0) {
+    return coordinates;
+  }
+  const candles = useChartStore.getState().candles;
+  if (!candles || candles.length === 0) return coordinates;
+
+  const firstTs = candles[0].timestamp;
+  const lastIdx = candles.length - 1;
+  const lastTs = candles[lastIdx].timestamp;
+
+  let hasOutOfRange = false;
+  for (let i = 0; i < points.length && i < coordinates.length; i++) {
+    const ts = points[i]?.timestamp;
+    if (typeof ts === 'number' && Number.isFinite(ts) && (ts < firstTs || ts > lastTs)) {
+      hasOutOfRange = true;
+      break;
+    }
+  }
+  if (!hasOutOfRange) return coordinates;
+
+  const tfMs = Math.max(60_000, getTimeframeSeconds(activeOverlayTimeframe) * 1000);
+  const outQueries: Array<{ idx: number; query: { dataIndex: number; value?: number } }> = [];
+  for (let i = 0; i < points.length && i < coordinates.length; i++) {
+    const p = points[i];
+    const ts = p?.timestamp;
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) continue;
+    if (ts < firstTs) {
+      outQueries.push({ idx: i, query: { dataIndex: (ts - firstTs) / tfMs, value: p.value } });
+    } else if (ts > lastTs) {
+      outQueries.push({ idx: i, query: { dataIndex: lastIdx + (ts - lastTs) / tfMs, value: p.value } });
+    }
+  }
+  if (outQueries.length === 0) return coordinates;
+
+  const converted = convertOverlayPointsToPixel(outQueries.map((q) => q.query));
+  if (converted.length === 0) return coordinates;
+
+  const next = coordinates.slice();
+  outQueries.forEach((q, k) => {
+    const px = converted[k];
+    if (typeof px?.x === 'number' && Number.isFinite(px.x)) {
+      next[q.idx] = { x: px.x, y: next[q.idx].y };
+    }
+  });
+  return next;
 }
 
 export function hexToRgba(hex: string, alpha: number): string {
@@ -1576,13 +1634,28 @@ function withSafeRightClick(tpl: OverlayTemplate): OverlayTemplate {
   };
 }
 
+function withOffRangeTimeProjection(tpl: OverlayTemplate): OverlayTemplate {
+  if (SYSTEM_OVERLAY_NAMES.has(tpl.name) || !tpl.createPointFigures) return tpl;
+  const origPoint = tpl.createPointFigures;
+  return {
+    ...tpl,
+    createPointFigures: (args: any) =>
+      origPoint({
+        ...args,
+        coordinates: resolveOverlayCoordinates(args.coordinates || [], args.overlay),
+      }),
+  };
+}
+
 let registered = false;
 
 export function registerCustomOverlays() {
   if (registered) return;
   registered = true;
   const reg = (tpl: OverlayTemplate) =>
-    registerOverlay(withSafeRightClick(withUniversalOpacity(withShiftAngleLock(tpl))));
+    registerOverlay(
+      withSafeRightClick(withUniversalOpacity(withOffRangeTimeProjection(withShiftAngleLock(tpl))))
+    );
   reg(labeledSegmentOverlay);
   reg(labeledRayLineOverlay);
   reg(labeledHorizontalLineOverlay);

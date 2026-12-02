@@ -168,9 +168,11 @@ export function processOriginAndLSBoxes(params: {
     if (usingCrossTf) {
       for (const b of tfBoxes) {
         b.isPreIP = false;
+        b.isLSBull = false;
         b.lsSourceTfTag = '';
         b.lsAnchorIpPrice = undefined;
         b.targetIPTimeMs = 0;
+        b.targetIPIsHigh = false;
         b.rsTags = b.rsTags.filter((t) => t !== 'LS');
       }
     }
@@ -330,10 +332,12 @@ export function processRSLinesAndTags(params: {
     }
 
     if (settings.enableRS && didBreak && breakIdx < refCandles.length - 1) {
+      const wantRsBull = !targetIsHigh;
       let matchedIdx = -1;
 
       for (let ob = 0; ob < boxes.length; ob++) {
         const cand = boxes[ob];
+        if (cand.isBullish !== wantRsBull) continue;
         if (cand.t1Ms >= startTimeMs - 60_000) {
           if (endTimeMs >= cand.t1Ms && endTimeMs <= cand.t2Ms) {
             if (linePrice >= cand.bottom && linePrice <= cand.top) {
@@ -348,6 +352,7 @@ export function processRSLinesAndTags(params: {
         let minNextTime = Number.POSITIVE_INFINITY;
         for (let ob = 0; ob < boxes.length; ob++) {
           const cand = boxes[ob];
+          if (cand.isBullish !== wantRsBull) continue;
           if (cand.t1Ms >= endTimeMs && cand.t1Ms < minNextTime) {
             minNextTime = cand.t1Ms;
             matchedIdx = ob;
@@ -358,7 +363,7 @@ export function processRSLinesAndTags(params: {
       if (matchedIdx >= 0) {
         const target = boxes[matchedIdx];
         target.isBOFlag = true;
-        target.isRSBull = !targetIsHigh;
+        target.isRSBull = wantRsBull;
         target.rsParentBoxId = box.id;
         target.rsBreakTimeMs = endTimeMs;
         if (!target.rsTags.includes('RS')) {

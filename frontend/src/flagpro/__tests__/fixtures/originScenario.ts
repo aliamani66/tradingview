@@ -201,10 +201,34 @@ function findNodeBox(snap: FlagProComputedSnapshot, tTop: number, tBottom: numbe
   );
 }
 
+export interface OriginScenarioOptions {
+  failBelowB?: boolean;
+  onlyOneNode?: boolean;
+  bearish?: boolean;
+  mouthAtBreak?: boolean;
+  /** Prepends flat 1m warm-up candles strictly before `START_MS` (default 0). */
+  prependWarmupBars?: number;
+  /** Places a pullback touch into `[1]` either before `tBRegistered` or after `tBRegistered` (before break). */
+  pullbackBox1?: 'before_reg' | 'after_reg';
+  /** Places a pullback touch into `[2]` either before `tBreakA` or after `tBreakA`. */
+  pullbackBox2?: 'before_break' | 'after_break';
+  /** Extra 1m bars added to `FAIL_BELOW_B`'s `up` leg so the limit expires and `B` fails without an Origin entry. */
+  extraFailHoldBars?: number;
+}
+
 export function buildOriginScenario(
-  opts: { failBelowB?: boolean; onlyOneNode?: boolean; bearish?: boolean; mouthAtBreak?: boolean } = {}
+  opts: OriginScenarioOptions = {}
 ): OriginScenario {
-  const { failBelowB = false, onlyOneNode = false, bearish = false, mouthAtBreak = false } = opts;
+  const {
+    failBelowB = false,
+    onlyOneNode = false,
+    bearish = false,
+    mouthAtBreak = false,
+    prependWarmupBars = 0,
+    pullbackBox1,
+    pullbackBox2,
+    extraFailHoldBars = 0,
+  } = opts;
   if (failBelowB && onlyOneNode) fail('failBelowB and onlyOneNode cannot be combined');
   if (mouthAtBreak && failBelowB) fail('mouthAtBreak needs a series that breaks A');
 
@@ -214,13 +238,118 @@ export function buildOriginScenario(
     const at = legs.findIndex((l) => l.name === 'break');
     return [...legs.slice(0, at), ...MOUTH_PAUSE_AT_A, ...legs.slice(at)];
   };
+
+  let tailLegs: Leg[] = failBelowB
+    ? extraFailHoldBars > 0
+      ? [
+          FAIL_BELOW_B[0],
+          { name: 'hold_after_up', target: 2054, bars: extraFailHoldBars },
+          ...FAIL_BELOW_B.slice(1),
+        ]
+      : [...FAIL_BELOW_B]
+    : withPause(onlyOneNode ? ONE_NODE_TO_BREAK_A : TO_BREAK_A);
+
+  if (pullbackBox1 === 'before_reg' && onlyOneNode && !failBelowB) {
+    // `up` (400 bars to 2055) breaks `h1` (~2030) early -> dip to 2029.5 before `tBRegistered`, then continue up
+    const uIdx = tailLegs.findIndex((l) => l.name === 'up');
+    if (uIdx >= 0) {
+      tailLegs = [
+        ...tailLegs.slice(0, uIdx),
+        { name: 'up_confirm_1', target: 2045, bars: 95 },
+        { name: 'pb1_early_dn', target: 2029.2, bars: 15 },
+        { name: 'up', target: 2055, bars: 290 },
+        ...tailLegs.slice(uIdx + 1),
+      ];
+    }
+  } else if (pullbackBox1 === 'after_reg' && onlyOneNode && !failBelowB) {
+    // Brisk breakout above `h1` so confirmation wick does not immediately self-fill `[1]`,
+    // then hold gently past `tBRegistered` (~945m after B) before dipping to `[1]` (~2030).
+    const uIdx = tailLegs.findIndex((l) => l.name === 'up');
+    if (uIdx >= 0) {
+      tailLegs = [
+        ...tailLegs.slice(0, uIdx),
+        { name: 'up_brisk', target: 2052, bars: 50 },
+        { name: 'up', target: 2055, bars: 350 },
+        ...tailLegs.slice(uIdx + 1),
+      ];
+    }
+    const pIdx = tailLegs.findIndex((l) => l.name === 'plateau');
+    if (pIdx >= 0) {
+      const plat = tailLegs[pIdx];
+      const firstBars = 580;
+      const restBars = Math.max(80, plat.bars - firstBars - 30);
+      tailLegs = [
+        ...tailLegs.slice(0, pIdx),
+        { name: 'plateau_a', target: 2057.2, bars: firstBars },
+        { name: 'pb1_late_dn', target: 2029.2, bars: 15 },
+        { name: 'pb1_late_up', target: 2057.6, bars: 15 },
+        { name: 'plateau', target: plat.target, bars: restBars },
+        ...tailLegs.slice(pIdx + 1),
+      ];
+    }
+  }
+
+  if (pullbackBox2 === 'before_break' && !onlyOneNode && !failBelowB) {
+    const uIdx = tailLegs.findIndex((l) => l.name === 'up');
+    if (uIdx >= 0) {
+      tailLegs = [
+        ...tailLegs.slice(0, uIdx + 1),
+        { name: 'pb2_early_dn', target: 2044.2, bars: 15 },
+        { name: 'pb2_early_up', target: 2055.2, bars: 15 },
+        ...tailLegs.slice(uIdx + 1),
+      ];
+    }
+  } else if (pullbackBox2 === 'after_break' && !onlyOneNode && !failBelowB) {
+    const uIdx = tailLegs.findIndex((l) => l.name === 'up');
+    if (uIdx >= 0) {
+      tailLegs = [
+        ...tailLegs.slice(0, uIdx),
+        { name: 'up_brisk2', target: 2053, bars: 35 },
+        { name: 'up', target: 2055, bars: 185 },
+        ...tailLegs.slice(uIdx + 1),
+      ];
+    }
+    const tIdx = tailLegs.findIndex((l) => l.name === 'tail');
+    if (tIdx >= 0) {
+      tailLegs = [
+        ...tailLegs.slice(0, tIdx),
+        { name: 'pb2_late_dn', target: 2044.2, bars: 15 },
+        { name: 'tail', target: 2092, bars: tailLegs[tIdx].bars },
+      ];
+    }
+  }
+
   const legs: Leg[] = [
     ...LEAD_IN,
-    ...(onlyOneNode
-      ? withPause(ONE_NODE_TO_BREAK_A)
-      : [...AFTER_ONE, ...(failBelowB ? FAIL_BELOW_B : withPause(TO_BREAK_A))]),
+    ...(onlyOneNode ? tailLegs : [...AFTER_ONE, ...tailLegs]),
   ];
-  const { candles, legEnds } = buildCandles(legs, bearish);
+  const built = buildCandles(legs, bearish);
+  let candles = built.candles;
+  const legEnds = { ...built.legEnds };
+
+  if (prependWarmupBars > 0) {
+    const warmStartMs = START_MS - prependWarmupBars * STEP_MS;
+    const warm: Candle[] = [];
+    for (let i = 0; i < prependWarmupBars; i++) {
+      const ts = warmStartMs + i * STEP_MS;
+      const wave = Math.sin(i * 0.05) * 0.3;
+      const open = START_PRICE + wave;
+      const close = START_PRICE + Math.sin((i + 1) * 0.05) * 0.3;
+      warm.push({
+        timestamp: ts,
+        open,
+        high: Math.max(open, close) + 0.15,
+        low: Math.min(open, close) - 0.15,
+        close,
+        volume: 80,
+        spread: 15,
+      });
+    }
+    candles = [...warm, ...candles];
+    for (const k of Object.keys(legEnds)) {
+      legEnds[k] += prependWarmupBars;
+    }
+  }
   const ts = (i: number) => candles[i].timestamp;
   // `beyond(x, y)`: x is further in the A direction (up for the bullish shape) than y.
   const beyond = (x: number, y: number) => (bearish ? x < y : x > y);

@@ -48,13 +48,6 @@ def init_flagpro_sqlite() -> None:
                     created_at_ms INTEGER NOT NULL
                 );
 
-                CREATE TABLE IF NOT EXISTS flagpro_sync_commands (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    command_type TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    created_at_ms INTEGER NOT NULL
-                );
-
                 CREATE TABLE IF NOT EXISTS flagpro_backtest_runs (
                     id TEXT PRIMARY KEY,
                     symbol TEXT NOT NULL,
@@ -335,52 +328,3 @@ async def delete_flagpro_scenario(scenario_id: str) -> Dict[str, Any]:
             conn.close()
     return {"deleted": True, "id": scenario_id}
 
-
-@flagpro_router.post("/command")
-async def post_flagpro_sync_command(payload: Dict[str, Any]) -> Dict[str, Any]:
-    cmd_type = str(payload.get("type") or "").strip()
-    if not cmd_type:
-        raise HTTPException(status_code=400, detail="Missing command type")
-    now_ms = int(time.time() * 1000)
-    data_json = json.dumps(payload.get("data") or {}, ensure_ascii=False)
-
-    with _db_lock:
-        conn = _get_conn()
-        try:
-            conn.execute(
-                "INSERT INTO flagpro_sync_commands (command_type, payload_json, created_at_ms) VALUES (?, ?, ?)",
-                (cmd_type, data_json, now_ms),
-            )
-            # Keep table bounded to last 50 commands
-            conn.execute(
-                "DELETE FROM flagpro_sync_commands WHERE id NOT IN (SELECT id FROM flagpro_sync_commands ORDER BY id DESC LIMIT 50)"
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-    return {"queued": True, "createdAtMs": now_ms}
-
-
-@flagpro_router.get("/command")
-async def poll_flagpro_sync_commands(
-    after_ms: int = Query(default=0),
-) -> List[Dict[str, Any]]:
-    with _db_lock:
-        conn = _get_conn()
-        try:
-            rows = conn.execute(
-                "SELECT id, command_type, payload_json, created_at_ms FROM flagpro_sync_commands WHERE created_at_ms > ? ORDER BY id ASC",
-                (after_ms,),
-            ).fetchall()
-            return [
-                {
-                    "id": r["id"],
-                    "type": r["command_type"],
-                    "data": json.loads(r["payload_json"]),
-                    "createdAtMs": r["created_at_ms"],
-                }
-                for r in rows
-            ]
-        finally:
-            conn.close()

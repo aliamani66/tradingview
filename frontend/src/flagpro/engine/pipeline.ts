@@ -13,7 +13,10 @@ import {
 } from '../types';
 import { detectTimeframeFlagBoxes } from './boxDetector';
 import { applyForwardExtensionAndSwaps } from './boxExtension';
-import { buildBoxPassportsAndChains } from './chainEngine';
+import {
+  buildBoxPassportsAndChains,
+  refreshBoxIdentitiesWithSwapGen,
+} from './chainEngine';
 import { assignDpLinks, computeEdgeBreakEvents } from './edgeBreakEngine';
 import {
   finalizeBoxLabelsAndStyles,
@@ -421,12 +424,20 @@ export function runFlagProPipeline(params: {
 
   // 5.8. Build Complete Two-Layer Node Passports (`shortChartTitle` + `descriptionFa`) & 3 Structural Chains!
   const allComputedBoxes = [...backgroundBoxes, ...activeBoxes, ...allPromotedBoxes];
-  buildBoxPassportsAndChains({
-    activeBoxes: [...activeBoxes, ...allPromotedBoxes],
-    allComputedBoxes,
-    settings,
-    digits,
-  });
+  if (labelsOnly) {
+    refreshBoxIdentitiesWithSwapGen({
+      activeBoxes: [...activeBoxes, ...allPromotedBoxes],
+      allComputedBoxes,
+      settings,
+    });
+  } else {
+    buildBoxPassportsAndChains({
+      activeBoxes: [...activeBoxes, ...allPromotedBoxes],
+      allComputedBoxes,
+      settings,
+      digits,
+    });
+  }
 
   if (labelsOnly) {
     // Boxes of `showBoxes` timeframes plus the promoted mouth boxes (the only promotion left in this mode).
@@ -471,8 +482,22 @@ export function runFlagProPipeline(params: {
   }
 
   // 6. Trade Simulation (Active Chart Trades + Full 4-SL Unfiltered Dashboard Dataset)
+  const bgMicroProximityPool =
+    Boolean(settings.enableProximityRadar) &&
+    (chartTf === '1m' || chartTf === '5m')
+      ? backgroundBoxes.filter((b) => b.tf === '1m')
+      : [];
+
+  const promotedSimMap = new Map<string, FlagBoxItem>();
+  for (const b of allPromotedBoxes) promotedSimMap.set(b.id, b);
+  for (const b of bgMicroProximityPool) {
+    if (!promotedSimMap.has(b.id)) promotedSimMap.set(b.id, b);
+  }
+  const promotedBoxesForSim = Array.from(promotedSimMap.values());
+
   const { activeTrades, allEvaluatedTrades } = simulateFlagProTrades({
     boxes: activeBoxes,
+    promotedBoxes: promotedBoxesForSim,
     indepPivots: allIndepPivots,
     chartCandles,
     mtfCandles,
@@ -485,12 +510,6 @@ export function runFlagProPipeline(params: {
   });
 
   // 7. Smart Ultra-Clean Selection (`Recent Tail` + `Proximity` + `2 Reactions` + `IP Source Nodes`)
-  const bgMicroProximityPool =
-    Boolean(settings.enableProximityRadar) &&
-    (chartTf === '1m' || chartTf === '5m')
-      ? backgroundBoxes.filter((b) => b.tf === '1m')
-      : [];
-
   const { visibleBoxes, proximityRadarCount, reactedRadarCount, ipSourceCount } =
     selectSmartVisibleBoxes({
       activeBoxes,
@@ -521,7 +540,12 @@ export function runFlagProPipeline(params: {
   const visibleIdSet = new Set(visibleBoxes.map((b) => b.id));
   const seenRetainIds = new Set<string>();
   const combinedForRetention: FlagBoxItem[] = [];
-  for (const b of [...activeBoxes, ...allPromotedBoxes, ...visibleBoxes]) {
+  for (const b of [
+    ...activeBoxes,
+    ...allPromotedBoxes,
+    ...visibleBoxes,
+    ...promotedBoxesForSim.filter((x) => x.hasTradeEntered),
+  ]) {
     if (!seenRetainIds.has(b.id)) {
       seenRetainIds.add(b.id);
       combinedForRetention.push(b);
@@ -539,9 +563,11 @@ export function runFlagProPipeline(params: {
 
   const displayedIndepPivots = ipRegistry.getFilteredForDisplay();
 
-  const wins = activeTrades.filter((t) => t.hitTP > 0).length;
-  const losses = activeTrades.filter((t) => t.isClosed && t.hitTP === 0).length;
-  const openTrades = activeTrades.filter((t) => !t.isClosed).length;
+  const wins = activeTrades.filter((t) => t.scaleOutAvgR > 0 || t.realizedR > 0).length;
+  const losses = activeTrades.filter(
+    (t) => t.isClosed && t.scaleOutAvgR <= 0 && t.realizedR <= 0
+  ).length;
+  const openTrades = activeTrades.filter((t) => !t.isClosed && t.scaleOutAvgR <= 0).length;
   const closedCount = wins + losses;
   const winRate =
     closedCount > 0 ? Number(((wins / closedCount) * 100).toFixed(1)) : 0;

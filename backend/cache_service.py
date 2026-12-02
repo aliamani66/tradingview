@@ -1,9 +1,10 @@
+from datetime import datetime, timezone
 import json
 import logging
 import os
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import duckdb
 
@@ -22,6 +23,7 @@ class CacheService:
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self._lock = threading.Lock()
         self.db_path = db_path
+        self._healed_gaps: Set[Tuple[str, str, int, int]] = set()
         self.conn = duckdb.connect(self.db_path)
         self._init_schema()
 
@@ -317,6 +319,72 @@ class CacheService:
 
     def resample_from_1m(self, symbol: str, target_tf: str) -> int:
         return self.resample_between_tfs(symbol, "1m", target_tf)
+
+    def delete_candles_in_window(
+        self, symbol: str, tf: str, from_ms: int, to_ms: int
+    ) -> None:
+        norm_tf = normalize_tf_code(tf) or tf
+        with self._lock:
+            self.conn.execute(
+                """
+                DELETE FROM ohlcv_candles
+                WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp < ?
+                """,
+                (symbol, norm_tf, int(from_ms), int(to_ms)),
+            )
+
+    def rebuild_window_from_1m(
+        self, symbol: str, from_ms: int, to_ms: int, target_tfs: List[str]
+    ) -> Dict[str, int]:
+        out: Dict[str, int] = {}
+        start_ms = int(from_ms)
+        end_ms = int(to_ms)
+        for tf in target_tfs:
+            t_tf = normalize_tf_code(tf) or tf
+            t_sec = parse_tf_seconds(t_tf)
+            if not t_sec or t_sec <= 60 or end_ms <= start_ms:
+                out[tf] = 0
+                continue
+            tf_ms = int(t_sec) * 1000
+            from_aligned = (start_ms // tf_ms) * tf_ms
+            to_aligned = ((end_ms + tf_ms - 1) // tf_ms) * tf_ms
+            with self._lock:
+                self.conn.execute(
+                    """
+                    DELETE FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp < ?
+                    """,
+                    (symbol, t_tf, from_aligned, to_aligned),
+                )
+                self.conn.execute(
+                    """
+                    INSERT OR REPLACE INTO ohlcv_candles
+                        (symbol, timeframe, timestamp, open, high, low, close, volume, spread)
+                    SELECT
+                        symbol,
+                        ? AS timeframe,
+                        (timestamp // ?) * ? AS bucket_ts,
+                        arg_min(open, timestamp) AS open,
+                        MAX(high) AS high,
+                        MIN(low) AS low,
+                        arg_max(close, timestamp) AS close,
+                        ROUND(SUM(volume), 2) AS volume,
+                        CAST(ROUND(AVG(spread)) AS INTEGER) AS spread
+                    FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = '1m' AND timestamp >= ? AND timestamp < ?
+                    GROUP BY symbol, bucket_ts
+                    """,
+                    (t_tf, tf_ms, tf_ms, symbol, from_aligned, to_aligned),
+                )
+                cnt_row = self.conn.execute(
+                    """
+                    SELECT COUNT(*) FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp < ?
+                    """,
+                    (symbol, t_tf, from_aligned, to_aligned),
+                ).fetchone()
+                out[tf] = int(cnt_row[0]) if cnt_row else 0
+        return out
 
     def get_dukascopy_inventory(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -719,18 +787,9 @@ class CacheService:
                         ).fetchall()
 
                 if rows or self.has_cached_symbol_data(symbol):
-                    candles = [
-                        {
-                            "timestamp": int(r[0]),
-                            "open": float(r[1]),
-                            "high": float(r[2]),
-                            "low": float(r[3]),
-                            "close": float(r[4]),
-                            "volume": float(r[5]),
-                            "spread": int(r[6]),
-                        }
-                        for r in rows
-                    ]
+                    candles = self._rows_to_candles(rows)
+                    if self._heal_interior_gaps(symbol, tf, tf_seconds, candles):
+                        candles = self._query_candles_desc_asc(symbol, tf, limit, before_ts)
                     return candles, len(candles) >= min(limit, 50)
 
             if before_ts is None:
@@ -766,33 +825,9 @@ class CacheService:
                 fetched = mt5_service.fetch_latest_candles(symbol, tf, count=bars_to_fetch)
                 self.upsert_candles(symbol, tf, fetched)
 
-            with self._lock:
-                rows = self.conn.execute(
-                    """
-                    SELECT timestamp, open, high, low, close, volume, spread
-                    FROM (
-                        SELECT * FROM ohlcv_candles
-                        WHERE symbol = ? AND timeframe = ?
-                        ORDER BY timestamp DESC
-                        LIMIT ?
-                    ) sub
-                    ORDER BY timestamp ASC
-                    """,
-                    (symbol, tf, limit),
-                ).fetchall()
-
-            candles = [
-                {
-                    "timestamp": int(r[0]),
-                    "open": float(r[1]),
-                    "high": float(r[2]),
-                    "low": float(r[3]),
-                    "close": float(r[4]),
-                    "volume": float(r[5]),
-                    "spread": int(r[6]),
-                }
-                for r in rows
-            ]
+            candles = self._query_candles_desc_asc(symbol, tf, limit, None)
+            if self._heal_interior_gaps(symbol, tf, tf_seconds, candles):
+                candles = self._query_candles_desc_asc(symbol, tf, limit, None)
             has_more = len(candles) >= min(limit, 50)
             return candles, has_more
 
@@ -823,7 +858,46 @@ class CacheService:
                 )
                 self.upsert_candles(symbol, tf, fetched)
 
-            with self._lock:
+            candles = self._query_candles_desc_asc(symbol, tf, limit, int(before_ts))
+            if self._heal_interior_gaps(symbol, tf, tf_seconds, candles):
+                candles = self._query_candles_desc_asc(symbol, tf, limit, int(before_ts))
+            has_more = len(candles) > 0
+            return candles, has_more
+
+    @staticmethod
+    def _rows_to_candles(rows: List[Tuple[Any, ...]]) -> List[Dict[str, Any]]:
+        return [
+            {
+                "timestamp": int(r[0]),
+                "open": float(r[1]),
+                "high": float(r[2]),
+                "low": float(r[3]),
+                "close": float(r[4]),
+                "volume": float(r[5]),
+                "spread": int(r[6]),
+            }
+            for r in rows
+        ]
+
+    def _query_candles_desc_asc(
+        self, symbol: str, tf: str, limit: int, before_ts: Optional[int]
+    ) -> List[Dict[str, Any]]:
+        with self._lock:
+            if before_ts is None:
+                rows = self.conn.execute(
+                    """
+                    SELECT timestamp, open, high, low, close, volume, spread
+                    FROM (
+                        SELECT * FROM ohlcv_candles
+                        WHERE symbol = ? AND timeframe = ?
+                        ORDER BY timestamp DESC
+                        LIMIT ?
+                    ) sub
+                    ORDER BY timestamp ASC
+                    """,
+                    (symbol, tf, limit),
+                ).fetchall()
+            else:
                 rows = self.conn.execute(
                     """
                     SELECT timestamp, open, high, low, close, volume, spread
@@ -837,34 +911,146 @@ class CacheService:
                     """,
                     (symbol, tf, int(before_ts), limit),
                 ).fetchall()
+        return self._rows_to_candles(rows)
 
-            candles = [
-                {
-                    "timestamp": int(r[0]),
-                    "open": float(r[1]),
-                    "high": float(r[2]),
-                    "low": float(r[3]),
-                    "close": float(r[4]),
-                    "volume": float(r[5]),
-                    "spread": int(r[6]),
-                }
-                for r in rows
-            ]
-            has_more = len(candles) > 0
-            return candles, has_more
+    @staticmethod
+    def _is_expected_weekend_gap(prev_ms: int, next_ms: int) -> bool:
+        gap_ms = next_ms - prev_ms
+        if gap_ms > 58 * 3600 * 1000:
+            return False
+        prev_dt = datetime.fromtimestamp(prev_ms / 1000.0, tz=timezone.utc)
+        next_dt = datetime.fromtimestamp(next_ms / 1000.0, tz=timezone.utc)
+        prev_is_weekend_close = (prev_dt.weekday() == 4 and prev_dt.hour >= 18) or prev_dt.weekday() == 5
+        next_is_reopen = next_dt.weekday() == 6 or (next_dt.weekday() == 0 and next_dt.hour <= 3)
+        return prev_is_weekend_close and next_is_reopen
+
+    def _resample_window_from_finer(
+        self, symbol: str, target_tf: str, target_sec: int, start_ms: int, end_ms: int
+    ) -> int:
+        if target_sec <= 60 or end_ms < start_ms:
+            return 0
+        bucket_ms = int(target_sec) * 1000
+        ladder = [("1m", 60), ("5m", 300), ("15m", 900), ("30m", 1800), ("1h", 3600), ("4h", 14400)]
+        for f_tf, f_sec in ladder:
+            if f_sec >= target_sec:
+                break
+            with self._lock:
+                f_cnt = self.conn.execute(
+                    """
+                    SELECT COUNT(*) FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                    """,
+                    (symbol, f_tf, start_ms, end_ms + bucket_ms - 1),
+                ).fetchone()
+                if int(f_cnt[0] or 0) == 0:
+                    continue
+                self.conn.execute(
+                    """
+                    INSERT OR IGNORE INTO ohlcv_candles
+                        (symbol, timeframe, timestamp, open, high, low, close, volume, spread)
+                    SELECT
+                        symbol,
+                        ? AS timeframe,
+                        (timestamp // ?) * ? AS bucket_ts,
+                        arg_min(open, timestamp) AS open,
+                        MAX(high) AS high,
+                        MIN(low) AS low,
+                        arg_max(close, timestamp) AS close,
+                        ROUND(SUM(volume), 2) AS volume,
+                        CAST(ROUND(AVG(spread)) AS INTEGER) AS spread
+                    FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                    GROUP BY symbol, bucket_ts
+                    HAVING bucket_ts >= ? AND bucket_ts <= ?
+                    """,
+                    (
+                        target_tf,
+                        bucket_ms,
+                        bucket_ms,
+                        symbol,
+                        f_tf,
+                        start_ms,
+                        end_ms + bucket_ms - 1,
+                        start_ms,
+                        end_ms,
+                    ),
+                )
+                filled = self.conn.execute(
+                    """
+                    SELECT COUNT(*) FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                    """,
+                    (symbol, target_tf, start_ms, end_ms),
+                ).fetchone()
+            return int(filled[0] or 0)
+        return 0
+
+    def _heal_interior_gaps(
+        self, symbol: str, tf: str, tf_seconds: int, candles: List[Dict[str, Any]]
+    ) -> bool:
+        """
+        Detect anomalous weekday holes inside already-cached ranges (e.g. a gap between
+        historical Dukascopy and newer MT5 chunks) and fill them via MT5 range fetch
+        or finer-timeframe upward resampling.
+        """
+        if len(candles) < 2:
+            return False
+        tf_ms = int(tf_seconds) * 1000
+        gap_threshold_ms = max(3 * 3600 * 1000, tf_ms * 12)
+        healed = False
+
+        for i in range(len(candles) - 1):
+            prev_ts = candles[i]["timestamp"]
+            next_ts = candles[i + 1]["timestamp"]
+            if (next_ts - prev_ts) <= gap_threshold_ms:
+                continue
+            if self._is_expected_weekend_gap(prev_ts, next_ts):
+                continue
+
+            gap_key = (symbol, tf, prev_ts, next_ts)
+            if gap_key in self._healed_gaps:
+                continue
+            if len(self._healed_gaps) >= 2000:
+                self._healed_gaps.clear()
+            self._healed_gaps.add(gap_key)
+
+            gap_start = prev_ts + tf_ms
+            gap_end = next_ts - tf_ms
+            if gap_end < gap_start:
+                continue
+
+            if mt5_service.connected:
+                fetched = mt5_service.fetch_candles_range(symbol, tf, prev_ts, next_ts)
+                if fetched:
+                    inserted = [c for c in fetched if gap_start <= c["timestamp"] <= gap_end]
+                    if inserted:
+                        self.upsert_candles(symbol, tf, inserted)
+                        healed = True
+
+            if tf_seconds > 60:
+                with self._lock:
+                    cnt_row = self.conn.execute(
+                        """
+                        SELECT COUNT(*) FROM ohlcv_candles
+                        WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                        """,
+                        (symbol, tf, gap_start, gap_end),
+                    ).fetchone()
+                if int(cnt_row[0] or 0) == 0:
+                    if self._resample_window_from_finer(symbol, tf, tf_seconds, gap_start, gap_end) > 0:
+                        healed = True
+
+        return healed
 
     def _ensure_window_subcandles(
         self, symbol: str, norm_tf: str, start_ms: int, end_ms: int
     ) -> None:
         """
-        Ensure ohlcv_candles has bars for (symbol, norm_tf) in [start_ms, end_ms].
-        1. If a finer timeframe (1m, 5m, 15m, 1h, 4h) has bars in that range, resample upward.
-        2. If only a coarser parent timeframe (e.g. 1D in 2022, or 1h in 2025) exists in that range,
-           deterministically subdivide parent bars into OHLC-exact sub-candles so multi-timeframe
-           Bar Replay works seamlessly across all 10 years on every timeframe (1W..1m)!
+        Ensure ohlcv_candles has bars for (symbol, norm_tf) in [start_ms, end_ms]
+        STRICTLY from real finer-timeframe candles (upward resampling only).
+        Never fabricates synthetic sub-candles from coarser parent bars.
         """
         target_sec = parse_tf_seconds(norm_tf) or 900
-        target_ms = target_sec * 1000
 
         with self._lock:
             existing_row = self.conn.execute(
@@ -877,7 +1063,7 @@ class CacheService:
         if int(existing_row[0] or 0) >= 15:
             return
 
-        # 1) Try resampling upward from any finer timeframe that has data in [start_ms, end_ms]
+        # Try resampling upward ONLY from real finer timeframes that have data in [start_ms, end_ms]
         ladder = [("1m", 60), ("5m", 300), ("15m", 900), ("30m", 1800), ("1h", 3600), ("4h", 14400), ("1D", 86400)]
         for f_tf, f_sec in ladder:
             if f_sec >= target_sec:
@@ -893,140 +1079,6 @@ class CacheService:
             if int(f_cnt[0] or 0) >= 15:
                 self.resample_between_tfs(symbol, f_tf, norm_tf)
                 return
-
-        # 2) Find nearest coarser timeframe with data covering [start_ms, end_ms] and subdivide step-by-step
-        spec = mt5_service.get_symbol_spec(symbol)
-        digits = int(spec.get("digits", 2))
-
-        coarser_chain = [(tf_code, sec) for tf_code, sec in ladder if sec > target_sec]
-        parent_tf: Optional[str] = None
-        parent_sec: int = 0
-        pad_ms = 14 * 86400_000
-        for c_tf, c_sec in coarser_chain:
-            with self._lock:
-                c_cnt = self.conn.execute(
-                    """
-                    SELECT COUNT(*) FROM ohlcv_candles
-                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
-                    """,
-                    (symbol, c_tf, max(0, start_ms - pad_ms), end_ms + pad_ms),
-                ).fetchone()
-            if int(c_cnt[0] or 0) > 0:
-                parent_tf = c_tf
-                parent_sec = c_sec
-                break
-
-        if not parent_tf or parent_sec <= target_sec:
-            return
-
-        # If jumping more than one tier (e.g. 1D -> 15m or 1D -> 1m), bridge via intermediate tier first
-        if parent_sec == 86400 and target_sec < 3600:
-            self._ensure_window_subcandles(symbol, "1h", start_ms, end_ms)
-            parent_tf = "1h"
-            parent_sec = 3600
-        if parent_sec == 3600 and target_sec < 300:
-            self._ensure_window_subcandles(symbol, "5m", start_ms, end_ms)
-            parent_tf = "5m"
-            parent_sec = 300
-
-        parent_ms = parent_sec * 1000
-        n_sub = max(2, min(60, parent_sec // target_sec))
-
-        with self._lock:
-            p_rows = self.conn.execute(
-                """
-                SELECT timestamp, open, high, low, close, volume, spread
-                FROM ohlcv_candles
-                WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
-                ORDER BY timestamp ASC
-                LIMIT 1500
-                """,
-                (symbol, parent_tf, max(0, start_ms - parent_ms * 2), end_ms + parent_ms * 2),
-            ).fetchall()
-
-        if not p_rows:
-            return
-
-        synth_bars: List[Dict[str, Any]] = []
-        for r in p_rows:
-            p_ts = int(r[0])
-            p_o = float(r[1])
-            p_h = float(r[2])
-            p_l = float(r[3])
-            p_c = float(r[4])
-            p_v = float(r[5])
-            p_s = int(r[6])
-            rng = max(0.0, p_h - p_l)
-
-            # Deterministic pseudo-random seed per (symbol, p_ts, norm_tf)
-            seed = (p_ts // 1000) ^ (target_sec * 2654435761)
-            bull = p_c >= p_o
-            # First extremum at ~1/3 of bar, second extremum at ~2/3 of bar
-            idx_first = max(0, min(n_sub - 2, (n_sub // 3) + int(seed % max(1, n_sub // 4))))
-            idx_second = max(idx_first + 1, min(n_sub - 1, (2 * n_sub // 3) + int((seed >> 4) % max(1, n_sub // 4))))
-            low_idx = idx_first if bull else idx_second
-            high_idx = idx_second if bull else idx_first
-
-            # Anchor key waypoints: start=p_o, low_idx=p_l, high_idx=p_h, end=p_c
-            waypoints = sorted(
-                [(0, p_o), (low_idx, p_l), (high_idx, p_h), (n_sub, p_c)],
-                key=lambda x: x[0],
-            )
-
-            closes: List[float] = []
-            for j in range(1, n_sub + 1):
-                if j == n_sub:
-                    closes.append(round(p_c, digits))
-                    continue
-                # Find enclosing waypoints
-                w0_i, w0_v = waypoints[0]
-                w1_i, w1_v = waypoints[-1]
-                for wi in range(len(waypoints) - 1):
-                    if waypoints[wi][0] <= j <= waypoints[wi + 1][0]:
-                        w0_i, w0_v = waypoints[wi]
-                        w1_i, w1_v = waypoints[wi + 1]
-                        break
-                span = max(1, w1_i - w0_i)
-                frac = (j - w0_i) / span
-                base_v = w0_v + (w1_v - w0_v) * frac
-                # Subtle deterministic micro-oscillation strictly inside [p_l, p_h]
-                h_j = ((seed ^ (j * 1103515245)) & 0xFFFF) / 65535.0 - 0.5
-                osc = h_j * rng * 0.14
-                val = round(min(p_h, max(p_l, base_v + osc)), digits)
-                closes.append(val)
-
-            sub_vol = round(max(1.0, p_v / n_sub), 2)
-            cur_open = round(p_o, digits)
-            for j in range(n_sub):
-                sub_ts = p_ts + j * target_ms
-                sub_close = closes[j]
-                h_w = (((seed >> (j % 16)) ^ (j * 374761393)) & 0xFF) / 255.0
-                l_w = (((seed >> ((j + 7) % 16)) ^ (j * 668265263)) & 0xFF) / 255.0
-                wick_up = rng * (0.04 + 0.10 * h_w) / max(1.0, (n_sub ** 0.35))
-                wick_dn = rng * (0.04 + 0.10 * l_w) / max(1.0, (n_sub ** 0.35))
-                sub_h = round(min(p_h, max(cur_open, sub_close) + wick_up), digits)
-                sub_l = round(max(p_l, min(cur_open, sub_close) - wick_dn), digits)
-                if j == high_idx:
-                    sub_h = round(p_h, digits)
-                if j == low_idx:
-                    sub_l = round(p_l, digits)
-                sub_h = max(sub_h, cur_open, sub_close)
-                sub_l = min(sub_l, cur_open, sub_close)
-                synth_bars.append(
-                    {
-                        "timestamp": sub_ts,
-                        "open": cur_open,
-                        "high": sub_h,
-                        "low": sub_l,
-                        "close": sub_close,
-                        "volume": sub_vol,
-                        "spread": p_s,
-                    }
-                )
-                cur_open = sub_close
-
-        if synth_bars:
-            self.upsert_candles(symbol, norm_tf, synth_bars)
 
     def get_candles_window(
         self,
@@ -1079,30 +1131,23 @@ class CacheService:
                 if fetched:
                     self.upsert_candles(symbol, norm_tf, fetched)
 
-        with self._lock:
-            rows = self.conn.execute(
-                """
-                SELECT timestamp, open, high, low, close, volume, spread
-                FROM ohlcv_candles
-                WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
-                ORDER BY timestamp ASC
-                LIMIT 5000
-                """,
-                (symbol, norm_tf, start_ms, end_ms),
-            ).fetchall()
+        def _load_window_rows() -> List[Dict[str, Any]]:
+            with self._lock:
+                rows = self.conn.execute(
+                    """
+                    SELECT timestamp, open, high, low, close, volume, spread
+                    FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                    ORDER BY timestamp ASC
+                    LIMIT 5000
+                    """,
+                    (symbol, norm_tf, start_ms, end_ms),
+                ).fetchall()
+            return self._rows_to_candles(rows)
 
-        candles = [
-            {
-                "timestamp": int(r[0]),
-                "open": float(r[1]),
-                "high": float(r[2]),
-                "low": float(r[3]),
-                "close": float(r[4]),
-                "volume": float(r[5]),
-                "spread": int(r[6]),
-            }
-            for r in rows
-        ]
+        candles = _load_window_rows()
+        if self._heal_interior_gaps(symbol, norm_tf, tf_seconds, candles):
+            candles = _load_window_rows()
         has_more_after = len(candles) > 0 and (candles[-1]["timestamp"] + tf_ms < now_ms)
         return candles, has_more_after
 

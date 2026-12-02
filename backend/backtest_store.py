@@ -41,22 +41,40 @@ class BacktestStore:
             )
 
     def upsert_m1(self, symbol: str, candles: List[Dict[str, Any]]) -> int:
-        rows = []
+        if not candles:
+            return 0
+        ts_list: List[int] = []
+        o_list: List[float] = []
+        h_list: List[float] = []
+        l_list: List[float] = []
+        c_list: List[float] = []
+        v_list: List[float] = []
         for c in candles:
             ts = int(c["timestamp"])
             if ts % MINUTE_MS != 0:
                 raise ValueError(f"timestamp {ts} is not a whole minute")
-            rows.append(
-                (symbol, ts, float(c["open"]), float(c["high"]), float(c["low"]),
-                 float(c["close"]), float(c["volume"]))
-            )
-        if not rows:
-            return 0
+            ts_list.append(ts)
+            o_list.append(float(c["open"]))
+            h_list.append(float(c["high"]))
+            l_list.append(float(c["low"]))
+            c_list.append(float(c["close"]))
+            v_list.append(float(c.get("volume", 0.0)))
         with self._lock:
-            self.conn.executemany(
-                "INSERT OR REPLACE INTO bt_candles_m1 VALUES (?, ?, ?, ?, ?, ?, ?)", rows
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO bt_candles_m1
+                    (symbol, timestamp, open, high, low, close, volume)
+                SELECT ?,
+                    unnest(?::BIGINT[]),
+                    unnest(?::DOUBLE[]),
+                    unnest(?::DOUBLE[]),
+                    unnest(?::DOUBLE[]),
+                    unnest(?::DOUBLE[]),
+                    unnest(?::DOUBLE[])
+                """,
+                (symbol, ts_list, o_list, h_list, l_list, c_list, v_list),
             )
-        return len(rows)
+        return len(ts_list)
 
     def get_m1(self, symbol: str, from_ms: int, to_ms: int, limit: int = 50000) -> List[Dict[str, Any]]:
         with self._lock:

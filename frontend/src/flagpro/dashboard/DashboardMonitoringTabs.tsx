@@ -1,0 +1,517 @@
+import React from 'react';
+import {
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  Crosshair,
+  Eye,
+  FileText,
+  Search,
+  Shield,
+  Sparkles,
+} from 'lucide-react';
+import {
+  AntiSlFilterId,
+  EvaluatedMoneyTrade,
+  FilterAuditRow,
+  PatternKingRow,
+  PeriodBreakdownRow,
+  PortfolioKpis,
+} from './analyticsEngine';
+import { sortByKey, TableSortState } from './tableSort';
+
+export interface DashboardMonitoringTabsProps {
+  activeTab: 'weekly' | 'filters' | 'loss_intel' | 'journal';
+  byWeek: PeriodBreakdownRow[];
+  weeklySort?: TableSortState;
+  onToggleSort: (tbl: string, key: string) => void;
+  sortArrow: (tbl: string, key: string) => string;
+  filterAudit: FilterAuditRow[];
+  enabledAntiSlFilters: Set<AntiSlFilterId>;
+  onUpdateAntiSlFilters: (next: Set<AntiSlFilterId>) => void;
+  onToggleAntiSlFilter: (id: AntiSlFilterId) => void;
+  onEnableProfitableFilters: (ids: AntiSlFilterId[]) => void;
+  kpis: PortfolioKpis;
+  kingsRows: PatternKingRow[];
+  filteredJournal: EvaluatedMoneyTrade[];
+  journalSearch: string;
+  onChangeJournalSearch: (v: string) => void;
+  journalTfFilter: string;
+  onChangeJournalTfFilter: (v: string) => void;
+  journalOutcomeFilter: string;
+  onChangeJournalOutcomeFilter: (v: string) => void;
+  journalSort?: TableSortState;
+  digits: number;
+  isRunSource: boolean;
+  onFocusTrade: (item: EvaluatedMoneyTrade) => void;
+  onInspectTrade: (item: EvaluatedMoneyTrade) => void;
+}
+
+/**
+ * Monitoring & Reports tabs: Weekly Report, Anti-SL Filters Audit, Loss Intelligence, and Full Journal.
+ */
+export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = ({
+  activeTab,
+  byWeek,
+  weeklySort,
+  onToggleSort,
+  sortArrow,
+  filterAudit,
+  enabledAntiSlFilters,
+  onUpdateAntiSlFilters,
+  onToggleAntiSlFilter,
+  onEnableProfitableFilters,
+  kpis,
+  kingsRows,
+  filteredJournal,
+  journalSearch,
+  onChangeJournalSearch,
+  journalTfFilter,
+  onChangeJournalTfFilter,
+  journalOutcomeFilter,
+  onChangeJournalOutcomeFilter,
+  journalSort,
+  digits,
+  isRunSource,
+  onFocusTrade,
+  onInspectTrade,
+}) => {
+  if (activeTab === 'weekly') {
+    return (
+      <div className="fp-card p-4 space-y-3">
+        <h2 className="text-[14.5px] font-bold text-sky-400 flex items-center gap-2">
+          <Calendar className="w-4 h-4 shrink-0" />
+          <span>کارنامه عملکرد هفته به هفته</span>
+        </h2>
+        <div className="fp-table-wrap">
+          <table className="fp-table">
+            <thead>
+              <tr>
+                <th onClick={() => onToggleSort('weekly', 'periodKey')} className="text-right cursor-pointer hover:text-white">
+                  بازه هفتگی{sortArrow('weekly', 'periodKey')}
+                </th>
+                <th onClick={() => onToggleSort('weekly', 'trades')} className="text-center cursor-pointer hover:text-white">
+                  معاملات{sortArrow('weekly', 'trades')}
+                </th>
+                <th onClick={() => onToggleSort('weekly', 'wins')} className="text-center cursor-pointer hover:text-white">
+                  برد / باخت{sortArrow('weekly', 'wins')}
+                </th>
+                <th onClick={() => onToggleSort('weekly', 'winRate')} className="text-center cursor-pointer hover:text-white">
+                  وین‌ریت{sortArrow('weekly', 'winRate')}
+                </th>
+                <th onClick={() => onToggleSort('weekly', 'profitFactor')} className="text-center cursor-pointer hover:text-white">
+                  پرافیت فاکتور{sortArrow('weekly', 'profitFactor')}
+                </th>
+                <th onClick={() => onToggleSort('weekly', 'netR')} className="text-center cursor-pointer hover:text-white">
+                  مجموع R{sortArrow('weekly', 'netR')}
+                </th>
+                <th onClick={() => onToggleSort('weekly', 'netMoney')} className="text-center cursor-pointer hover:text-white">
+                  سود هفتگی ($){sortArrow('weekly', 'netMoney')}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {sortByKey(byWeek, weeklySort, (w, k) => (w as unknown as Record<string, string | number>)[k]).map((w) => (
+                <tr key={w.periodKey}>
+                  <td className="font-bold text-white">{w.label}</td>
+                  <td dir="ltr" className="text-center fp-num">
+                    {w.trades}
+                  </td>
+                  <td dir="ltr" className="text-center fp-num text-slate-300">
+                    {w.wins}W / {w.losses}L
+                  </td>
+                  <td dir="ltr" className="text-center fp-num font-bold text-emerald-400">
+                    {w.winRate}%
+                  </td>
+                  <td dir="ltr" className="text-center fp-num text-sky-400">
+                    {w.profitFactor}
+                  </td>
+                  <td dir="ltr" className="text-center fp-num font-bold text-amber-300">
+                    {w.netR}R
+                  </td>
+                  <td
+                    dir="ltr"
+                    className={`text-center fp-num font-extrabold ${
+                      w.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {w.netMoney >= 0 ? '+' : ''}${w.netMoney}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeTab === 'filters') {
+    return (
+      <div className="fp-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[14.5px] font-bold text-indigo-300 flex items-center gap-2">
+              <Shield className="w-4 h-4 shrink-0" />
+              <span>فیلترهای هوشمند ضد استاپ (قابل اعمال روی کل داشبورد و تحلیلگر)</span>
+            </h2>
+            <p className="text-[11.5px] text-slate-400 mt-0.5">
+              با فعال‌سازی هر فیلتر، معاملات تله آن فوراً از نمودار اکوئیتی، تحلیلگر هوشمند و تمام منوهای داشبورد حذف می‌شوند.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+            <button
+              type="button"
+              onClick={() => {
+                const profitableIds = filterAudit
+                  .filter((f) => f.moneySavedImpact > 0)
+                  .map((f) => f.id as AntiSlFilterId);
+                onEnableProfitableFilters(profitableIds);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>فعال‌سازی خودکار فیلترهای سودآور</span>
+            </button>
+            {enabledAntiSlFilters.size > 0 && (
+              <button
+                type="button"
+                onClick={() => onUpdateAntiSlFilters(new Set())}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+              >
+                خاموش کردن همه ({enabledAntiSlFilters.size})
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="fp-table-wrap">
+          <table className="fp-table">
+            <thead>
+              <tr>
+                <th className="text-center">اعمال روی داشبورد</th>
+                <th className="text-right">نام فیلتر محافظ</th>
+                <th className="text-center">کل معاملات شکارشده</th>
+                <th className="text-center">استاپ‌های نجات‌یافته</th>
+                <th className="text-center">بردهای حذف‌شده</th>
+                <th className="text-center">دقت واقعی فیلتر</th>
+                <th className="text-center">تاثیر خالص دلاری</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filterAudit.map((f) => {
+                const isOn = enabledAntiSlFilters.has(f.id as AntiSlFilterId);
+                return (
+                  <tr key={f.id} className={isOn ? 'bg-indigo-950/35' : ''}>
+                    <td className="text-center">
+                      <button
+                        type="button"
+                        onClick={() => onToggleAntiSlFilter(f.id as AntiSlFilterId)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                          isOn
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {isOn && <CheckCircle2 className="w-3 h-3" />}
+                        <span>{isOn ? 'فعال' : 'غیرفعال'}</span>
+                      </button>
+                    </td>
+                    <td className="font-bold text-white">{f.title}</td>
+                    <td dir="ltr" className="text-center fp-num">
+                      {f.removedCount}
+                    </td>
+                    <td dir="ltr" className="text-center fp-num text-emerald-400 font-bold">
+                      {f.savedStops}
+                    </td>
+                    <td dir="ltr" className="text-center fp-num text-amber-300">
+                      {f.missedWins}
+                    </td>
+                    <td dir="ltr" className="text-center fp-num font-bold text-sky-400">
+                      {f.precisionPct}%
+                    </td>
+                    <td
+                      dir="ltr"
+                      className={`text-center fp-num font-extrabold ${
+                        f.moneySavedImpact >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {f.moneySavedImpact >= 0 ? '+' : ''}${f.moneySavedImpact}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeTab === 'loss_intel') {
+    return (
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="fp-card p-4 space-y-2.5 border-r-2 border-r-rose-500">
+          <h3 className="text-[14px] font-bold text-rose-400 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>زنجیره استاپ‌ها و ریسک توالی باخت</span>
+          </h3>
+          <div className="text-[12px] text-slate-300 space-y-2 pt-1">
+            <div className="flex justify-between p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+              <span>بیشترین باخت متوالی (Max Loss Streak):</span>
+              <b dir="ltr" className="fp-num text-rose-400">
+                {kpis.maxConsecLosses} ترید
+              </b>
+            </div>
+            <div className="flex justify-between p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+              <span>بیشترین برد متوالی (Max Win Streak):</span>
+              <b dir="ltr" className="fp-num text-emerald-400">
+                {kpis.maxConsecWins} ترید
+              </b>
+            </div>
+            <div className="flex justify-between p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+              <span>مجموع ضرر ناخالص استاپ‌ها:</span>
+              <b dir="ltr" className="fp-num text-rose-400">
+                -${kpis.grossLoss}
+              </b>
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-2 fp-card p-4 space-y-2.5">
+          <h3 className="text-[14px] font-bold text-amber-300 flex items-center gap-2">
+            <Search className="w-4 h-4 shrink-0" />
+            <span>پرضررترین ساختارها (کاندیداهای حذف)</span>
+          </h3>
+          <div className="fp-table-wrap">
+            <table className="fp-table">
+              <thead>
+                <tr>
+                  <th className="text-right">الگو</th>
+                  <th className="text-center">تعداد استاپ</th>
+                  <th className="text-center">وین‌ریت</th>
+                  <th className="text-center">برآیند دلاری</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...kingsRows]
+                  .filter((r) => r.losses > 0)
+                  .sort((a, b) => a.netMoney - b.netMoney)
+                  .slice(0, 8)
+                  .map((r) => (
+                    <tr key={r.key}>
+                      <td dir="ltr" className="text-right fp-num font-bold text-white">
+                        {r.key}
+                      </td>
+                      <td dir="ltr" className="text-center fp-num text-rose-400 font-bold">
+                        {r.losses}
+                      </td>
+                      <td dir="ltr" className="text-center fp-num">
+                        {r.winRate}%
+                      </td>
+                      <td
+                        dir="ltr"
+                        className={`text-center fp-num font-bold ${
+                          r.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        ${r.netMoney}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fp-card p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-[14.5px] font-bold text-[#38bdf8] flex items-center gap-2">
+          <FileText className="w-4 h-4 shrink-0" />
+          <span>ژورنال جامع معاملات (<span className="fp-num">{filteredJournal.length}</span> ردیف)</span>
+        </h2>
+
+        <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+          <input
+            type="text"
+            value={journalSearch}
+            onChange={(e) => onChangeJournalSearch(e.target.value)}
+            placeholder="جستجوی نام گره، زنجیره یا پیوت..."
+            className="fp-input w-64 px-2.5 py-1"
+          />
+          <select
+            value={journalTfFilter}
+            onChange={(e) => onChangeJournalTfFilter(e.target.value)}
+            className="fp-select px-2 py-1"
+          >
+            <option value="ALL">همه تایم‌فریم‌ها</option>
+            <option value="M1">M1</option>
+            <option value="M5">M5</option>
+            <option value="M15">M15</option>
+            <option value="H1">H1</option>
+            <option value="H4">H4</option>
+          </select>
+          <select
+            value={journalOutcomeFilter}
+            onChange={(e) => onChangeJournalOutcomeFilter(e.target.value)}
+            className="fp-select px-2 py-1"
+          >
+            <option value="ALL">همه نتایج</option>
+            <option value="WIN">فقط بردها (TP)</option>
+            <option value="LOSS">فقط باخت‌ها (SL)</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="fp-table-wrap max-h-[500px] overflow-y-auto">
+        <table className="fp-table">
+          <thead>
+            <tr>
+              <th className="text-center">#</th>
+              <th onClick={() => onToggleSort('journal', 'entryTimeMs')} className="text-center cursor-pointer hover:text-white">
+                زمان ورود (UTC){sortArrow('journal', 'entryTimeMs')}
+              </th>
+              <th onClick={() => onToggleSort('journal', 'tfTag')} className="text-center cursor-pointer hover:text-white">
+                تایم{sortArrow('journal', 'tfTag')}
+              </th>
+              <th onClick={() => onToggleSort('journal', 'nodeName')} className="text-right cursor-pointer hover:text-white">
+                نام و شناسنامه / زنجیره گره{sortArrow('journal', 'nodeName')}
+              </th>
+              <th onClick={() => onToggleSort('journal', 'isBuy')} className="text-center cursor-pointer hover:text-white">
+                جهت{sortArrow('journal', 'isBuy')}
+              </th>
+              <th onClick={() => onToggleSort('journal', 'entryPrice')} className="text-center cursor-pointer hover:text-white">
+                ورود / SL{sortArrow('journal', 'entryPrice')}
+              </th>
+              <th onClick={() => onToggleSort('journal', 'riskPips')} className="text-center cursor-pointer hover:text-white">
+                ریسک (پیپ){sortArrow('journal', 'riskPips')}
+              </th>
+              <th onClick={() => onToggleSort('journal', 'effectiveR')} className="text-center cursor-pointer hover:text-white">
+                نتیجه{sortArrow('journal', 'effectiveR')}
+              </th>
+              <th onClick={() => onToggleSort('journal', 'netMoney')} className="text-center cursor-pointer hover:text-white">
+                سود خالص{sortArrow('journal', 'netMoney')}
+              </th>
+              <th className="text-center">چارت</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sortByKey(filteredJournal, journalSort, (row, k) => {
+              switch (k) {
+                case 'entryTimeMs': return row.setup.entryTimeMs;
+                case 'tfTag': return row.setup.tfTag;
+                case 'nodeName': return row.setup.nodeTypeKey || row.setup.nodeName || row.setup.conciseRole;
+                case 'isBuy': return row.setup.isBuy ? 1 : 0;
+                case 'entryPrice': return row.setup.entryPrice;
+                case 'riskPips': return row.riskPips;
+                case 'effectiveR': return row.effectiveR;
+                case 'netMoney': return row.netMoney;
+                default: return null;
+              }
+            }).map((row, idx) => (
+              <tr key={row.setup.id}>
+                <td dir="ltr" className="text-center fp-num text-slate-400">
+                  {idx + 1}
+                </td>
+                <td dir="ltr" className="text-center fp-num text-slate-300">
+                  {new Date(row.setup.entryTimeMs).toISOString().replace('T', ' ').slice(0, 16)}
+                </td>
+                <td dir="ltr" className="text-center fp-num font-bold text-[#38bdf8]">
+                  {row.setup.tfTag}
+                </td>
+                <td className="text-right space-y-0.5 max-w-[360px]">
+                  <div dir="ltr" className="font-bold text-white">
+                    {row.setup.passport?.shortChartTitle || row.setup.conciseRole}
+                  </div>
+                  {row.setup.passport && (
+                    <>
+                      <div className="text-[10.5px] text-slate-300 leading-snug">
+                        {row.setup.passport.descriptionFa}
+                      </div>
+                      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-slate-400">
+                        <span>
+                          علّی:{' '}
+                          <bdi dir="ltr" className="fp-num text-cyan-300">
+                            {row.setup.passport.causalChainText}
+                          </bdi>
+                        </span>
+                        <span>
+                          تودرتو:{' '}
+                          <bdi dir="ltr" className="fp-num text-emerald-300">
+                            {row.setup.passport.fractalChainText}
+                          </bdi>
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </td>
+                <td className="text-center">
+                  <span className={`fp-badge ${row.setup.isBuy ? 'fp-badge-profit' : 'fp-badge-loss'}`}>
+                    {row.setup.isBuy ? 'BUY' : 'SELL'}
+                  </span>
+                </td>
+                <td dir="ltr" className="text-center fp-num text-[11px]">
+                  {row.setup.entryPrice.toFixed(digits)} /{' '}
+                  <span className="text-orange-400">{row.setup.slPrice.toFixed(digits)}</span>
+                </td>
+                <td dir="ltr" className="text-center fp-num">
+                  {row.riskPips}p
+                </td>
+                <td dir="ltr" className="text-center fp-num font-bold">
+                  <span
+                    className={
+                      row.effectiveR > 0
+                        ? 'text-emerald-400'
+                        : row.effectiveR < 0
+                        ? 'text-rose-400'
+                        : 'text-sky-400'
+                    }
+                  >
+                    {row.outcomeLabel} ({row.effectiveR >= 0 ? '+' : ''}{row.effectiveR}R)
+                  </span>
+                </td>
+                <td
+                  dir="ltr"
+                  className={`text-center fp-num font-extrabold ${
+                    row.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {row.netMoney >= 0 ? '+' : ''}${row.netMoney}
+                </td>
+                <td className="text-center">
+                  <div className="flex items-center justify-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onFocusTrade(row)}
+                      title="پرش به این گره و نمایش خطوط معامله روی تب چارت"
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-[#0284c7] text-slate-200 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Crosshair className="w-3 h-3" />
+                      <span>فوکوس</span>
+                    </button>
+
+                    {isRunSource && (
+                      <button
+                        type="button"
+                        onClick={() => onInspectTrade(row)}
+                        title="کپی پنجره ۱ دقیقه این معامله و باز کردن آن در حالت ریپلی روی چارت"
+                        className="px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white inline-flex items-center gap-1 font-bold cursor-pointer"
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>نمایش روی چارت</span>
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};

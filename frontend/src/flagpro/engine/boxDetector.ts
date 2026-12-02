@@ -304,8 +304,9 @@ export function detectTimeframeFlagBoxes(params: {
     if (pivotInBox[p]) continue;
 
     let prevBoxLegIdx = -1;
+    const wantBullLS = pivots[p].isHigh;
     for (let k = p - 1; k >= 0; k--) {
-      if (isLegBox[k]) {
+      if (isLegBox[k] && pivots[k].isHigh === wantBullLS) {
         prevBoxLegIdx = k;
         break;
       }
@@ -536,6 +537,9 @@ export function detectTimeframeFlagBoxes(params: {
       for (let j = i + 1; j < survivingBoxes.length; j++) {
         if (removed.has(j)) continue;
         const b2 = survivingBoxes[j];
+        // Opposite-polarity nodes (bullish Demand vs bearish Supply) must never absorb
+        // or copy directional LS polarity from each other during overlap deduplication.
+        if (b1.isBullish !== b2.isBullish) continue;
         const h2 = b2.top - b2.bottom;
         if (h2 <= 0) continue;
 
@@ -565,7 +569,7 @@ export function detectTimeframeFlagBoxes(params: {
           const b2EncompassesB1 = r1 > thresh && h2 >= h1 * 0.92;
 
           if (b2EncompassesB1) {
-            if (b1.isPreIP && !b2.isPreIP && b1.targetIPTimeMs > b2.t1Ms) {
+            if (b1.isPreIP && !b2.isPreIP && b1.isLSBull === b2.isBullish && b1.targetIPTimeMs > b2.t1Ms) {
               b2.isPreIP = true;
               b2.isLSBull = b1.isLSBull;
               b2.lsSourceTfTag = b1.lsSourceTfTag;

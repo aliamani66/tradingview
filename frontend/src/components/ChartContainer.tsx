@@ -2,7 +2,11 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { init, dispose, Chart, ActionType, OverlayEvent } from 'klinecharts';
 import { Scissors, Loader2, Settings, X, Crosshair, GripHorizontal, ChevronsRight } from 'lucide-react';
 import { api } from '../services/api';
-import { applyNewDataKeepingView } from '../services/replayChartView';
+import {
+  applyNewDataKeepingView,
+  captureVisibleViewportTimestamps,
+  fetchOlderPagesToReach,
+} from '../services/replayChartView';
 import { marketWs } from '../services/ws';
 import { playAlertSound } from '../services/sound';
 import {
@@ -176,6 +180,7 @@ export const ChartContainer: React.FC = () => {
   const chartRef = useRef<Chart | null>(null);
   const isFetchingMoreRef = useRef(false);
   const prevTickBidRef = useRef<number | null>(null);
+  const prevLoadedSymbolRef = useRef<string | null>(null);
   const mountedIndicatorsRef = useRef<
     Map<string, { name: string; paneId: string; visible: boolean }>
   >(new Map());
@@ -1104,6 +1109,11 @@ export const ChartContainer: React.FC = () => {
         // `all` also holds the candles after the replay point: stay on the bars the user was looking at
         applyNewDataKeepingView(chart, transformForChartType(all), true);
       },
+      getVisibleViewportTimestamps: () => captureVisibleViewportTimestamps(chart),
+      getVisibleRightTimestamp: () => captureVisibleViewportTimestamps(chart).rightTs,
+      scrollToTimestamp: (ts) => {
+        chart.scrollToTimestamp(ts, 0);
+      },
       captureChartBaseImage: () => {
         try {
           const bg = useChartStore.getState().chartSettings.canvasBgColor || '#131722';
@@ -1587,6 +1597,66 @@ export const ChartContainer: React.FC = () => {
           labelPosition: rawExt.labelPosition || 'top',
         });
       },
+      goToOverlayById: (id: string) => {
+        const state = useChartStore.getState();
+        const ov: any = chart.getOverlayById(id);
+        const stored = state.drawingsList.find((d) => d.id === id);
+        const pts: Array<{ timestamp?: number }> = ov?.points || stored?.points || [];
+        const validTs = pts
+          .map((p) => Number(p?.timestamp || 0))
+          .filter((t) => Number.isFinite(t) && t > 0);
+
+        if (ov) {
+          state.setSelectedOverlayIds([id]);
+          state.bridge.selectOverlayById?.(id);
+        }
+
+        if (validTs.length === 0) {
+          state.showToast('info', 'این آبجکت زمان مشخصی ندارد (خط افقی).');
+          return;
+        }
+
+        const minTs = Math.min(...validTs);
+        const maxTs = Math.max(...validTs);
+        const targetMs = Math.round((minTs + maxTs) / 2);
+
+        const list = chart.getDataList() as Candle[];
+        const firstLoaded = list[0]?.timestamp ?? 0;
+        const lastLoaded = list[list.length - 1]?.timestamp ?? 0;
+
+        if (list.length > 0 && targetMs >= firstLoaded && targetMs <= lastLoaded) {
+          try {
+            chart.scrollToTimestamp(targetMs, 260);
+          } catch {}
+          return;
+        }
+
+        // Object lies outside the currently loaded bars (common after switching to a finer timeframe)
+        const tfMs = getTimeframeSeconds(state.timeframe) * 1000;
+        const toMs = targetMs + Math.round(600 * tfMs);
+        api
+          .getCandles(state.symbol, state.timeframe, 1500, toMs)
+          .then((res) => {
+            if (res.candles.length === 0) {
+              state.showToast('error', 'کندل‌های تاریخی این بازه در دسترس نیست.');
+              return;
+            }
+            const transformed =
+              useChartStore.getState().chartType === 'heikin_ashi'
+                ? computeHeikinAshi(res.candles, res.digits)
+                : res.candles;
+            chart.applyNewData(transformed, res.has_more);
+            state.setCandles(res.candles, res.has_more);
+            requestAnimationFrame(() => {
+              try {
+                chart.scrollToTimestamp(targetMs, 220);
+              } catch {}
+            });
+          })
+          .catch(() => {
+            state.showToast('error', 'خطا در بارگذاری کندل‌های محل آبجکت.');
+          });
+      },
       loadMoreDeepHistory: (bars = 5000) => {
         const list = chart.getDataList();
         if (list.length > 0 && list[0]?.timestamp) {
@@ -1855,12 +1925,32 @@ export const ChartContainer: React.FC = () => {
     if (useChartStore.getState().replay.isActive) return;
     let cancelled = false;
     prevTickBidRef.current = null;
+    const isSameSymbolSwitch = prevLoadedSymbolRef.current === symbol;
+    prevLoadedSymbolRef.current = symbol;
+    const viewportBeforeSwitch = isSameSymbolSwitch
+      ? captureVisibleViewportTimestamps(chart)
+      : { leftTs: null, rightTs: null };
 
     setLoadingCandles(true);
     api
       .getCandles(symbol, timeframe, 1500)
-      .then((res) => {
+      .then(async (res) => {
         if (cancelled) return;
+        const coverageTargetTs = viewportBeforeSwitch.rightTs ?? viewportBeforeSwitch.leftTs;
+        let finalCandles = res.candles;
+        let finalHasMore = res.has_more;
+        if (coverageTargetTs !== null && finalCandles.length > 0 && finalCandles[0].timestamp > coverageTargetTs) {
+          const extended = await fetchOlderPagesToReach(
+            finalCandles,
+            coverageTargetTs,
+            finalHasMore,
+            (beforeTs) => api.getCandles(symbol, timeframe, 5000, beforeTs),
+            2
+          );
+          if (cancelled) return;
+          finalCandles = extended.candles;
+          finalHasMore = extended.hasMore;
+        }
         if (res.symbol && res.symbol !== symbol) {
           syncResolvedSymbol(res.symbol);
         }
@@ -1880,10 +1970,17 @@ export const ChartContainer: React.FC = () => {
         chart.setPriceVolumePrecision(res.digits, 0);
         const displayCandles =
           useChartStore.getState().chartType === 'heikin_ashi'
-            ? computeHeikinAshi(res.candles, res.digits)
-            : res.candles;
-        chart.applyNewData(displayCandles, res.has_more);
-        setCandles(res.candles, res.has_more);
+            ? computeHeikinAshi(finalCandles, res.digits)
+            : finalCandles;
+        chart.applyNewData(displayCandles, finalHasMore);
+        if (
+          viewportBeforeSwitch.rightTs !== null &&
+          finalCandles.length > 0 &&
+          viewportBeforeSwitch.rightTs < finalCandles[finalCandles.length - 1].timestamp
+        ) {
+          chart.scrollToTimestamp(viewportBeforeSwitch.rightTs, 0);
+        }
+        setCandles(finalCandles, finalHasMore);
         marketWs.subscribe(res.symbol || symbol, timeframe);
         window.requestAnimationFrame(() => syncYAxisRef.current());
       })

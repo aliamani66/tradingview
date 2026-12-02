@@ -3,9 +3,11 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+import cache_service as _cache_module
 import flagpro_service
 from backtest_import_service import SOURCES, BacktestImportService
 from backtest_store import MINUTE_MS, BacktestStore
+from cache_service import CacheService
 from dukascopy_service import DUKASCOPY_INSTRUMENTS
 
 backtest_router = APIRouter(prefix="/api/backtest", tags=["backtest"])
@@ -13,18 +15,33 @@ backtest_router = APIRouter(prefix="/api/backtest", tags=["backtest"])
 DEFAULT_CANDLE_LIMIT = 50_000
 MAX_CANDLE_LIMIT = 100_000
 MAX_IMPORT_DAYS = 3 * 365 + 1  # largest allowed end - start, in days (about 3 years)
+HOUR_MS = 3_600_000
+DAY_MS = 86_400_000
+MAX_INSPECT_SPAN_MS = 14 * DAY_MS
+INSPECT_REBUILD_TFS = ["5m", "15m", "30m", "1h"]
 _FAR_FUTURE_MS = 4_102_444_800_000  # 2100-01-01
 
 _RUN_FIELDS = ("id", "symbol", "from_ms", "to_ms", "step_sec", "spread_pips", "htf_alignment", "trades")
 
 _store: Optional[BacktestStore] = None
 _import_service: Optional[BacktestImportService] = None
+_cache_service: Optional[CacheService] = None
 
 
-def configure(store: BacktestStore, import_service: BacktestImportService) -> None:
-    global _store, _import_service
+def configure(
+    store: BacktestStore,
+    import_service: BacktestImportService,
+    cache: Optional[CacheService] = None,
+) -> None:
+    global _store, _import_service, _cache_service
     _store = store
     _import_service = import_service
+    if cache is not None:
+        _cache_service = cache
+
+
+def _get_cache() -> CacheService:
+    return _cache_service if _cache_service is not None else _cache_module.cache_service
 
 
 def _get_store() -> BacktestStore:
@@ -132,3 +149,36 @@ def get_run(run_id: str) -> Dict[str, Any]:
 @backtest_router.delete("/runs/{run_id}")
 def delete_run(run_id: str) -> Dict[str, bool]:
     return {"deleted": flagpro_service.delete_backtest_run(run_id)}
+
+
+@backtest_router.post("/inspect-window")
+def inspect_window(payload: Dict[str, Any]) -> Dict[str, Any]:
+    symbol = _norm_symbol(str(payload.get("symbol") or ""))
+    if not symbol:
+        raise HTTPException(status_code=400, detail="symbol is required")
+    raw_from = payload.get("from_ms")
+    raw_to = payload.get("to_ms")
+    if raw_from is None or raw_to is None or isinstance(raw_from, bool) or isinstance(raw_to, bool):
+        raise HTTPException(status_code=400, detail="from_ms and to_ms are required")
+    try:
+        from_ms = int(raw_from)
+        to_ms = int(raw_to)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="from_ms and to_ms must be integers")
+    if to_ms <= from_ms:
+        raise HTTPException(status_code=400, detail="to_ms must be greater than from_ms")
+
+    from_rounded = (from_ms // HOUR_MS) * HOUR_MS
+    to_rounded = ((to_ms + HOUR_MS - 1) // HOUR_MS) * HOUR_MS
+    if to_rounded - from_rounded > MAX_INSPECT_SPAN_MS:
+        raise HTTPException(status_code=400, detail="Inspect window span is limited to 14 days")
+
+    bars = _get_store().get_m1(symbol, from_rounded, to_rounded, limit=DEFAULT_CANDLE_LIMIT)
+    if not bars:
+        raise HTTPException(status_code=404, detail="No backtest bars found in window")
+
+    cache = _get_cache()
+    cache.delete_candles_in_window(symbol, "1m", from_rounded, to_rounded)
+    cache.upsert_candles(symbol, "1m", bars)
+    rebuilt = cache.rebuild_window_from_1m(symbol, from_rounded, to_rounded, INSPECT_REBUILD_TFS)
+    return {"copied_m1": len(bars), "rebuilt": rebuilt}

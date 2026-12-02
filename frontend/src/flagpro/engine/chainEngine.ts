@@ -24,6 +24,47 @@ function mouthDescriptionFa(edge: 'top' | 'bottom', parentTfTag: string): string
 }
 
 /**
+ * Lightweight path for `labels_only` backtest walks: computes only swap generation
+ * and rebuilds `identity`, `nodeTypeKey`, and `displayLabel` identically to
+ * `buildBoxPassportsAndChains`, skipping O(N^2) fractal parent scans and passport strings.
+ */
+export function refreshBoxIdentitiesWithSwapGen(params: {
+  activeBoxes: FlagBoxItem[];
+  allComputedBoxes: FlagBoxItem[];
+  settings: FlagProSettings;
+}): void {
+  const { activeBoxes, allComputedBoxes, settings } = params;
+  if (activeBoxes.length === 0) return;
+
+  const boxById = new Map<string, FlagBoxItem>();
+  for (const b of allComputedBoxes) boxById.set(b.id, b);
+  for (const b of activeBoxes) boxById.set(b.id, b);
+
+  for (const box of activeBoxes) {
+    if (box.rsTags.includes('FTR')) continue;
+    let gen = 0;
+    if (box.swapParentBoxId) {
+      const visited = new Set<string>([box.id]);
+      let curParentId: string | undefined = box.swapParentBoxId;
+      while (curParentId && !visited.has(curParentId) && gen < 8) {
+        visited.add(curParentId);
+        const parent = boxById.get(curParentId);
+        if (!parent) break;
+        gen++;
+        curParentId = parent.swapParentBoxId;
+      }
+    }
+    const identity = buildNodeIdentity(box, settings, gen);
+    box.identity = identity;
+    box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
+    box.displayLabel = formatNodeName(identity, {
+      showRefTf: settings.showOriginSourceTag,
+      separator: settings.labelFormat === 'full_chain' ? ' > ' : '+',
+    });
+  }
+}
+
+/**
  * Builds the complete Two-Layer Identity (`shortChartTitle` + `descriptionFa`)
  * and all 3 Structural Chains (`Evolution`, `Causal/Swap Lineage`, `Fractal MTF Nesting`)
  * for every Flag Box!
