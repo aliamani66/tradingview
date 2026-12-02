@@ -130,7 +130,7 @@ function walkSegmentInternal(params: {
   const preM1 = preView.mtfCandles['1m'] ?? [];
   let lastSeenM1Ts = preM1.length > 0 ? preM1[preM1.length - 1].timestamp : -Infinity;
 
-  const recorder = new TimelineRecorder(spec.settings);
+  const recorder = new TimelineRecorder(spec.settings, spec.htfAlignment);
   let iterCount = 0;
   let stepsRun = 0;
 

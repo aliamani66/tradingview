@@ -66,10 +66,23 @@ function makeBox(overrides: Partial<FlagBoxItem> = {}): FlagBoxItem {
 
 describe('nodeTimeline recorder and merge', () => {
   it('key does not depend on array order or box.id', () => {
-    const a = makeBox({ id: 'first', topPivotTimeMs: 2000, bottomPivotTimeMs: 1500 });
-    const b = makeBox({ id: 'second', topPivotTimeMs: 1500, bottomPivotTimeMs: 2000 });
+    const a = makeBox({ id: 'first', topPivotTimeMs: 900_000, bottomPivotTimeMs: 600_000 });
+    const b = makeBox({ id: 'second', topPivotTimeMs: 600_000, bottomPivotTimeMs: 900_000 });
     expect(nodeKeyOf(a)).toBe(nodeKeyOf(b));
-    expect(nodeKeyOf(a)).toBe('5m|1500|2000');
+    expect(nodeKeyOf(a)).toBe('5m|600000|900000');
+  });
+
+  it('key is the same for exact 1m pivot times and the same times rounded to the box bar open', () => {
+    const exact = makeBox({ id: 'exact', topPivotTimeMs: 900_000 + 137_000, bottomPivotTimeMs: 600_000 + 61_000 });
+    const rounded = makeBox({ id: 'rounded', topPivotTimeMs: 900_000, bottomPivotTimeMs: 600_000 });
+    expect(nodeKeyOf(exact)).toBe(nodeKeyOf(rounded));
+
+    const rec = new TimelineRecorder(DEFAULT_FLAGPRO_SETTINGS);
+    rec.observe(1, [exact], []);
+    rec.observe(2, [rounded], []);
+    const tls = rec.finish();
+    expect(tls).toHaveLength(1);
+    expect(tls[0].intervals).toHaveLength(1);
   });
 
   it('opens one interval per signature and closes it on change', () => {

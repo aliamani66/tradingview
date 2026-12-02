@@ -12,11 +12,11 @@ import {
   NodeIdentity,
   resolveTradeDirection,
 } from '../engine/nodeIdentity';
+import { stableBoxKey } from '../engine/nodeKey';
+import type { HtfAlignment } from './htfBuilder';
 
-export function nodeKeyOf(box: FlagBoxItem): string {
-  const tLo = Math.min(box.topPivotTimeMs, box.bottomPivotTimeMs);
-  const tHi = Math.max(box.topPivotTimeMs, box.bottomPivotTimeMs);
-  return `${box.tf}|${tLo}|${tHi}`;
+export function nodeKeyOf(box: FlagBoxItem, alignment: HtfAlignment = 'ny_close'): string {
+  return stableBoxKey(box, alignment);
 }
 
 export function signatureOf(box: FlagBoxItem, settings: FlagProSettings): string {
@@ -90,15 +90,18 @@ export class TimelineRecorder {
   private readonly timelines = new Map<string, NodeTimeline>();
   private readonly openByKey = new Map<string, NodeInterval>();
 
-  constructor(settings: FlagProSettings) {
+  private readonly alignment: HtfAlignment;
+
+  constructor(settings: FlagProSettings, alignment: HtfAlignment = 'ny_close') {
     this.settings = settings;
+    this.alignment = alignment;
   }
 
   observe(tMs: number, boxes: FlagBoxItem[], indepPivots: IndependentPivotItem[]): void {
     const seenKeys = new Set<string>();
 
     for (const box of boxes) {
-      const key = nodeKeyOf(box);
+      const key = nodeKeyOf(box, this.alignment);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
 
