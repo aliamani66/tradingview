@@ -162,7 +162,7 @@ describe('assignMouthLinks', () => {
     ];
     const out = assignMouthLinks({ events: [topEvent], boxes, settings, chartTf: '5m' });
     expect(out.map((b) => b.id)).toEqual(['m1_straddle']);
-    expect(out[0].nodeTypeKey).toBe('M1 Mouth(H4) BU');
+    expect(out[0].nodeTypeKey).toBe('M1 ▲ Mouth(H4)');
     expect(out[0].mouthLinks![0]).toMatchObject({ parentTfTag: 'H4', edge: 'top', breakDir: 'up', edgePrice: 100 });
     expect(boxes[1].mouthLinks).toBeUndefined();
     expect(boxes[2].mouthLinks).toBeUndefined();
@@ -214,7 +214,7 @@ describe('assignMouthLinks', () => {
     const boxes = [node('m5', '5m', 99, 101, -20, 5), node('m15', '15m', 98, 102, -45, 15)];
     const out = assignMouthLinks({ events: [topEvent], boxes, settings, chartTf: '5m' });
     expect(out.map((b) => b.id)).toEqual(['m5']);
-    expect(out[0].nodeTypeKey).toBe('M5 Mouth(H4) BU');
+    expect(out[0].nodeTypeKey).toBe('M5 ▲ Mouth(H4)');
   });
 
   it('keeps parents sorted highest first when one node is the mouth of two parents', () => {
@@ -230,7 +230,7 @@ describe('assignMouthLinks', () => {
       chartTf: '5m',
     });
     expect(out[0].mouthLinks!.map((l) => l.parentTfTag)).toEqual(['D1', 'H4']);
-    expect(out[0].nodeTypeKey).toBe('M1 Mouth(D1) BU');
+    expect(out[0].nodeTypeKey).toBe('M1 ▲ Mouth(D1)');
   });
 
   it('requires the mouth node to have the same direction as the parent node break', () => {
@@ -249,8 +249,8 @@ describe('assignMouthLinks', () => {
     const out = assignMouthLinks({ events: [topEvent], boxes: [oppositeM1, sameM5], settings, chartTf: '5m' });
     expect(out.map((b) => b.id)).toEqual(['m5_bu']);
     expect(out[0].identity!.isBullish).toBe(true);
-    expect(out[0].nodeTypeKey).toBe('M5 Origin(H4)+Mouth(H4) BU');
-    expect(formatNodeName(buildNodeIdentity(out[0], settings), { showRefTf: true })).toBe('M5 Origin(H4)+Mouth(H4) BU');
+    expect(out[0].nodeTypeKey).toBe('M5 ▲ Origin(H4)/Mouth(H4)');
+    expect(formatNodeName(buildNodeIdentity(out[0], settings), { showRefTf: true })).toBe('M5 ▲ Origin(H4)/Mouth(H4)');
 
     // Bearish mirror on the lower edge: only a bearish child node becomes a mouth
     const bottomEvent: EdgeBreakEvent = {
@@ -262,7 +262,7 @@ describe('assignMouthLinks', () => {
     const bearOnBottom = node('m5_be', '5m', 99, 101, -15, 5, { isBullish: false });
     const bearOut = assignMouthLinks({ events: [bottomEvent], boxes: [bullOnBottom, bearOnBottom], settings, chartTf: '5m' });
     expect(bearOut.map((b) => b.id)).toEqual(['m5_be']);
-    expect(bearOut[0].nodeTypeKey).toBe('M5 Mouth(H4) BE');
+    expect(bearOut[0].nodeTypeKey).toBe('M5 ▼ Mouth(H4)');
   });
 });
 

@@ -9,8 +9,11 @@ import {
   EvaluatedMoneyTrade,
   EXIT_STRATEGY_MODELS,
   ExitStrategyModel,
+  FIXED_EXIT_CONFIGS,
+  PARTIAL_EXIT_CONFIGS,
   resolveEffectiveRForExitModel,
 } from './analyticsEngine';
+import { TP_COUNT } from '../types';
 import {
   buildNodeTypeTable,
   buildTimeframeSummary,
@@ -131,6 +134,7 @@ export interface BacktestAnalysisReport {
   recommendedZones: AnalyzerRecommendation[];
   avoidZones: AnalyzerRecommendation[];
   rareExactSetups: AnalyzerRecommendation[];
+  bigMoverZones: AnalyzerRecommendation[];
   mouthDpSummary: MouthDpRow[];
   whatIfRecommended: {
     trades: number;
@@ -282,6 +286,27 @@ export function analyzeBacktestRun(params: {
       tfTag: row.tfTag,
       consistent7030: isConsistentBothHalves(row),
       reasonFa: `${row.total} معامله · وین‌ریت ${row.winRate ?? '—'}% · PF=${row.profitFactor?.toFixed(2) ?? '—'}`,
+    }));
+
+  const bigMoverZones: AnalyzerRecommendation[] = candidatePool
+    .filter(
+      (r) =>
+        r.total >= Math.max(2, Math.min(minSample, 5)) &&
+        ((r.tp5Pct ?? 0) > 0 || (r.tp4Pct ?? 0) >= 10 || (r.avgMfeR ?? 0) >= 2.0)
+    )
+    .sort(
+      (a, b) =>
+        (b.tp6Pct ?? 0) - (a.tp6Pct ?? 0) ||
+        (b.tp5Pct ?? 0) - (a.tp5Pct ?? 0) ||
+        (b.avgMfeR ?? 0) - (a.avgMfeR ?? 0) ||
+        (b.maxMfeR ?? 0) - (a.maxMfeR ?? 0)
+    )
+    .slice(0, 12)
+    .map((row) => ({
+      row,
+      tfTag: row.tfTag,
+      consistent7030: isConsistentBothHalves(row),
+      reasonFa: `${row.total} معامله · میانگین حرکت ${(row.avgMfeR ?? 0).toFixed(2)}R · سقف ${(row.maxMfeR ?? 0).toFixed(1)}R`,
     }));
 
   // What-If: aggregate performance if ONLY `recommendedZones` were traded
@@ -456,6 +481,7 @@ export function analyzeBacktestRun(params: {
     recommendedZones,
     avoidZones,
     rareExactSetups,
+    bigMoverZones,
     mouthDpSummary,
     whatIfRecommended,
     plainSummaryText: lines.join('\n'),
@@ -777,7 +803,7 @@ export function extractTopStrategies(params: {
       slScaleClosedArr[i] =
         m?.scaleOutClosed !== undefined
           ? m.scaleOutClosed ? 1 : 0
-          : isClosed || scaleHit >= 4 || scaleAvg < 0
+          : isClosed || scaleHit >= TP_COUNT || scaleAvg < 0
           ? 1
           : 0;
       if (m?.beOnlyHitTP !== undefined) {
@@ -793,6 +819,15 @@ export function extractTopStrategies(params: {
 
     for (let emIdx = 0; emIdx < EXIT_STRATEGY_MODELS.length; emIdx++) {
       const emModel = EXIT_STRATEGY_MODELS[emIdx].model;
+      const partialCfg = PARTIAL_EXIT_CONFIGS[emModel];
+      const fixedCfg = FIXED_EXIT_CONFIGS[emModel];
+      const isScaleOutBe = emModel === 'scale_out_be';
+      const tp1Frac = partialCfg?.tp1Frac ?? 0;
+      const runnerLevel = partialCfg?.runnerLevel ?? 2;
+      const runnerR = partialCfg?.runnerR ?? 2;
+      const partialWinR = Math.round((tp1Frac + (1 - tp1Frac) * runnerR) * 100) / 100;
+      const fixedTargetLevel = fixedCfg?.targetLevel ?? 4;
+      const fixedTargetR = fixedCfg?.targetR ?? 4;
 
       slZTrTot.fill(0);
       slZTrWins.fill(0);
@@ -815,34 +850,20 @@ export function extractTopStrategies(params: {
       for (let i = 0; i < N; i++) {
         let effR = 0;
         let effClosed = 0;
-        if (emModel === 'scale_out_be') {
+        if (isScaleOutBe) {
           effR = slScaleAvgRArr[i];
           effClosed = slScaleClosedArr[i];
-        } else if (
-          emModel === 'scale_25_tp1_75_tp2' ||
-          emModel === 'scale_50_tp1_50_tp2' ||
-          emModel === 'scale_25_tp1_75_tp3' ||
-          emModel === 'scale_50_tp1_50_tp3' ||
-          emModel === 'be_tp1_full_tp2'
-        ) {
-          const tp1Frac =
-            emModel === 'be_tp1_full_tp2'
-              ? 0
-              : emModel === 'scale_25_tp1_75_tp2' || emModel === 'scale_25_tp1_75_tp3'
-              ? 0.25
-              : 0.5;
-          const runnerTp =
-            emModel === 'scale_25_tp1_75_tp3' || emModel === 'scale_50_tp1_50_tp3' ? 3 : 2;
+        } else if (partialCfg) {
           const hasBe = slHasBeOnlyArr[i] === 1;
           const trHit = slBeHitArr[i];
           const trClosed = slBeClosedArr[i];
           const sHit = slScaleHitArr[i];
           const hTp = slHitTpArr[i];
           const reachedRunner = hasBe
-            ? trHit >= runnerTp
-            : sHit >= runnerTp || (sHit === 0 && hTp >= runnerTp);
+            ? trHit >= runnerLevel
+            : sHit >= runnerLevel || (sHit === 0 && hTp >= runnerLevel);
           if (reachedRunner) {
-            effR = Math.round((tp1Frac + (1 - tp1Frac) * runnerTp) * 100) / 100;
+            effR = partialWinR;
             effClosed = 1;
           } else if (trHit >= 1 || (!hasBe && hTp >= 1)) {
             effR = tp1Frac;
@@ -852,16 +873,8 @@ export function extractTopStrategies(params: {
             effClosed = 1;
           }
         } else {
-          const target =
-            emModel === 'fixed_1r'
-              ? 1
-              : emModel === 'fixed_2r'
-              ? 2
-              : emModel === 'fixed_3r'
-              ? 3
-              : 4;
-          if (slHitTpArr[i] >= target) {
-            effR = target;
+          if (slHitTpArr[i] >= fixedTargetLevel) {
+            effR = fixedTargetR;
             effClosed = 1;
           } else if (slIsClosedArr[i]) {
             effR = -1;

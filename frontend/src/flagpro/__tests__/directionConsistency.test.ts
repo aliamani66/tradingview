@@ -347,7 +347,7 @@ describe('Direction consistency guarantees (Bullish=BUY, Bearish=SELL)', () => {
       const box = t.boxId === bullNode.id ? bullNode : bearNode;
       expect(t.isBuy).toBe(box.isBullish);
       expect(t.identity?.isBullish).toBe(t.isBuy);
-      expect(t.nodeName?.endsWith(t.isBuy ? ' BU' : ' BE')).toBe(true);
+      expect(t.nodeName?.includes(t.isBuy ? ' ▲ ' : ' ▼ ')).toBe(true);
       expect(t.entryPrice).toBe(t.isBuy ? box.top : box.bottom);
       if (t.isBuy) {
         expect(t.slPrice).toBeLessThan(t.entryPrice);
@@ -386,7 +386,7 @@ describe('Direction consistency guarantees (Bullish=BUY, Bearish=SELL)', () => {
     expect(bt.trades.length).toBeGreaterThanOrEqual(1);
     for (const tr of bt.trades) {
       expect(tr.identity?.isBullish ?? tr.isBuy).toBe(tr.isBuy);
-      expect(tr.nodeName?.endsWith(tr.isBuy ? ' BU' : ' BE')).toBe(true);
+      expect(tr.nodeName?.includes(tr.isBuy ? ' ▲ ' : ' ▼ ')).toBe(true);
       if (tr.isBuy) {
         expect(tr.entryPrice).toBeCloseTo(tr.boxGeometry.top, 6);
         expect(tr.slPrice).toBeLessThan(tr.entryPrice);
@@ -405,7 +405,7 @@ describe('Direction consistency guarantees (Bullish=BUY, Bearish=SELL)', () => {
     }
   });
 
-  it('simulates BUY for M1 Mouth(H4) BU and SELL for M1 Mouth(H4) BE even when 1m showBoxes is false', () => {
+  it('simulates BUY for M1 ▲ Mouth(H4) and SELL for M1 ▼ Mouth(H4) even when 1m showBoxes is false', () => {
     for (const bearish of [false, true]) {
       const s = buildOriginScenario({ mouthAtBreak: true, bearish });
       const d = DEFAULT_FLAGPRO_SETTINGS;
@@ -463,7 +463,7 @@ describe('Direction consistency guarantees (Bullish=BUY, Bearish=SELL)', () => {
       expect(mouthTradeActive).toBeDefined();
       expect(mouthTradeEval).toBeDefined();
       expect(mouthTradeActive!.isBuy).toBe(!bearish);
-      expect(mouthTradeActive!.nodeName).toMatch(bearish ? /^M1 .*Mouth\(H4\) BE$/ : /^M1 .*Mouth\(H4\) BU$/);
+      expect(mouthTradeActive!.nodeName).toMatch(bearish ? /^M1 ▼ .*Mouth\(H4\)$/ : /^M1 ▲ .*Mouth\(H4\)$/);
 
       const boxById = new Map(snap.boxes.map((b) => [b.id, b]));
       for (const tr of snap.allEvaluatedTrades) {

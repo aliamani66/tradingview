@@ -87,6 +87,26 @@ export function formatPickedKingsCsv(keys: string[]): string {
     .join(', ');
 }
 
+/** Splits a comma-separated list without breaking commas inside `(...)` or `[...]`. */
+function splitTopLevelCsv(csv: string): string[] {
+  const tokens: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < csv.length; i++) {
+    const ch = csv[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if ((ch === ')' || ch === ']') && depth > 0) depth--;
+    else if (ch === ',' && depth === 0) {
+      const seg = csv.slice(start, i).trim();
+      if (seg) tokens.push(seg);
+      start = i + 1;
+    }
+  }
+  const tail = csv.slice(start).trim();
+  if (tail) tokens.push(tail);
+  return tokens;
+}
+
 export function isQualifiedGoldenKing(
   tf: FlagProTimeframe,
   rawRole: string,
@@ -97,10 +117,7 @@ export function isQualifiedGoldenKing(
   const tfLabel = FLAGPRO_TF_LABELS[tf];
   const customCsv = (settings.allowedKingsCsv || '').trim();
   if (customCsv.length > 0) {
-    const rawTokens = customCsv
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const rawTokens = splitTopLevelCsv(customCsv);
     const exactKey = (nodeTypeKey || '').trim();
     if (exactKey && rawTokens.includes(exactKey)) return true;
     const rawTrimmed = rawRole.trim();

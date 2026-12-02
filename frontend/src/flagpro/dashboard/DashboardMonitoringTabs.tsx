@@ -10,6 +10,7 @@ import {
   Shield,
   Sparkles,
 } from 'lucide-react';
+import { tpLevelToR } from '../types';
 import {
   AntiSlFilterId,
   EvaluatedMoneyTrade,
@@ -363,6 +364,9 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
             <option value="ALL">همه نتایج</option>
             <option value="WIN">فقط بردها (TP)</option>
             <option value="LOSS">فقط باخت‌ها (SL)</option>
+            <option value="BIG_TP4">حرکت بزرگ (حداقل TP4 / 4R+)</option>
+            <option value="BIG_TP5">حرکت خیلی بزرگ (حداقل TP5 / 6R+)</option>
+            <option value="BIG_TP6">انفجاری (رسیده به TP6 / 10R+)</option>
           </select>
         </div>
       </div>
@@ -393,6 +397,9 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
               <th onClick={() => onToggleSort('journal', 'effectiveR')} className="text-center cursor-pointer hover:text-white">
                 نتیجه{sortArrow('journal', 'effectiveR')}
               </th>
+              <th onClick={() => onToggleSort('journal', 'mfeR')} className="text-center cursor-pointer hover:text-white">
+                حداکثر حرکت (MFE / TP){sortArrow('journal', 'mfeR')}
+              </th>
               <th onClick={() => onToggleSort('journal', 'netMoney')} className="text-center cursor-pointer hover:text-white">
                 سود خالص{sortArrow('journal', 'netMoney')}
               </th>
@@ -409,10 +416,14 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                 case 'entryPrice': return row.setup.entryPrice;
                 case 'riskPips': return row.riskPips;
                 case 'effectiveR': return row.effectiveR;
+                case 'mfeR': return row.mfeR ?? row.setup.mfeR ?? tpLevelToR(row.rawHitTP ?? row.hitTP);
                 case 'netMoney': return row.netMoney;
                 default: return null;
               }
-            }).map((row, idx) => (
+            }).map((row, idx) => {
+              const rawTp = row.rawHitTP ?? row.hitTP;
+              const mfe = row.mfeR ?? row.setup.mfeR ?? tpLevelToR(rawTp);
+              return (
               <tr key={row.setup.id}>
                 <td dir="ltr" className="text-center fp-num text-slate-400">
                   {idx + 1}
@@ -474,6 +485,26 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                     {row.outcomeLabel} ({row.effectiveR >= 0 ? '+' : ''}{row.effectiveR}R)
                   </span>
                 </td>
+                <td dir="ltr" className="text-center fp-num text-[11px] whitespace-nowrap">
+                  <span
+                    className={
+                      rawTp >= 6
+                        ? 'text-fuchsia-300 font-extrabold'
+                        : rawTp >= 5
+                        ? 'text-violet-300 font-bold'
+                        : rawTp >= 4
+                        ? 'text-amber-300 font-bold'
+                        : 'text-slate-300'
+                    }
+                  >
+                    {mfe.toFixed(2)}R
+                  </span>
+                  {rawTp > 0 && (
+                    <span className="text-slate-400 mr-1">
+                      {' '}(TP{rawTp})
+                    </span>
+                  )}
+                </td>
                 <td
                   dir="ltr"
                   className={`text-center fp-num font-extrabold ${
@@ -508,7 +539,8 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                   </div>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>

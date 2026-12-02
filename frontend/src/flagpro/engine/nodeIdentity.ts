@@ -93,10 +93,12 @@ export function buildNodeIdentity(
 
 export function formatNodeName(
   id: NodeIdentity,
-  opts: { showRefTf?: boolean; separator?: '+' | ' > ' } = {}
+  opts: { showRefTf?: boolean; separator?: '/' | '+' | ' > ' } = {}
 ): string {
   const showRef = opts.showRefTf !== false;
-  const withRef = (base: string, ref: string) => (showRef && ref ? `${base}(${ref})` : base);
+  const cleanRef = (ref: string) => ref.replace(/[+/]/g, ',');
+  const withRef = (base: string, ref: string) =>
+    showRef && ref ? `${base}(${cleanRef(ref)})` : base;
 
   const tokens = id.roles.map((role) => {
     switch (role) {
@@ -109,17 +111,23 @@ export function formatNodeName(
       case 'RS':
         return 'RS';
       case 'Mouth':
-        return id.mouthParentTfTag ? `Mouth(${id.mouthParentTfTag})` : 'Mouth';
+        return id.mouthParentTfTag ? `Mouth(${cleanRef(id.mouthParentTfTag)})` : 'Mouth';
       case 'Swap': {
+        const genNum = Math.max(1, id.swapGeneration);
         const src = id.swapSourceRole;
-        const base = src === '' || src === 'Flag' ? 'Swap' : `S-${src}`;
-        return id.swapGeneration >= 2 ? `${base}-G${id.swapGeneration}` : base;
+        const brokenLabel =
+          src === 'Swap'
+            ? genNum >= 2
+              ? `Swap${genNum - 1}`
+              : 'Flag'
+            : src || 'Flag';
+        return `Swap${genNum}[${brokenLabel}]`;
       }
     }
   });
 
-  const dir = id.isBullish ? 'BU' : 'BE';
+  const dir = id.isBullish ? '▲' : '▼';
   return tokens.length === 0
-    ? `${id.tfTag} ${dir}`
-    : `${id.tfTag} ${tokens.join(opts.separator ?? '+')} ${dir}`;
+    ? `${id.tfTag} ${dir} Flag`
+    : `${id.tfTag} ${dir} ${tokens.join(opts.separator ?? '/')}`;
 }

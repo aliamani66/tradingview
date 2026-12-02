@@ -815,7 +815,7 @@ export const FlagProChartHud: React.FC<{
                     {focusedPassport.reactedByIps
                       .map(
                         (r) =>
-                          `IP-${r.isHigh ? 'H' : 'L'}(${r.tfTags.join('/')}) @ ${r.price.toFixed(digits)} [${r.moveAfterPips}p]`
+                          `IP-${r.isHigh ? 'H' : 'L'}(${r.tfTags.join(',')}) @ ${r.price.toFixed(digits)} [${r.moveAfterPips}p]`
                       )
                       .join(' · ')}
                   </bdi>
@@ -1049,7 +1049,7 @@ export const FlagProChartHud: React.FC<{
           )}
 
           <div className="text-[9.5px] text-[#787b86] pt-0.5">
-            کلیک روی لبه باکس = نمایش خطوط معامله (Entry/SL/TP1..4) و شناسنامه
+            کلیک روی لبه باکس = نمایش خطوط معامله (Entry/SL/TP1..6) و شناسنامه
           </div>
         </div>
       )}

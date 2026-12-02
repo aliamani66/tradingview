@@ -11,16 +11,9 @@ import {
   TF_TOP_DOWN_ORDER,
   ZigZagPivot,
 } from '../types';
-import { detectTimeframeFlagBoxes } from './boxDetector';
-import {
-  applyForwardExtensionAndSwaps,
-  getEffectiveBoxBullish,
-} from './boxExtension';
-import { finalizeBoxLabelsAndStyles } from './flagNamingEngine';
-import { IndependentPivotRegistry } from './independentPivots';
+import { getEffectiveBoxBullish } from './boxExtension';
 import { findBarIndexMs } from './pivotTimeMapper';
 import { computeLiveProximityMetrics } from './smartProximityEngine';
-import { buildAlternatingPivots } from './zigzagEngine';
 
 function getReactionRoleWeight(b: FlagBoxItem): number {
   let w = 0;
@@ -68,36 +61,6 @@ function findFinestCandleAtTs(
     series: chartCandles,
     idx: fallbackIdx,
   };
-}
-
-function getOrderedMicroSourcesForTimestamp(
-  tsMs: number,
-  chartCandles: Candle[],
-  chartTf: string,
-  mtfCandles: MtfCandleMap
-): Array<{ tf: FlagProTimeframe; candles: Candle[] }> {
-  const CASCADE_ORDER: FlagProTimeframe[] = ['1m', '5m', '15m', '1h', '4h'];
-  const result: Array<{ tf: FlagProTimeframe; candles: Candle[] }> = [];
-
-  for (const tf of CASCADE_ORDER) {
-    const mtfArr = mtfCandles[tf];
-    const chartArr = tf === chartTf ? chartCandles : undefined;
-    const c =
-      chartArr && (!mtfArr || chartArr.length > mtfArr.length)
-        ? chartArr
-        : mtfArr;
-    if (!c || c.length < 15) continue;
-
-    const tfMs = FLAGPRO_TF_SECONDS[tf] * 1000;
-    const minHistoryBars = Math.min(10, Math.floor(c.length / 2));
-    if (
-      tsMs >= c[0].timestamp + tfMs * minHistoryBars &&
-      tsMs <= c[c.length - 1].timestamp + tfMs
-    ) {
-      result.push({ tf, candles: c });
-    }
-  }
-  return result;
 }
 
 interface DirectReactionMatch {
@@ -230,381 +193,6 @@ function evaluateDirectNodeReaction(params: {
   return { ok: true, score, isSurgical };
 }
 
-/**
- * Shared Lazy Tier-2 builder for fine `swingBars = 2` micro-flags on `1m` / `5m` slices.
- */
-function buildLazyMicroPoolSlice(params: {
-  srcCandles: Candle[];
-  srcTf: FlagProTimeframe;
-  targetTimestamps: number[];
-  chartCandles: Candle[];
-  chartTf: string;
-  mtfCandles: MtfCandleMap;
-  settings: FlagProSettings;
-  pointSize: number;
-  safePip: number;
-  idPrefix: string;
-}): FlagBoxItem[] {
-  const {
-    srcCandles,
-    srcTf,
-    targetTimestamps,
-    chartCandles,
-    chartTf,
-    mtfCandles,
-    settings,
-    pointSize,
-    safePip,
-    idPrefix,
-  } = params;
-
-  if (srcCandles.length < 15 || targetTimestamps.length === 0) return [];
-
-  const maxBarsSlice = 4500;
-  const minTs = Math.min(...targetTimestamps);
-  const lookbackPadMs = FLAGPRO_TF_SECONDS[srcTf] * 1000 * 500;
-  let sliceStartIdx = findBarIndexMs(srcCandles, minTs - lookbackPadMs);
-  if (sliceStartIdx < 0) sliceStartIdx = 0;
-  if (srcCandles.length - sliceStartIdx > maxBarsSlice) {
-    sliceStartIdx = srcCandles.length - maxBarsSlice;
-  }
-  const slicedMicro =
-    sliceStartIdx > 0 ? srcCandles.slice(sliceStartIdx) : srcCandles;
-
-  if (slicedMicro.length < 15) return [];
-
-  const finePivots = buildAlternatingPivots(
-    slicedMicro,
-    {
-      mode: 'flagpro_swing',
-      swingBars: 2,
-      depth: 4,
-      deviationPct: 0,
-      deviationPoints: 0,
-      backstep: 1,
-      includeDevelopingLeg: false,
-    },
-    pointSize
-  );
-  const tempIpReg = new IndependentPivotRegistry(settings, pointSize);
-  const rawFineBoxes = detectTimeframeFlagBoxes({
-    tf: srcTf,
-    pivots: finePivots,
-    tfCandles: slicedMicro,
-    chartCandles,
-    chartTf,
-    settings: {
-      ...settings,
-      removeOverlapping: true,
-    },
-    ipRegistry: tempIpReg,
-    pointSize,
-    limitStartTimeMs: 0,
-  });
-  if (rawFineBoxes.length > 0) {
-    applyForwardExtensionAndSwaps({
-      boxes: rawFineBoxes,
-      chartCandles,
-      chartTf,
-      mtfCandles,
-      settings,
-      pipSize: safePip,
-      skipSwaps: true,
-    });
-    finalizeBoxLabelsAndStyles(rawFineBoxes, settings);
-    for (const fb of rawFineBoxes) {
-      fb.id = `${idPrefix}_${fb.id}`;
-    }
-  }
-  return rawFineBoxes;
-}
-
-/**
- * Tier 3A helper: finds a clean 1st-retest Swap / Flip reaction of an earlier broken opposite-polarity box.
- */
-function findBestFlipReaction(_params: {
-  pool: FlagBoxItem[];
-  activeIds: Set<string>;
-  pivotPrice: number;
-  pivotTimeMs: number;
-  pivotIsHigh: boolean;
-  refSeries: Candle[];
-  chartAtr14: number;
-  pointSize: number;
-}): { box: FlagBoxItem; isActive: boolean } | null {
-  // Broken boxes terminate strictly at their mitigation break candle and must never be revived as S-Flip reactions
-  return null;
-}
-
-/**
- * Tier 3B: Scans backward from `(pivotPrice, pivotTimeMs)` on `srcCandles` (`1m` or `5m`/`chartCandles`)
- * to find an unmitigated 1-2 candle FTR / RBD / DBD Pause Base inside a prior impulse leg.
- */
-function findSurgicalFtrBaseBoxForPivot(params: {
-  pivotPrice: number;
-  pivotTimeMs: number;
-  pivotIsHigh: boolean;
-  srcCandles: Candle[];
-  srcTf: FlagProTimeframe;
-  chartAtr14: number;
-  settings: FlagProSettings;
-  pointSize: number;
-  pipSize: number;
-}): FlagBoxItem | null {
-  const {
-    pivotPrice,
-    pivotTimeMs,
-    pivotIsHigh,
-    srcCandles,
-    srcTf,
-    chartAtr14,
-    settings,
-    pointSize,
-    pipSize,
-  } = params;
-
-  if (srcCandles.length < 10) return null;
-  const pIdx = findBarIndexMs(srcCandles, pivotTimeMs);
-  if (pIdx < 5) return null;
-
-  const tfCfg = settings.timeframes[srcTf] || settings.timeframes['1m'];
-  const tfTag = FLAGPRO_TF_LABELS[srcTf];
-  const entryTol = Math.max(pipSize * 0.5, pointSize * 5);
-  const maxBaseHeight = Math.max(chartAtr14 * 2.2, pipSize * 8);
-  const minLookbackIdx = Math.max(2, pIdx - 1400);
-
-  let maxHighBetween = Number.NEGATIVE_INFINITY;
-  let minLowBetween = Number.POSITIVE_INFINITY;
-
-  for (let m = Math.max(0, pIdx - 2); m < pIdx; m++) {
-    if (srcCandles[m].high > maxHighBetween) maxHighBetween = srcCandles[m].high;
-    if (srcCandles[m].low < minLowBetween) minLowBetween = srcCandles[m].low;
-  }
-
-  for (let k = pIdx - 3; k >= minLookbackIdx; k--) {
-    const c = srcCandles[k];
-    const next1 = srcCandles[k + 1];
-    const next2 = srcCandles[k + 2];
-
-    const cRange = c.high - c.low;
-    const cBody = Math.abs(c.close - c.open);
-    const isDojiPause = cRange > 0 && cBody <= cRange * 0.42;
-
-    if (pivotIsHigh) {
-      const isPauseCandle = c.close >= c.open || isDojiPause;
-      if (isPauseCandle) {
-        let baseTop = c.high;
-        let baseBottom = c.low;
-        let leftIdx = k;
-
-        if (k > 0) {
-          const prev = srcCandles[k - 1];
-          const prevDoji =
-            prev.high > prev.low &&
-            Math.abs(prev.close - prev.open) <= (prev.high - prev.low) * 0.42;
-          if (
-            (prev.close >= prev.open || prevDoji) &&
-            Math.max(baseTop, prev.high) - Math.min(baseBottom, prev.low) <=
-              maxBaseHeight
-          ) {
-            baseTop = Math.max(baseTop, prev.high);
-            baseBottom = Math.min(baseBottom, prev.low);
-            leftIdx = k - 1;
-          }
-        }
-
-        const baseH = baseTop - baseBottom;
-        const brokeDownCleanly =
-          next1.close < baseBottom || next2.close < baseBottom;
-        const stayedUnbrokenUntilP =
-          maxHighBetween <= baseTop &&
-          minLowBetween < baseBottom - Math.max(baseH * 0.8, pipSize * 1.5);
-        const caughtPivotInside =
-          pivotPrice >= baseBottom - entryTol &&
-          pivotPrice <= baseTop + Math.min(baseH * 0.35, chartAtr14 * 0.4);
-
-        if (
-          baseH >= pointSize * 3 &&
-          baseH <= maxBaseHeight &&
-          brokeDownCleanly &&
-          stayedUnbrokenUntilP &&
-          caughtPivotInside
-        ) {
-          const confirmTs =
-            next1.close < baseBottom ? next1.timestamp : next2.timestamp;
-          let brokenAfterP = pivotPrice > baseTop;
-          let mitTs = brokenAfterP ? pivotTimeMs : 0;
-          if (!brokenAfterP) {
-            for (let f = pIdx + 1; f < srcCandles.length; f++) {
-              if (srcCandles[f].high > baseTop) {
-                brokenAfterP = true;
-                mitTs = srcCandles[f].timestamp;
-                break;
-              }
-            }
-          }
-          const liveEndTs =
-            srcCandles[srcCandles.length - 1]?.timestamp ?? pivotTimeMs;
-          const drawClr = settings.rsBearColor || tfCfg.color || '#ffeb3b';
-          return {
-            id: `${srcTf}_ftr_be_${c.timestamp}_${pivotTimeMs}`,
-            boxName: `FLAGPRO_FTR_${tfTag}_BE_${c.timestamp}`,
-            tf: srcTf,
-            tfTag,
-            swingIdx: leftIdx,
-            t1Ms: srcCandles[leftIdx].timestamp,
-            t2Ms: brokenAfterP ? Math.max(pivotTimeMs, mitTs) : liveEndTs,
-            formationTimeMs: c.timestamp,
-            confirmationTimeMs: confirmTs,
-            topPivotTimeMs: c.timestamp,
-            bottomPivotTimeMs: srcCandles[leftIdx].timestamp,
-            top: baseTop,
-            bottom: baseBottom,
-            isMitigated: brokenAfterP,
-            mitigationTimeMs: mitTs,
-            baseColor: tfCfg.color,
-            baseWidth: Math.max(1.5, tfCfg.lineWidth),
-            baseStyle: tfCfg.lineStyle,
-            isBullish: false,
-            isPreIP: false,
-            isLSBull: false,
-            lsSourceTfTag: '',
-            targetIPTimeMs: 0,
-            targetIPIsHigh: false,
-            isBOFlag: false,
-            isRSBull: false,
-            isOInner: false,
-            isOInnerBull: false,
-            originSourceTfTag: '',
-            isSwap: false,
-            isSwapBull: false,
-            swapSourceRole: '',
-            rsTags: ['FTR'],
-            conciseRoleTag: 'FTR-BE',
-            fullChainRoleTag: 'FTR-BE',
-            displayLabel: `${tfTag} FTR BE`,
-            nodeTypeKey: `${tfTag} FTR BE`,
-            drawColor: tfCfg.color || drawClr,
-            drawWidth: Math.max(1.6, tfCfg.lineWidth),
-            drawStyle: 'dashed',
-            isMacro: false,
-            hasTradeEntered: false,
-            passesRoleFilter: true,
-          };
-        }
-      }
-    } else {
-      const isPauseCandle = c.close <= c.open || isDojiPause;
-      if (isPauseCandle) {
-        let baseTop = c.high;
-        let baseBottom = c.low;
-        let leftIdx = k;
-
-        if (k > 0) {
-          const prev = srcCandles[k - 1];
-          const prevDoji =
-            prev.high > prev.low &&
-            Math.abs(prev.close - prev.open) <= (prev.high - prev.low) * 0.42;
-          if (
-            (prev.close <= prev.open || prevDoji) &&
-            Math.max(baseTop, prev.high) - Math.min(baseBottom, prev.low) <=
-              maxBaseHeight
-          ) {
-            baseTop = Math.max(baseTop, prev.high);
-            baseBottom = Math.min(baseBottom, prev.low);
-            leftIdx = k - 1;
-          }
-        }
-
-        const baseH = baseTop - baseBottom;
-        const brokeUpCleanly =
-          next1.close > baseTop || next2.close > baseTop;
-        const stayedUnbrokenUntilP =
-          minLowBetween >= baseBottom &&
-          maxHighBetween > baseTop + Math.max(baseH * 0.8, pipSize * 1.5);
-        const caughtPivotInside =
-          pivotPrice <= baseTop + entryTol &&
-          pivotPrice >= baseBottom - Math.min(baseH * 0.35, chartAtr14 * 0.4);
-
-        if (
-          baseH >= pointSize * 3 &&
-          baseH <= maxBaseHeight &&
-          brokeUpCleanly &&
-          stayedUnbrokenUntilP &&
-          caughtPivotInside
-        ) {
-          const confirmTs =
-            next1.close > baseTop ? next1.timestamp : next2.timestamp;
-          let brokenAfterP = pivotPrice < baseBottom;
-          let mitTs = brokenAfterP ? pivotTimeMs : 0;
-          if (!brokenAfterP) {
-            for (let f = pIdx + 1; f < srcCandles.length; f++) {
-              if (srcCandles[f].low < baseBottom) {
-                brokenAfterP = true;
-                mitTs = srcCandles[f].timestamp;
-                break;
-              }
-            }
-          }
-          const liveEndTs =
-            srcCandles[srcCandles.length - 1]?.timestamp ?? pivotTimeMs;
-          const drawClr = settings.rsBullColor || tfCfg.color || '#ffeb3b';
-          return {
-            id: `${srcTf}_ftr_bu_${c.timestamp}_${pivotTimeMs}`,
-            boxName: `FLAGPRO_FTR_${tfTag}_BU_${c.timestamp}`,
-            tf: srcTf,
-            tfTag,
-            swingIdx: leftIdx,
-            t1Ms: srcCandles[leftIdx].timestamp,
-            t2Ms: brokenAfterP ? Math.max(pivotTimeMs, mitTs) : liveEndTs,
-            formationTimeMs: c.timestamp,
-            confirmationTimeMs: confirmTs,
-            topPivotTimeMs: srcCandles[leftIdx].timestamp,
-            bottomPivotTimeMs: c.timestamp,
-            top: baseTop,
-            bottom: baseBottom,
-            isMitigated: brokenAfterP,
-            mitigationTimeMs: mitTs,
-            baseColor: tfCfg.color,
-            baseWidth: Math.max(1.5, tfCfg.lineWidth),
-            baseStyle: tfCfg.lineStyle,
-            isBullish: true,
-            isPreIP: false,
-            isLSBull: false,
-            lsSourceTfTag: '',
-            targetIPTimeMs: 0,
-            targetIPIsHigh: false,
-            isBOFlag: false,
-            isRSBull: false,
-            isOInner: false,
-            isOInnerBull: false,
-            originSourceTfTag: '',
-            isSwap: false,
-            isSwapBull: false,
-            swapSourceRole: '',
-            rsTags: ['FTR'],
-            conciseRoleTag: 'FTR-BU',
-            fullChainRoleTag: 'FTR-BU',
-            displayLabel: `${tfTag} FTR BU`,
-            nodeTypeKey: `${tfTag} FTR BU`,
-            drawColor: tfCfg.color || drawClr,
-            drawWidth: Math.max(1.6, tfCfg.lineWidth),
-            drawStyle: 'dashed',
-            isMacro: false,
-            hasTradeEntered: false,
-            passesRoleFilter: true,
-          };
-        }
-      }
-    }
-
-    if (c.high > maxHighBetween) maxHighBetween = c.high;
-    if (c.low < minLowBetween) minLowBetween = c.low;
-  }
-
-  return null;
-}
-
 function attachReactionToBox(params: {
   box: FlagBoxItem;
   timestampMs: number;
@@ -694,7 +282,6 @@ export function resolveIndepPivotSourceNodes(params: {
   const activeIds = new Set(activeBoxes.map((b) => b.id));
   const combinedStandardPool = [...activeBoxes, ...backgroundBoxes];
   const promotedMap = new Map<string, FlagBoxItem>();
-  const microSliceCache = new Map<FlagProTimeframe, FlagBoxItem[]>();
 
   // Measure post-IP displacement using the finest series covering `ip.timestampMs` onward
   const computePostIpMove = (ip: IndependentPivotItem): number => {
@@ -721,9 +308,9 @@ export function resolveIndepPivotSourceNodes(params: {
       .filter((t) => checkedIpTfs.has(t))
       .map((t) => FLAGPRO_TF_LABELS[t]);
     const ipTfTags = checkedTags.length > 0 ? checkedTags : ip.tfTags;
-    const ipLabelStr = `IP-${ip.isHigh ? 'H' : 'L'}(${ipTfTags.join('/')})`;
+    const ipLabelStr = `IP-${ip.isHigh ? 'H' : 'L'}(${ipTfTags.join(',')})`;
 
-    const { candle: pivotCandle, series: refSeries } = findFinestCandleAtTs(
+    const { candle: pivotCandle } = findFinestCandleAtTs(
       ip.timestampMs,
       chartCandles,
       mtfCandles
@@ -731,7 +318,7 @@ export function resolveIndepPivotSourceNodes(params: {
     const reversalMove = computePostIpMove(ip);
     const moveAfterPips = Number((reversalMove / safePip).toFixed(1));
 
-    // Tier 1: Search all existing boxes across `1m -> 5m -> 15m -> 1h -> 4h -> 1D -> 1W`,
+    // Search ONLY real boxes computed by the main MTF pipeline (`1m -> 5m -> 15m -> 1h -> 4h -> 1D -> 1W`),
     // strictly prioritizing surgical finer-timeframe matches (`1m > 5m > 15m > 1h > ...`).
     let bestDirect: {
       box: FlagBoxItem;
@@ -783,154 +370,9 @@ export function resolveIndepPivotSourceNodes(params: {
       }
     }
 
-    let winner: {
-      box: FlagBoxItem;
-      matchType: IpReactionLink['matchType'];
-    } | null = bestDirect
+    const winner = bestDirect
       ? { box: bestDirect.box, matchType: bestDirect.matchType }
       : null;
-
-    const hasSurgicalM1Direct =
-      bestDirect !== null &&
-      bestDirect.box.tf === '1m' &&
-      bestDirect.isSurgical;
-
-    // Cascade strictly `1m -> 5m -> 15m -> 1h -> 4h` through Tier 2 (`swingBars=2`),
-    // Tier 3A (`Flip`), and Tier 3B (`FTR`) whenever no surgical finer node matched yet.
-    if (!hasSurgicalM1Direct) {
-      const directTfSec = bestDirect
-        ? FLAGPRO_TF_SECONDS[bestDirect.box.tf]
-        : Number.POSITIVE_INFINITY;
-      const orderedSources = getOrderedMicroSourcesForTimestamp(
-        ip.timestampMs,
-        chartCandles,
-        chartTf,
-        mtfCandles
-      );
-      const allIpTimes = targetIps.map((t) => t.timestampMs);
-
-      let resolvedFiner = false;
-      for (const microSrc of orderedSources) {
-        const srcSec = FLAGPRO_TF_SECONDS[microSrc.tf];
-        const canBeatDirect =
-          srcSec < directTfSec ||
-          (bestDirect !== null &&
-            !bestDirect.isSurgical &&
-            srcSec <= directTfSec);
-        if (!canBeatDirect) break;
-
-        if (!microSliceCache.has(microSrc.tf)) {
-          microSliceCache.set(
-            microSrc.tf,
-            buildLazyMicroPoolSlice({
-              srcCandles: microSrc.candles,
-              srcTf: microSrc.tf,
-              targetTimestamps: allIpTimes,
-              chartCandles,
-              chartTf,
-              mtfCandles,
-              settings,
-              pointSize,
-              safePip,
-              idPrefix: 'ipfine',
-            })
-          );
-        }
-        const lazyFinePool = microSliceCache.get(microSrc.tf) ?? [];
-
-        // Tier 2: Surgical `swingBars = 2` Micro-Flag on `microSrc.tf`
-        let bestFine: { box: FlagBoxItem; score: number } | null = null;
-        for (const fb of lazyFinePool) {
-          const res = evaluateDirectNodeReaction({
-            box: fb,
-            pivotPrice: ip.price,
-            pivotTimeMs: ip.timestampMs,
-            pivotIsHigh: ip.isHigh,
-            pivotCandle,
-            reversalMove,
-            chartAtr14,
-            pointSize,
-            safePip,
-            isIpMode: true,
-            settings,
-          });
-          if (
-            res.ok &&
-            res.isSurgical &&
-            (!bestFine || res.score > bestFine.score)
-          ) {
-            bestFine = { box: fb, score: res.score };
-          }
-        }
-
-        if (bestFine) {
-          winner = {
-            box: bestFine.box,
-            matchType: microSrc.tf === '1m' ? 'fine_m1' : 'direct',
-          };
-          resolvedFiner = true;
-          break;
-        }
-
-        // Tier 3A: 1st-Retest Swap/Flip strictly within `microSrc.tf` before stepping up
-        const tfFlipPool = [
-          ...combinedStandardPool.filter((b) => b.tf === microSrc.tf),
-          ...lazyFinePool,
-        ];
-        const flipHit = findBestFlipReaction({
-          pool: tfFlipPool,
-          activeIds,
-          pivotPrice: ip.price,
-          pivotTimeMs: ip.timestampMs,
-          pivotIsHigh: ip.isHigh,
-          refSeries: microSrc.candles,
-          chartAtr14,
-          pointSize,
-        });
-        if (flipHit) {
-          winner = { box: flipHit.box, matchType: 'flip_swap' };
-          resolvedFiner = true;
-          break;
-        }
-
-        // Tier 3B: Surgical 1-2 candle FTR Pause Base on `microSrc.tf`
-        const ftrBox = findSurgicalFtrBaseBoxForPivot({
-          pivotPrice: ip.price,
-          pivotTimeMs: ip.timestampMs,
-          pivotIsHigh: ip.isHigh,
-          srcCandles: microSrc.candles,
-          srcTf: microSrc.tf,
-          chartAtr14,
-          settings,
-          pointSize,
-          pipSize: safePip,
-        });
-        if (ftrBox) {
-          winner = { box: ftrBox, matchType: 'ftr_base' };
-          resolvedFiner = true;
-          break;
-        }
-      }
-
-      // Fallback Tier 3A: Coarse Swap/Flip only if NO finer TF resolved and Tier-1 lacked a surgical node
-      if (!resolvedFiner && (!bestDirect || !bestDirect.isSurgical)) {
-        const flipHitCoarse = findBestFlipReaction({
-          pool: combinedStandardPool.filter(
-            (b) => FLAGPRO_TF_SECONDS[b.tf] <= directTfSec
-          ),
-          activeIds,
-          pivotPrice: ip.price,
-          pivotTimeMs: ip.timestampMs,
-          pivotIsHigh: ip.isHigh,
-          refSeries,
-          chartAtr14,
-          pointSize,
-        });
-        if (flipHitCoarse) {
-          winner = { box: flipHitCoarse.box, matchType: 'flip_swap' };
-        }
-      }
-    }
 
     if (winner) {
       const wBox = winner.box;
@@ -986,8 +428,6 @@ export function detectBoxStructuralReactions(params: {
     backgroundMicroBoxes,
     chartZigZag,
     chartCandles,
-    chartTf,
-    mtfCandles,
     settings,
     pointSize,
     pipSize,
@@ -1009,33 +449,11 @@ export function detectBoxStructuralReactions(params: {
     pointSize
   );
 
-  let fineSrcTf: FlagProTimeframe = '1m';
-  let fineSrcCandles: Candle[] = [];
-  const chartSec = getTimeframeSeconds(chartTf);
-  if (settings.autoRevealM1Reactions && chartSec <= 3600) {
-    if (mtfCandles['1m'] && mtfCandles['1m']!.length >= 15) {
-      fineSrcTf = '1m';
-      fineSrcCandles = mtfCandles['1m']!;
-    } else if (chartTf === '1m' || chartTf === '5m' || chartTf === '15m') {
-      fineSrcTf = chartTf as FlagProTimeframe;
-      fineSrcCandles = chartCandles;
-    }
-  }
-
   const promotedBgIds = new Set<string>();
   const promotedBgList: FlagBoxItem[] = [];
-  const activeIds = new Set(activeBoxes.map((b) => b.id));
 
   const maxRecentPivotsToScan = 24;
   let significantEvaluated = 0;
-
-  interface CandidatePivot {
-    pivot: ZigZagPivot;
-    reversalMove: number;
-    pivotCandle: Candle | undefined;
-  }
-
-  const unmatchedForDeepSearch: CandidatePivot[] = [];
 
   for (
     let i = chartZigZag.length - 1;
@@ -1069,7 +487,6 @@ export function detectBoxStructuralReactions(params: {
     const movePips = Number((reversalMove / safePip).toFixed(1));
 
     let hasFineM1Match = false;
-    let hasTightIntradayMatch = false;
 
     for (const b of activeBoxes) {
       const res = evaluateDirectNodeReaction({
@@ -1093,12 +510,6 @@ export function detectBoxStructuralReactions(params: {
           movePips,
         });
         if (b.tf === '1m') hasFineM1Match = true;
-        if (
-          FLAGPRO_TF_SECONDS[b.tf] <= 300 &&
-          b.top - b.bottom <= chartAtr14 * 1.8
-        ) {
-          hasTightIntradayMatch = true;
-        }
       }
     }
 
@@ -1132,140 +543,6 @@ export function detectBoxStructuralReactions(params: {
         if (!promotedBgIds.has(bestBgMatch.box.id)) {
           promotedBgIds.add(bestBgMatch.box.id);
           promotedBgList.push(bestBgMatch.box);
-        }
-        if (bestBgMatch.box.tf === '1m') hasFineM1Match = true;
-        hasTightIntradayMatch = true;
-      }
-    }
-
-    if (!hasFineM1Match && !hasTightIntradayMatch && unmatchedForDeepSearch.length < 6) {
-      unmatchedForDeepSearch.push({
-        pivot: p,
-        reversalMove,
-        pivotCandle,
-      });
-    }
-  }
-
-  if (unmatchedForDeepSearch.length > 0) {
-    const lazyMicroPool =
-      settings.autoRevealM1Reactions && fineSrcCandles.length >= 15
-        ? buildLazyMicroPoolSlice({
-            srcCandles: fineSrcCandles,
-            srcTf: fineSrcTf,
-            targetTimestamps: unmatchedForDeepSearch.map(
-              (u) => u.pivot.timestampMs
-            ),
-            chartCandles,
-            chartTf,
-            mtfCandles,
-            settings,
-            pointSize,
-            safePip,
-            idPrefix: 'fine',
-          })
-        : [];
-
-    for (const item of unmatchedForDeepSearch) {
-      const { pivot: p, reversalMove, pivotCandle } = item;
-      const movePips = Number((reversalMove / safePip).toFixed(1));
-      let matchedDeep = false;
-
-      if (lazyMicroPool.length > 0) {
-        let bestFineMatch: { box: FlagBoxItem; score: number } | null = null;
-        for (const fb of lazyMicroPool) {
-          const res = evaluateDirectNodeReaction({
-            box: fb,
-            pivotPrice: p.price,
-            pivotTimeMs: p.timestampMs,
-            pivotIsHigh: p.isHigh,
-            pivotCandle,
-            reversalMove,
-            chartAtr14,
-            pointSize,
-            safePip,
-            settings,
-          });
-          if (
-            res.ok &&
-            res.isSurgical &&
-            (!bestFineMatch || res.score > bestFineMatch.score)
-          ) {
-            bestFineMatch = { box: fb, score: res.score };
-          }
-        }
-        if (bestFineMatch) {
-          attachReactionToBox({
-            box: bestFineMatch.box,
-            timestampMs: p.timestampMs,
-            price: p.price,
-            pivotLabel: p.label,
-            movePips,
-          });
-          if (!promotedBgIds.has(bestFineMatch.box.id)) {
-            promotedBgIds.add(bestFineMatch.box.id);
-            promotedBgList.push(bestFineMatch.box);
-          }
-          matchedDeep = true;
-        }
-      }
-
-      if (!matchedDeep && reversalMove >= chartAtr14 * 0.9) {
-        const flipHit = findBestFlipReaction({
-          pool: [...activeBoxes, ...backgroundMicroBoxes, ...lazyMicroPool],
-          activeIds,
-          pivotPrice: p.price,
-          pivotTimeMs: p.timestampMs,
-          pivotIsHigh: p.isHigh,
-          refSeries: chartCandles,
-          chartAtr14,
-          pointSize,
-        });
-        if (flipHit) {
-          attachReactionToBox({
-            box: flipHit.box,
-            timestampMs: p.timestampMs,
-            price: p.price,
-            pivotLabel: p.label,
-            movePips,
-            isFlip: true,
-          });
-          if (!flipHit.isActive && !promotedBgIds.has(flipHit.box.id)) {
-            promotedBgIds.add(flipHit.box.id);
-            promotedBgList.push(flipHit.box);
-          }
-          matchedDeep = true;
-        }
-      }
-
-      if (
-        !matchedDeep &&
-        settings.autoRevealM1Reactions &&
-        fineSrcCandles.length >= 15
-      ) {
-        const ftrBox = findSurgicalFtrBaseBoxForPivot({
-          pivotPrice: p.price,
-          pivotTimeMs: p.timestampMs,
-          pivotIsHigh: p.isHigh,
-          srcCandles: fineSrcCandles,
-          srcTf: fineSrcTf,
-          chartAtr14,
-          settings,
-          pointSize,
-          pipSize: safePip,
-        });
-        if (ftrBox) {
-          attachReactionToBox({
-            box: ftrBox,
-            timestampMs: p.timestampMs,
-            price: p.price,
-            pivotLabel: p.label,
-            movePips,
-          });
-          if (!promotedBgIds.has(ftrBox.id)) {
-            promotedBgIds.add(ftrBox.id);
-            promotedBgList.push(ftrBox);
-          }
         }
       }
     }

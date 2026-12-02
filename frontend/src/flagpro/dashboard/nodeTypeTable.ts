@@ -1,4 +1,4 @@
-import { SimulatedTradeSetup, StopLossMode } from '../types';
+import { SimulatedTradeSetup, StopLossMode, tpLevelToR } from '../types';
 import {
   EvaluatedMoneyTrade,
   EXIT_STRATEGY_MODELS,
@@ -7,16 +7,24 @@ import {
 } from './analyticsEngine';
 
 export const EXIT_MODEL_SHORT_LABELS: Record<ExitStrategyModel, string> = {
-  scale_out_be: 'پلکانی ۴ پله',
+  scale_out_be: 'پلکانی ۶ پله',
   scale_25_tp1_75_tp2: '25/75 TP2',
   scale_50_tp1_50_tp2: '50/50 TP2',
   scale_25_tp1_75_tp3: '25/75 TP3',
   scale_50_tp1_50_tp3: '50/50 TP3',
+  scale_25_tp1_75_tp5: '25/75 TP5',
+  scale_50_tp1_50_tp5: '50/50 TP5',
+  scale_25_tp1_75_tp6: '25/75 TP6',
+  scale_50_tp1_50_tp6: '50/50 TP6',
   be_tp1_full_tp2: 'BE + TP2',
+  be_tp1_full_tp5: 'BE + TP5',
+  be_tp1_full_tp6: 'BE + TP6',
   fixed_1r: 'Fixed 1:1',
   fixed_2r: 'Fixed 1:2',
   fixed_3r: 'Fixed 1:3',
   fixed_4r: 'Fixed 1:4',
+  fixed_6r: 'Fixed 1:6',
+  fixed_10r: 'Fixed 1:10',
 };
 
 type MaybeBacktestFields = {
@@ -47,6 +55,10 @@ export interface NodeTypeRow {
   tp2Pct: number | null;
   tp3Pct: number | null;
   tp4Pct: number | null;
+  tp5Pct: number | null;
+  tp6Pct: number | null;
+  avgMfeR: number | null;
+  maxMfeR: number | null;
   bestExitModel: ExitStrategyModel | null;
   bestExitShortLabel: string;
 }
@@ -73,6 +85,10 @@ interface NodeTypeAccumulator {
   tp2Hits: number;
   tp3Hits: number;
   tp4Hits: number;
+  tp5Hits: number;
+  tp6Hits: number;
+  sumMfeR: number;
+  maxMfeR: number;
   exitSumR: Float64Array;
   first: SplitAccumulator;
   last: SplitAccumulator;
@@ -133,7 +149,7 @@ const TF_TAG_ORDER: Record<string, number> = {
 export function roleFamilyOf(setup: SimulatedTradeSetup): string {
   const roles = setup.identity?.roles;
   if (roles && roles.length > 0) {
-    return roles.join('+');
+    return roles.join('/');
   }
   const key = nodeTypeKeyOf(setup);
   if (key.includes('Origin')) return 'Origin';
@@ -268,6 +284,10 @@ export function buildNodeTypeTable(
         tp2Hits: 0,
         tp3Hits: 0,
         tp4Hits: 0,
+        tp5Hits: 0,
+        tp6Hits: 0,
+        sumMfeR: 0,
+        maxMfeR: 0,
         exitSumR: new Float64Array(exitCount),
         first: createSplitAcc(),
         last: createSplitAcc(),
@@ -290,11 +310,18 @@ export function buildNodeTypeTable(
     acc.netMoney += t.netMoney;
     acc.sumR += t.effectiveR;
 
-    const rawHitTP = setup.slModes?.[slMode]?.hitTP ?? setup.hitTP ?? 0;
+    const modeRes = setup.slModes?.[slMode];
+    const rawHitTP = modeRes?.hitTP ?? setup.hitTP ?? 0;
     if (rawHitTP >= 1) acc.tp1Hits += 1;
     if (rawHitTP >= 2) acc.tp2Hits += 1;
     if (rawHitTP >= 3) acc.tp3Hits += 1;
     if (rawHitTP >= 4) acc.tp4Hits += 1;
+    if (rawHitTP >= 5) acc.tp5Hits += 1;
+    if (rawHitTP >= 6) acc.tp6Hits += 1;
+
+    const mfe = modeRes?.mfeR ?? t.mfeR ?? setup.mfeR ?? tpLevelToR(rawHitTP);
+    acc.sumMfeR += mfe;
+    if (mfe > acc.maxMfeR) acc.maxMfeR = mfe;
 
     for (let m = 0; m < exitCount; m++) {
       acc.exitSumR[m] += resolveEffectiveRForExitModel(
@@ -366,6 +393,10 @@ export function buildNodeTypeTable(
       tp2Pct: pctOrNull(acc.tp2Hits, acc.total),
       tp3Pct: pctOrNull(acc.tp3Hits, acc.total),
       tp4Pct: pctOrNull(acc.tp4Hits, acc.total),
+      tp5Pct: pctOrNull(acc.tp5Hits, acc.total),
+      tp6Pct: pctOrNull(acc.tp6Hits, acc.total),
+      avgMfeR: acc.total > 0 ? Number((acc.sumMfeR / acc.total).toFixed(2)) : null,
+      maxMfeR: acc.total > 0 ? Number(acc.maxMfeR.toFixed(2)) : null,
       bestExitModel,
       bestExitShortLabel,
     });

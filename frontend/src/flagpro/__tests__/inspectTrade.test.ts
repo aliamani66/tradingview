@@ -177,20 +177,30 @@ describe('inspectTrade window, overlay and sync bus', () => {
     expect(replayStartMs(tr)).toBe(tr.entryTimeMs - 60_000);
   });
 
-  it('buildInspectOverlay maps box geometry, name, entry, SL and four TPs', () => {
-    const tr = makeTrade();
+  it('buildInspectOverlay maps box geometry, name, entry, SL and all six TPs', () => {
+    const base = makeTrade();
+    const tr = makeTrade({
+      tp5: 2040,
+      tp6: 2060,
+      tp6TimeMs: base.exitTimeMs,
+      hitTP: 6,
+      scaleOutAvgR: 3.4,
+      realizedR: 10,
+    });
     const ov = buildInspectOverlay(tr);
     expect(ov.box.label).toBe('M5 Origin(H4) BU');
     expect(ov.box.isBuy).toBe(true);
     expect(ov.box.top).toBe(2010);
     expect(ov.box.bottom).toBe(2005);
-    expect(ov.lines).toHaveLength(6);
-    expect(ov.lines.map((l) => l.kind)).toEqual(['entry', 'sl', 'tp1', 'tp2', 'tp3', 'tp4']);
+    expect(ov.lines).toHaveLength(8);
+    expect(ov.lines.map((l) => l.kind)).toEqual(['entry', 'sl', 'tp1', 'tp2', 'tp3', 'tp4', 'tp5', 'tp6']);
+    expect(ov.lines.find((l) => l.kind === 'tp5')?.price).toBe(2040);
+    expect(ov.lines.find((l) => l.kind === 'tp6')?.price).toBe(2060);
     expect(ov.entry).toEqual({ timeMs: tr.entryTimeMs, price: 2010 });
     expect(ov.exit).toEqual({
       timeMs: tr.exitTimeMs,
-      price: 2030,
-      reason: 'TP4 ✓ (+2.5R)',
+      price: 2060,
+      reason: 'TP6 ✓ (+3.4R)',
       isWin: true,
     });
   });
@@ -297,11 +307,63 @@ describe('inspectTrade window, overlay and sync bus', () => {
     expect(ov.lines.find((l) => l.kind === 'tp2')?.price).toBe(2030);
     expect(ov.lines.find((l) => l.kind === 'tp3')?.price).toBe(2040);
     expect(ov.lines.find((l) => l.kind === 'tp4')?.price).toBe(2050);
+    expect(ov.lines.find((l) => l.kind === 'tp5')?.price).toBe(2070);
+    expect(ov.lines.find((l) => l.kind === 'tp6')?.price).toBe(2110);
     expect(ov.lines.find((l) => l.kind === 'tp2')?.hitTimeMs).toBe(tp2Ts);
     expect(ov.exit).toEqual({
       timeMs: tp2Ts,
       price: 2030,
       reason: 'TP2 ✓ (+2R)',
+      isWin: true,
+    });
+  });
+
+  it('supports fixed_6r (TP5) and fixed_10r (TP6) in buildInspectOverlay', () => {
+    const t0 = Date.UTC(2026, 5, 10, 10, 0, 0);
+    const tp5Ts = t0 + 90 * 60_000;
+    const tp6Ts = t0 + 180 * 60_000;
+    const tr = makeTrade({
+      entryTimeMs: t0,
+      entryPrice: 2010,
+      slPrice: 2005,
+      risk: 5,
+      tp5: 2040,
+      tp6: 2060,
+      tp5TimeMs: tp5Ts,
+      tp6TimeMs: tp6Ts,
+      hitTP: 6,
+      exitTimeMs: tp6Ts,
+      slModes: {
+        atr_buffer: {
+          slPrice: 2005,
+          riskPrice: 5,
+          riskPips: 50,
+          hitTP: 6,
+          isClosed: true,
+          exitTimeMs: tp6Ts,
+          exitPrice: 2060,
+          standardR: 10,
+          scaleOutHitTP: 6,
+          scaleOutAvgR: 3.4,
+          outcomeLabel: 'Win_1:10',
+          tpTimes: [t0 + 10_000, t0 + 20_000, t0 + 30_000, t0 + 40_000, tp5Ts, tp6Ts],
+        },
+      } as BacktestTrade['slModes'],
+    });
+
+    const ov5 = buildInspectOverlay(tr, { exitModel: 'fixed_6r', slMode: 'atr_buffer' });
+    expect(ov5.exit).toEqual({
+      timeMs: tp5Ts,
+      price: 2040,
+      reason: 'TP5 ✓ (+6R)',
+      isWin: true,
+    });
+
+    const ov6 = buildInspectOverlay(tr, { exitModel: 'fixed_10r', slMode: 'atr_buffer' });
+    expect(ov6.exit).toEqual({
+      timeMs: tp6Ts,
+      price: 2060,
+      reason: 'TP6 ✓ (+10R)',
       isWin: true,
     });
   });

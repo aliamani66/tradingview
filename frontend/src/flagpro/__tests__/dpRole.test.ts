@@ -83,8 +83,8 @@ describe('DP role on the spec 6.1 scenario', () => {
   it('from (3), [2] is DP(H4) and [1] stays Origin(H4)', () => {
     const s = buildOriginScenario();
     const snap = runScenarioAt(s, s.tBreakA! + 120_000);
-    expect(m5(snap, s.box2!.t1).nodeTypeKey).toBe('M5 DP(H4) BU');
-    expect(m5(snap, s.box1.t1).nodeTypeKey).toBe('M5 Origin(H4) BU');
+    expect(m5(snap, s.box2!.t1).nodeTypeKey).toBe('M5 ▲ DP(H4)');
+    expect(m5(snap, s.box1.t1).nodeTypeKey).toBe('M5 ▲ Origin(H4)');
     const link = m5(snap, s.box2!.t1).dpLinks![0];
     expect(link).toMatchObject({ parentTf: '4h', parentTfTag: 'H4', edge: 'top', breakDir: 'up' });
     expect(Math.abs(link.breakTimeMs - s.tBreakA!)).toBeLessThanOrEqual(60_000);
@@ -93,7 +93,7 @@ describe('DP role on the spec 6.1 scenario', () => {
 
   it('with only one node before the break it is Origin+DP', () => {
     const s = buildOriginScenario({ onlyOneNode: true });
-    expect(m5(runScenarioAt(s, s.tBreakA! + 120_000), s.box1.t1).nodeTypeKey).toBe('M5 Origin(H4)+DP(H4) BU');
+    expect(m5(runScenarioAt(s, s.tBreakA! + 120_000), s.box1.t1).nodeTypeKey).toBe('M5 ▲ Origin(H4)/DP(H4)');
   });
 
   it('a node confirmed after the break is not DP', () => {
@@ -106,11 +106,11 @@ describe('DP role on the spec 6.1 scenario', () => {
     }
   });
 
-  it('bearish mirror gives M5 DP(H4) BE', () => {
+  it('bearish mirror gives M5 ▼ DP(H4)', () => {
     const s = buildOriginScenario({ bearish: true });
     const snap = runScenarioAt(s, s.tBreakA! + 120_000);
-    expect(m5(snap, s.box2!.t1).nodeTypeKey).toBe('M5 DP(H4) BE');
-    expect(m5(snap, s.box1.t1).nodeTypeKey).toBe('M5 Origin(H4) BE');
+    expect(m5(snap, s.box2!.t1).nodeTypeKey).toBe('M5 ▼ DP(H4)');
+    expect(m5(snap, s.box1.t1).nodeTypeKey).toBe('M5 ▼ Origin(H4)');
     expect(m5(snap, s.box2!.t1).dpLinks![0]).toMatchObject({ parentTf: '4h', edge: 'bottom', breakDir: 'down' });
   });
 
@@ -134,7 +134,7 @@ describe('DP role on the spec 6.1 scenario', () => {
     const s = buildOriginScenario();
     const snap = runScenarioAt(s, s.tBreakA! + 120_000, { enableDP: false });
     const b2 = m5(snap, s.box2!.t1);
-    expect(b2.nodeTypeKey).toBe('M5 BU');
+    expect(b2.nodeTypeKey).toBe('M5 ▲ Flag');
     expect(b2.dpLinks).toBeUndefined();
   });
 

@@ -224,28 +224,28 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
 
     expect(simPassport.kpis).toEqual({
       startingBalance: 100,
-      finalBalance: 117.56,
-      peakBalance: 117.56,
-      netProfit: 17.56,
-      netProfitPct: 17.6,
-      grossProfit: 17.56,
+      finalBalance: 100,
+      peakBalance: 100,
+      netProfit: 0,
+      netProfitPct: 0,
+      grossProfit: 0,
       grossLoss: 0,
-      profitFactor: 99.9,
+      profitFactor: 0,
       maxDdMoney: 0,
       maxDdPct: 0,
-      maxEquityDdMoney: 0.04,
+      maxEquityDdMoney: 0,
       maxEquityDdPct: 0,
-      totalTrades: 1,
-      wins: 1,
+      totalTrades: 0,
+      wins: 0,
       losses: 0,
-      winRate: 100,
-      avgTradeMoney: 17.56,
-      avgTradeR: 2.5,
-      totalNetR: 2.5,
-      maxConcurrent: 1,
-      avgConcurrent: 1,
+      winRate: 0,
+      avgTradeMoney: 0,
+      avgTradeR: 0,
+      totalNetR: 0,
+      maxConcurrent: 0,
+      avgConcurrent: 0,
       maxConsecLosses: 0,
-      maxConsecWins: 1,
+      maxConsecWins: 0,
     });
 
     const simVisible = computePortfolioSimulation(visibleSnap.allEvaluatedTrades, BASE_CFG);
@@ -583,6 +583,26 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
     ).toBe(false);
     expect(
       isQualifiedGoldenKing('15m', 'Flag-BU', settings, 'M15 Flag BU')
+    ).toBe(false);
+
+    // Commas inside multi-TF parentheses must not split allowedKingsCsv entries
+    const newCsv = formatPickedKingsCsv([
+      'M5 ▲ Origin(H4,H1)/Swap1[Flag]',
+      'M15 ▼ Swap2[Origin]',
+    ]);
+    const newSettings = {
+      ...DEFAULT_FLAGPRO_SETTINGS,
+      onlyTradeKings: true,
+      allowedKingsCsv: newCsv,
+    };
+    expect(
+      isQualifiedGoldenKing('5m', 'S-Origin-BU', newSettings, 'M5 ▲ Origin(H4,H1)/Swap1[Flag]')
+    ).toBe(true);
+    expect(
+      isQualifiedGoldenKing('15m', 'S-Swap-G2-BE', newSettings, 'M15 ▼ Swap2[Origin]')
+    ).toBe(true);
+    expect(
+      isQualifiedGoldenKing('5m', 'Origin-BU', newSettings, 'M5 ▲ Origin(H4)')
     ).toBe(false);
   });
 });

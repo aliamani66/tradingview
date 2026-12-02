@@ -37,7 +37,7 @@ export function advanceEnteredTrade(params: {
   const exitStartIdx = Math.max(0, findBarIndexMs(exitSeries, trade.entryTimeMs) + 1);
 
   const slModes = { ...trade.slModes };
-  let tpTimes: [number, number, number, number] | null = null;
+  let tpTimes: number[] | null = null;
   let active: SingleSlModeOutcome | null = null;
 
   for (const mode of STOP_LOSS_MODES_ORDER) {
@@ -66,10 +66,14 @@ export function advanceEnteredTrade(params: {
   return {
     ...trade,
     slModes,
-    tp1TimeMs: tpTimes[0],
-    tp2TimeMs: tpTimes[1],
-    tp3TimeMs: tpTimes[2],
-    tp4TimeMs: tpTimes[3],
+    tp1TimeMs: tpTimes[0] ?? 0,
+    tp2TimeMs: tpTimes[1] ?? 0,
+    tp3TimeMs: tpTimes[2] ?? 0,
+    tp4TimeMs: tpTimes[3] ?? 0,
+    tp5TimeMs: tpTimes[4] ?? 0,
+    tp6TimeMs: tpTimes[5] ?? 0,
+    mfeR: active.mfeR ?? trade.mfeR ?? 0,
+    mfeTimeMs: active.mfeTimeMs ?? trade.mfeTimeMs ?? 0,
     hitTP: active.hitTP,
     isClosed: active.isClosed,
     exitTimeMs: active.exitTimeMs,
@@ -261,7 +265,10 @@ export function buildFlagProTradesCsv(
     'TP2',
     'TP3',
     'TP4',
+    'TP5',
+    'TP6',
     'HighestTP',
+    'MFE_R',
     'ScaleOutAvgR',
     'Status',
     'RealizedR',
@@ -291,7 +298,10 @@ export function buildFlagProTradesCsv(
       t.tp2.toFixed(digits),
       t.tp3.toFixed(digits),
       t.tp4.toFixed(digits),
+      (t.tp5 ?? (t.isBuy ? t.entryPrice + t.risk * 6 : t.entryPrice - t.risk * 6)).toFixed(digits),
+      (t.tp6 ?? (t.isBuy ? t.entryPrice + t.risk * 10 : t.entryPrice - t.risk * 10)).toFixed(digits),
       `TP${t.hitTP}`,
+      (t.mfeR ?? 0).toFixed(2),
       t.scaleOutAvgR.toFixed(2),
       t.isClosed ? (t.hitTP > 0 ? `TP${t.hitTP}_CLOSED` : 'SL_HIT') : 'OPEN',
       t.realizedR,

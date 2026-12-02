@@ -35,6 +35,10 @@ type SortKey =
   | 'tp2Pct'
   | 'tp3Pct'
   | 'tp4Pct'
+  | 'tp5Pct'
+  | 'tp6Pct'
+  | 'avgMfeR'
+  | 'maxMfeR'
   | 'bestExitShortLabel'
   | 'first'
   | 'last';
@@ -389,6 +393,41 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                     >
                       TP4%{sortArrow('tp4Pct')}
                     </button>
+                    <span className="text-slate-600">/</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('tp5Pct')}
+                      className="cursor-pointer hover:text-violet-300"
+                    >
+                      TP5%{sortArrow('tp5Pct')}
+                    </button>
+                    <span className="text-slate-600">/</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('tp6Pct')}
+                      className="cursor-pointer hover:text-fuchsia-300"
+                    >
+                      TP6%{sortArrow('tp6Pct')}
+                    </button>
+                  </div>
+                </th>
+                <th className="text-center">
+                  <div className="flex items-center justify-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('avgMfeR')}
+                      className="cursor-pointer hover:text-amber-300"
+                    >
+                      میانگین حرکت{sortArrow('avgMfeR')}
+                    </button>
+                    <span className="text-slate-600">/</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('maxMfeR')}
+                      className="cursor-pointer hover:text-fuchsia-300"
+                    >
+                      سقف MFE{sortArrow('maxMfeR')}
+                    </button>
                   </div>
                 </th>
                 <th
@@ -419,7 +458,7 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
               {displayedRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={showSplits ? 13 : 11}
+                    colSpan={showSplits ? 14 : 12}
                     className="p-6 text-center text-slate-500"
                   >
                     هیچ نوع گره‌ای با این فیلتر یافت نشد.
@@ -499,6 +538,25 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                           <span className="text-sky-300 font-semibold">{row.tp3Pct ?? 0}%</span>
                           <span className="text-slate-600">/</span>
                           <span className="text-amber-300 font-semibold">{row.tp4Pct ?? 0}%</span>
+                          <span className="text-slate-600">/</span>
+                          <span className="text-violet-300 font-semibold">{row.tp5Pct ?? 0}%</span>
+                          <span className="text-slate-600">/</span>
+                          <span className="text-fuchsia-300 font-bold">{row.tp6Pct ?? 0}%</span>
+                        </span>
+                      )}
+                    </td>
+                    <td dir="ltr" className="text-center fp-num text-[11px] whitespace-nowrap">
+                      {row.total === 0 ? (
+                        <span className="text-slate-500">—</span>
+                      ) : (
+                        <span>
+                          <span className="text-amber-300 font-semibold">
+                            Ø {(row.avgMfeR ?? 0).toFixed(2)}R
+                          </span>
+                          <span className="text-slate-600"> · </span>
+                          <span className="text-fuchsia-300 font-bold">
+                            Max {(row.maxMfeR ?? 0).toFixed(1)}R
+                          </span>
                         </span>
                       )}
                     </td>

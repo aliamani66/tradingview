@@ -1,5 +1,6 @@
 import { Candle } from '../../types/chart';
 import {
+  computeScaleOutAvgR,
   FLAGPRO_TF_SECONDS,
   FlagBoxItem,
   FlagProSettings,
@@ -7,6 +8,9 @@ import {
   SingleSlModeOutcome,
   STOP_LOSS_MODES_ORDER,
   StopLossMode,
+  TP_COUNT,
+  TP_R_MULTIPLIERS,
+  tpLevelToR,
 } from '../types';
 import { buildNodeIdentity } from './nodeIdentity';
 import { findBarIndexMs } from './pivotTimeMapper';
@@ -30,9 +34,9 @@ export function resolveSimulationRoleTag(box: FlagBoxItem): string {
 
 /**
  * Simulates a single SL mode for BOTH:
- * 1. Standard Fixed-SL outcome (`hitTP`, `standardR`)
- * 2. 4-Tranche Scale-Out (`0.04` lot = 4 x 0.01) WITH Break-Even trailing
- *    (`TP1 -> SL=Entry`, `TP2 -> SL=TP1`, `TP3 -> SL=TP2`) matching `Flag_TradeExport.mqh`!
+ * 1. Standard Fixed-SL outcome (`hitTP`, `standardR`) up to TP6 (`10R`)
+ * 2. 6-Tranche Scale-Out (25/25/15/15/10/10 at TP1..TP6) WITH Break-Even trailing
+ *    (`TP1 -> SL=Entry`, `TP2 -> SL=TP1`, `TP3 -> SL=TP2`, `TP4 -> SL=TP3`, `TP5 -> SL=TP4`)
  */
 export type TrackTrailPolicy = 'fixed' | 'scale_out' | 'be_only';
 
@@ -42,7 +46,7 @@ function simulateSlTrack(p: {
   entryPrice: number;
   slPrice: number;
   safeRisk: number;
-  tps: [number, number, number, number];
+  tps: number[];
   exitSeries: Candle[];
   exitStartIdx: number;
   pointSize: number;
@@ -57,8 +61,10 @@ function simulateSlTrack(p: {
   exitPrice: number;
   maeR: number;
   maeTimeMs: number;
-  tpTimes: [number, number, number, number];
-  maeBeforeTp: [number, number, number, number];
+  mfeR: number;
+  mfeTimeMs: number;
+  tpTimes: number[];
+  maeBeforeTp: number[];
 } {
   const {
     policy,
@@ -83,8 +89,10 @@ function simulateSlTrack(p: {
   let exitPrice = exitSeries[exitSeries.length - 1]?.close ?? entryPrice;
   let maxAdverseR = 0;
   let maeTimeMs = 0;
-  const tpTimes: [number, number, number, number] = [0, 0, 0, 0];
-  const maeBeforeTp: [number, number, number, number] = [0, 0, 0, 0];
+  let maxFavorableR = 0;
+  let mfeTimeMs = 0;
+  const tpTimes: number[] = new Array(TP_COUNT).fill(0);
+  const maeBeforeTp: number[] = new Array(TP_COUNT).fill(0);
 
   for (let m = exitStartIdx; m < exitSeries.length; m++) {
     const bar = exitSeries[m];
@@ -122,7 +130,15 @@ function simulateSlTrack(p: {
       }
     }
 
-    for (let t = hitTP; t < 4; t++) {
+    const fav = isBuy
+      ? Math.max(0, (bar.high - entryPrice) / safeRisk)
+      : Math.max(0, (entryPrice - (bar.low + sp)) / safeRisk);
+    if (fav > maxFavorableR) {
+      maxFavorableR = fav;
+      mfeTimeMs = bar.timestamp;
+    }
+
+    for (let t = hitTP; t < TP_COUNT; t++) {
       const reached = isBuy ? bar.high >= tps[t] : bar.low + sp <= tps[t];
       if (!reached) continue;
       hitTP = t + 1;
@@ -132,15 +148,14 @@ function simulateSlTrack(p: {
         if (hitTP >= 1) trailingSl = entryPrice;
       } else if (policy === 'scale_out') {
         if (hitTP === 1) trailingSl = entryPrice;
-        else if (hitTP === 2) trailingSl = tps[0];
-        else if (hitTP === 3) trailingSl = tps[1];
+        else if (hitTP >= 2 && hitTP <= TP_COUNT - 1) trailingSl = tps[hitTP - 2];
       }
     }
 
-    if (hitTP === 4) {
+    if (hitTP === TP_COUNT) {
       closed = true;
       exitTimeMs = bar.timestamp;
-      exitPrice = tps[3];
+      exitPrice = tps[TP_COUNT - 1];
       break;
     }
   }
@@ -153,6 +168,8 @@ function simulateSlTrack(p: {
     exitPrice,
     maeR: Number(maxAdverseR.toFixed(3)),
     maeTimeMs,
+    mfeR: Number(maxFavorableR.toFixed(2)),
+    mfeTimeMs,
     tpTimes,
     maeBeforeTp,
   };
@@ -172,7 +189,7 @@ export function simulateSingleModeLifecycle(params: {
   spreadPriceOverride?: number;
 }): {
   outcome: SingleSlModeOutcome;
-  tpTimes: [number, number, number, number];
+  tpTimes: number[];
 } {
   const {
     mode,
@@ -191,12 +208,9 @@ export function simulateSingleModeLifecycle(params: {
   const hasSpreadOverride = spreadPriceOverride !== undefined;
   const fixedOverrideSpread = hasSpreadOverride ? Math.max(0, spreadPriceOverride) : 0;
 
-  const tps: [number, number, number, number] = [
-    isBuy ? entryPrice + risk * 1 : entryPrice - risk * 1,
-    isBuy ? entryPrice + risk * 2 : entryPrice - risk * 2,
-    isBuy ? entryPrice + risk * 3 : entryPrice - risk * 3,
-    isBuy ? entryPrice + risk * 4 : entryPrice - risk * 4,
-  ];
+  const tps = TP_R_MULTIPLIERS.map((mult) =>
+    isBuy ? entryPrice + risk * mult : entryPrice - risk * mult
+  );
   const safeRisk = Math.max(pointSize, risk);
 
   const trackOpts = {
@@ -217,21 +231,15 @@ export function simulateSingleModeLifecycle(params: {
   const scale = simulateSlTrack({ ...trackOpts, policy: 'scale_out' });
   const beOnly = simulateSlTrack({ ...trackOpts, policy: 'be_only' });
 
-  let scaleOutAvgR = 0;
-  if (scale.hitTP === 4) scaleOutAvgR = 2.5;
-  else if (scale.hitTP === 3) scaleOutAvgR = 2.0;
-  else if (scale.hitTP === 2) scaleOutAvgR = 1.25;
-  else if (scale.hitTP === 1) scaleOutAvgR = 0.25;
-  else if (scale.closed) scaleOutAvgR = -1.0;
-  else scaleOutAvgR = 0;
-
-  const standardR = fixed.stoppedOut ? -1 : fixed.hitTP === 4 ? 4 : 0;
+  const scaleOutAvgR = computeScaleOutAvgR(scale.hitTP, scale.closed);
+  const standardR = fixed.stoppedOut
+    ? -1
+    : fixed.hitTP === TP_COUNT
+    ? tpLevelToR(TP_COUNT)
+    : 0;
 
   let outcomeLabel = 'Open_Trade';
-  if (scale.hitTP === 4) outcomeLabel = 'Win_1:4';
-  else if (scale.hitTP === 3) outcomeLabel = 'Win_1:3';
-  else if (scale.hitTP === 2) outcomeLabel = 'Win_1:2';
-  else if (scale.hitTP === 1) outcomeLabel = 'Win_1:1';
+  if (scale.hitTP > 0) outcomeLabel = `Win_1:${tpLevelToR(scale.hitTP)}`;
   else if (scale.closed || fixed.closed) outcomeLabel = 'Loss_SL';
 
   return {
@@ -250,6 +258,8 @@ export function simulateSingleModeLifecycle(params: {
       outcomeLabel,
       maeR: fixed.maeR,
       maeTimeMs: fixed.maeTimeMs,
+      mfeR: fixed.mfeR,
+      mfeTimeMs: fixed.mfeTimeMs,
       scaleOutClosed: scale.closed,
       scaleOutExitTimeMs: scale.exitTimeMs,
       scaleOutMaeR: scale.maeR,
@@ -479,7 +489,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
   const exitStartIdx = Math.max(0, findBarIndexMs(effectiveExitSeries, entryTimeMs) + 1);
 
   const slModesMap = {} as Record<StopLossMode, SingleSlModeOutcome>;
-  let activeTpTimes: [number, number, number, number] = [0, 0, 0, 0];
+  let activeTpTimes: number[] = new Array(TP_COUNT).fill(0);
 
   for (const mode of STOP_LOSS_MODES_ORDER) {
     const mSl =
@@ -521,6 +531,8 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
         outcomeLabel: 'Loss_SL',
         maeR: 1,
         maeTimeMs: entryTimeMs,
+        mfeR: 0,
+        mfeTimeMs: entryTimeMs,
         scaleOutClosed: true,
         scaleOutExitTimeMs: entryTimeMs,
         scaleOutMaeR: 1,
@@ -528,12 +540,12 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
         beOnlyClosed: true,
         beOnlyExitTimeMs: entryTimeMs,
         beOnlyMaeR: 1,
-        tpTimes: [0, 0, 0, 0],
-        maeBeforeTp: [0, 0, 0, 0],
+        tpTimes: new Array(TP_COUNT).fill(0),
+        maeBeforeTp: new Array(TP_COUNT).fill(0),
         stoppedOut: true,
       };
       if (mode === settings.slMode) {
-        activeTpTimes = [0, 0, 0, 0];
+        activeTpTimes = new Array(TP_COUNT).fill(0);
       }
       continue;
     }
@@ -568,6 +580,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
     rejectedReason = 'خارج از لیست سلاطین برگزیده (Kings Only)';
   }
 
+  const sign = isBuy ? 1 : -1;
   return {
     id: `tr_${box.id}_${entryTimeMs}`,
     boxId: box.id,
@@ -587,14 +600,20 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
     risk: activeRisk,
     riskPips: Number(activeRiskPips.toFixed(1)),
     spreadPips: entrySpreadPips,
-    tp1: isBuy ? entryPrice + activeRisk * 1 : entryPrice - activeRisk * 1,
-    tp2: isBuy ? entryPrice + activeRisk * 2 : entryPrice - activeRisk * 2,
-    tp3: isBuy ? entryPrice + activeRisk * 3 : entryPrice - activeRisk * 3,
-    tp4: isBuy ? entryPrice + activeRisk * 4 : entryPrice - activeRisk * 4,
-    tp1TimeMs: activeTpTimes[0],
-    tp2TimeMs: activeTpTimes[1],
-    tp3TimeMs: activeTpTimes[2],
-    tp4TimeMs: activeTpTimes[3],
+    tp1: entryPrice + sign * activeRisk * TP_R_MULTIPLIERS[0],
+    tp2: entryPrice + sign * activeRisk * TP_R_MULTIPLIERS[1],
+    tp3: entryPrice + sign * activeRisk * TP_R_MULTIPLIERS[2],
+    tp4: entryPrice + sign * activeRisk * TP_R_MULTIPLIERS[3],
+    tp5: entryPrice + sign * activeRisk * TP_R_MULTIPLIERS[4],
+    tp6: entryPrice + sign * activeRisk * TP_R_MULTIPLIERS[5],
+    tp1TimeMs: activeTpTimes[0] ?? 0,
+    tp2TimeMs: activeTpTimes[1] ?? 0,
+    tp3TimeMs: activeTpTimes[2] ?? 0,
+    tp4TimeMs: activeTpTimes[3] ?? 0,
+    tp5TimeMs: activeTpTimes[4] ?? 0,
+    tp6TimeMs: activeTpTimes[5] ?? 0,
+    mfeR: activeOutcome.mfeR ?? 0,
+    mfeTimeMs: activeOutcome.mfeTimeMs ?? 0,
     hitTP: activeOutcome.hitTP,
     isClosed: activeOutcome.isClosed,
     exitTimeMs: activeOutcome.exitTimeMs,

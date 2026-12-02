@@ -74,7 +74,7 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
             <span>مقایسه مدل‌های مدیریت خروج و سیو سود (<span dir="ltr" className="fp-num">{lotSize}</span> لات)</span>
           </h2>
           <p className="text-[11.5px] text-slate-400 mt-0.5">
-            مقایسه خروج پلکانی (۲۵٪ یا ۵۰٪ روی TP1 + ریسک‌فری) و خروج یکجا روی TP1..TP4؛ با یک کلیک روی داشبورد و نمودار اکوئیتی فعال می‌شود.
+            مقایسه خروج پلکانی ۶ پله (۲۵/۲۵/۱۵/۱۵/۱۰/۱۰ تا TP6)، رانرهای TP3/TP5/TP6 با ریسک‌فری و خروج یکجا روی TP1..TP6؛ با یک کلیک روی داشبورد و نمودار اکوئیتی فعال می‌شود.
           </p>
         </div>
 

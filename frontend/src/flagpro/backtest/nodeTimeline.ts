@@ -110,7 +110,7 @@ export class TimelineRecorder {
         box.displayLabel ||
         formatNodeName(identity, {
           showRefTf: this.settings.showOriginSourceTag,
-          separator: this.settings.labelFormat === 'full_chain' ? ' > ' : '+',
+          separator: this.settings.labelFormat === 'full_chain' ? ' > ' : '/',
         });
       const isBuy = resolveTradeDirection(box, this.settings);
       const sig = `${nodeTypeKey}|${isBuy ? 'B' : 'S'}`;

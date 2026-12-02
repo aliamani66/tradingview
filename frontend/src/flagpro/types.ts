@@ -344,6 +344,40 @@ export interface RSOriginLineItem {
   label: string;
 }
 
+/** Target R-multiples from entry: TP1..TP4 (+1R each), TP5 (+2R -> 6R), TP6 (+4R -> 10R). */
+export const TP_R_MULTIPLIERS = [1, 2, 3, 4, 6, 10] as const;
+export const TP_COUNT = 6;
+
+/**
+ * 6-tranche scale-out weights (25% TP1, 25% TP2, 15% TP3, 15% TP4, 10% TP5, 10% TP6).
+ * Sum = 1.00.
+ */
+export const SCALE_OUT_WEIGHTS = [0.25, 0.25, 0.15, 0.15, 0.1, 0.1] as const;
+
+export function tpLevelToR(level: number): number {
+  if (level <= 0) return 0;
+  return TP_R_MULTIPLIERS[Math.min(level, TP_COUNT) - 1] ?? 0;
+}
+
+/**
+ * Computes realized R for the 6-tranche weighted scale-out with trailing SL:
+ * TP1 -> SL=Entry (+0.25R), TP2 -> SL=TP1 (+1.25R), TP3 -> SL=TP2 (+1.90R),
+ * TP4 -> SL=TP3 (+2.40R), TP5 -> SL=TP4 (+2.80R), TP6 -> full exit (+3.40R).
+ */
+export function computeScaleOutAvgR(hitTP: number, isClosed: boolean): number {
+  if (hitTP <= 0) return isClosed ? -1.0 : 0;
+  const clamped = Math.min(hitTP, TP_COUNT);
+  let closedSum = 0;
+  let closedWeight = 0;
+  for (let i = 0; i < clamped; i++) {
+    closedSum += SCALE_OUT_WEIGHTS[i] * TP_R_MULTIPLIERS[i];
+    closedWeight += SCALE_OUT_WEIGHTS[i];
+  }
+  const remainingWeight = Math.max(0, 1 - closedWeight);
+  const trailR = clamped >= 2 ? TP_R_MULTIPLIERS[clamped - 2] : 0;
+  return Number((closedSum + remainingWeight * trailR).toFixed(2));
+}
+
 /**
  * Outcome of a single Stop-Loss mode (for the 4-Mode SL Battle & Scale-Out Simulator).
  */
@@ -352,25 +386,29 @@ export interface SingleSlModeOutcome {
   slPrice: number;
   riskPrice: number;
   riskPips: number;
-  /** Standard fixed-SL highest TP hit (0..4) */
+  /** Standard fixed-SL highest TP hit (0..6) */
   hitTP: number;
   isClosed: boolean;
   exitTimeMs: number;
   exitPrice: number;
-  /** Realized R when holding for max reached TP without trailing BE */
+  /** Realized R when holding for max reached TP (TP6 = 10R) without trailing BE */
   standardR: number;
   /**
-   * 4-Tranche Scale-Out R (e.g. 0.04 lot = 4 x 0.01 at TP1..TP4) WITH Break-Even trailing
-   * (`TP1 -> SL=Entry`, `TP2 -> SL=TP1`, `TP3 -> SL=TP2`) matching `Flag_TradeExport.mqh`!
+   * 6-Tranche Scale-Out R (25% TP1, 25% TP2, 15% TP3, 15% TP4, 10% TP5, 10% TP6) WITH Break-Even trailing
+   * (`TP1 -> SL=Entry`, `TP2 -> SL=TP1`, `TP3 -> SL=TP2`, `TP4 -> SL=TP3`, `TP5 -> SL=TP4`)
    */
   scaleOutHitTP: number;
-  scaleOutAvgR: number; // Average R across the 4 tranches (-1.0 on full SL, +0.25 on TP1+BE, +0.75 on TP2+TP1, +1.75 on TP3+TP2, +2.50 on all 4 TPs!)
-  outcomeLabel: string; // 'Win_1:4' | 'Win_1:3' | 'Win_1:2' | 'Win_1:1' | 'Loss_SL' | 'Open_Trade'
+  scaleOutAvgR: number; // -1.0 on SL, +0.25, +1.25, +1.90, +2.40, +2.80, +3.40 on all 6 TPs
+  outcomeLabel: string; // 'Win_1:10' | 'Win_1:6' | 'Win_1:4' | 'Win_1:3' | 'Win_1:2' | 'Win_1:1' | 'Loss_SL' | 'Open_Trade'
   /** Maximum Adverse Excursion in R (0..1) while the trade was open (Track 1 fixed SL) */
   maeR?: number;
   /** Timestamp (ms) when MAE occurred (Track 1 fixed SL) */
   maeTimeMs?: number;
-  /** Track 2 (4-tranche trailing SL) closed state, exit time & MAE */
+  /** Maximum Favorable Excursion in R reached while trade was open (Track 1 fixed SL) */
+  mfeR?: number;
+  /** Timestamp (ms) when MFE occurred (Track 1 fixed SL) */
+  mfeTimeMs?: number;
+  /** Track 2 (6-tranche trailing SL) closed state, exit time & MAE */
   scaleOutClosed?: boolean;
   scaleOutExitTimeMs?: number;
   scaleOutMaeR?: number;
@@ -379,9 +417,9 @@ export interface SingleSlModeOutcome {
   beOnlyClosed?: boolean;
   beOnlyExitTimeMs?: number;
   beOnlyMaeR?: number;
-  /** Per-TP touch timestamps (ms) and MAE prior to each TP touch (Track 1 fixed SL) */
-  tpTimes?: [number, number, number, number];
-  maeBeforeTp?: [number, number, number, number];
+  /** Per-TP touch timestamps (ms) and MAE prior to each TP touch (Track 1 fixed SL, up to 6 TPs) */
+  tpTimes?: number[];
+  maeBeforeTp?: number[];
   /** True only when the track actually hit its stop-loss */
   stoppedOut?: boolean;
 }
@@ -409,10 +447,18 @@ export interface SimulatedTradeSetup {
   tp2: number;
   tp3: number;
   tp4: number;
+  tp5?: number;
+  tp6?: number;
   tp1TimeMs: number;
   tp2TimeMs: number;
   tp3TimeMs: number;
   tp4TimeMs: number;
+  tp5TimeMs?: number;
+  tp6TimeMs?: number;
+  /** Maximum Favorable Excursion in R reached while the trade was open */
+  mfeR?: number;
+  /** Timestamp (ms) when MFE occurred */
+  mfeTimeMs?: number;
   hitTP: number;
   isClosed: boolean;
   exitTimeMs: number;

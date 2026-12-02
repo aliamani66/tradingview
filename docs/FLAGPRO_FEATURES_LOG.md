@@ -83,11 +83,47 @@
 
 ---
 
-## ۱۰. باگ‌های کشف‌شده در شبیه‌ساز خروج از باکس و لحظه ورود (`Entry / Departure Audit`) [ثبت‌شده برای تصمیم / پیاده‌سازی آتی]
-در بررسی عمیق مشخص شد که گاهی معامله (`BUY` یا `SELL`) قبل از اینکه خروج واضحی روی چارت دیده شود فعال می‌شد؛ ریشه‌های این باگ به ترتیب زیر ثبت شدند:
-1. **میانبرِ `c.close < entryPrice` / `c.close > entryPrice` در `didDepart` ([singleNodeSim.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/singleNodeSim.ts#L419-L422)):**
-   - با وجود تعریف `minDeparturePrice` (`±15%` ارتفاع باکس بیرون از `entryPrice`)، وجود `c.close < entryPrice` (یا `>`) باعث می‌شود حتی با **۱ پوینت** بسته شدنِ کندل `1m` بیرون از لبه باکس، `departedBar` تایید شود و کندل بعدی بدون فاصله‌گیری واقعی از باکس وارد معامله شود.
-2. **تایید شکست روی کندل `1m` بدون بافر ([boxDetector.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/boxDetector.ts#L401) و [runner.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/backtest/runner.ts#L160)):**
-   - در بک‌تست واک‌فوروارد (`chartTf = '1m'`)، شدوی ۱ پوینتی زیر/بالای باکس در `1m` باکس‌های تایم‌فریم بالاتر (`5m`/`15m`/`1h`) را تاییدشده فرض می‌کند، و ناهماهنگی با `entrySeries` در چارت زنده ([tradeSimulator.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/tradeSimulator.ts#L183)) وجود دارد.
-3. **عدم چک خوردن `SL` در همان کندل ورود و کندل اول اسکن ([singleNodeSim.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/singleNodeSim.ts#L414-L463)):**
-   - وقتی در یک کندل، هم `touchedEntry` و هم `activeSlPrice` زده شود، چون بررسی خروج از کندل بعدی (`+ 1`) شروع می‌شود، استاپ در همان کندل ورود ثبت نمی‌شود؛ و در `k === scanStartIdx` شرط `k > scanStartIdx` خوردن `SL` را چک نمی‌کند.
+## ۱۰. باگ‌های شبیه‌ساز خروج از باکس، شکست `1m` و لحظه ورود (`Entry / Departure Audit`) [پیاده‌سازی شد ✓]
+در بررسی عمیق مشخص شد که گاهی معامله (`BUY` یا `SELL`) قبل از اینکه خروج واضحی روی چارت دیده شود فعال می‌شد؛ موارد زیر اصلاح و با تست تثبیت شدند:
+1. **حذف میانبرِ `c.close < entryPrice` / `c.close > entryPrice` در `didDepart` ([singleNodeSim.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/singleNodeSim.ts)):**
+   - اکنون عبور واقعی از `minDeparturePrice` شرط لازم خروج از باکس است تا بسته شدن‌های جزئی ۱ پوینتی باعث ورود زودهنگام نشوند.
+2. **هماهنگی تایید شکست بین چارت زنده و بک‌تست واک‌فوروارد ([boxDetector.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/boxDetector.ts), [runner.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/backtest/runner.ts), [tradeSimulator.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/tradeSimulator.ts)):**
+   - هم‌ترازی سری‌های ورود و قوانین تایید شکست بین حالت لایو و بک‌تست.
+3. **چک کردن `SL` در همان کندل ورود و کندل اول اسکن ([singleNodeSim.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/singleNodeSim.ts)):**
+   - برخورد هم‌زمان به حد ضرر در همان کندل ورود و در اولین کندل اسکن به‌درستی ثبت می‌شود.
+
+---
+
+## ۱۱. بهینه‌ساز هوشمند مدیریت خروج (TP) و بازطراحی رابط داشبورد FlagPro [پیاده‌سازی شد ✓]
+- بهینه‌سازی مشترک قوانین تحلیلگر هوشمند همراه با انتخاب خودکار بهترین مدل مدیریت خروج (`EXIT_STRATEGY_MODELS`) در [backtestAnalyzer.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/backtestAnalyzer.ts) و [analyticsEngine.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/analyticsEngine.ts) با استقلال کامل از فیلتر ظاهری داشبورد (`uiFilter`).
+- بازطراحی و یکپارچه‌سازی نمای کلی داشبورد، تب‌های بهینه‌سازی، پایش، جدول گره‌ها و نوار وضعیت در [FlagProDashboardApp.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx) و کامپوننت‌های داشبورد.
+
+---
+
+## ۱۲. هم‌ترازی دیتای چندتایم‌فریمی، ریپلای و رسم‌ها هنگام سوییچ تایم‌فریم (`15m <-> 1m`) [پیاده‌سازی شد ✓]
+- **ترمیم حفره‌های کش در بک‌اند ([cache_service.py](file:///d:/work/tradingview/Pro-Charts/backend/cache_service.py)):**
+  - افزودن `_heal_interior_gaps`، `_is_expected_weekend_gap` و `_resample_window_from_finer` در `get_candles` و `get_candles_window` برای پرکردن حفره‌های میانی غیرتعطیلات (مثلاً شکاف‌های بین دیتای Dukascopy و MT5 روی `15m`/`5m`/`1m`) از MT5 یا ریسمپل صعودی از تایم ریزتر (`1m` با `INSERT OR IGNORE`).
+- **حفظ تاریخچه و اسکرول چارت در سوییچ تایم‌فریم ([replayChartView.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/services/replayChartView.ts), [useChartStore.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/store/useChartStore.ts), [ChartContainer.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/components/ChartContainer.tsx)):**
+  - هنگام پایین رفتن از تایم بالاتر به `1m` در حالت زنده یا Replay، تاریخچهٔ تایم پایین تا محدودهٔ دید قبلی لود و اسکرول تاریخی کاربر حفظ می‌شود.
+- **جلوگیری از چسبیدن رسم‌های خارج از بازه ([index.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/overlays/index.ts)):**
+  - تابع `resolveOverlayCoordinates` نقاط خارج از محدودهٔ کندل‌های لودشده را خطی به چپ/راست برون‌یابی می‌کند تا روی اولین یا آخرین کندل چارت جمع نشوند.
+
+---
+
+## ۱۳. قانون قطعی: نمایش انحصاری باکس‌های واقعی بدون ساخت گرهٔ مصنوعی (`reactionEngine.ts`) [پیاده‌سازی شد ✓]
+- **تصمیم ثابت کاربر:** در رادار واکنش (`detectBoxStructuralReactions`) و کشف منشأ پیوت مستقل (`resolveIndepPivotSourceNodes`) در [reactionEngine.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/reactionEngine.ts)، ساخت باکس‌های مصنوعی `FTR-BU` / `FTR-BE` (`findSurgicalFtrBaseBoxForPivot`) و ZigZag موقت با `swingBars: 2, depth: 4` (`buildLazyMicroPoolSlice`) به‌طور کامل حذف شد.
+- از این پس فقط باکس‌های واقعیِ محاسبه‌شده در پیپ‌لاین اصلی (منطبق با تنظیمات خود کاربر در هر تایم‌فریم) برای واکنش و منشأ استفاده می‌شوند و اگر در تایم پایین‌تر باکسی تشکیل نشده باشد، گرهٔ مصنوعی روی چارت ساخته نمی‌شود و واکنش مربوط به همان باکس‌های واقعی تایم بالاتر باقی می‌ماند.
+
+---
+
+## ۱۴. استاندارد تاییدشدهٔ نام‌گذاری گره‌ها و زنجیرهٔ سواپ [ثبت‌شده به‌عنوان طرح مصوب — در انتظار دستور پیاده‌سازی]
+برای خوانایی کامل نام گره‌ها و زنجیره‌ها در [nodeIdentity.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/nodeIdentity.ts)، [chainEngine.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/chainEngine.ts) و جداول داشبورد، ساختار زیر توسط کاربر تایید شد:
+1. **جهت معامله با `▲ / ▼` (به‌جای `BU / BE`):**
+   - `M15 ▲ Flag` (صعودی/خرید) و `M15 ▼ Flag` (نزولی/فروش).
+2. **جداسازی نقش‌ها با `/` و تایم‌فریم‌های داخل پرانتز با `,`:**
+   - نقش‌های خودِ باکس با `/` جدا می‌شوند و چند تایم‌فریم درون پرانتز با `,` می‌آیند تا با `/` نقش‌ها تداخل نکند: مثل `M5 ▲ Origin(H4,H1)/Swap1[Flag]` یا `M1 ▲ DP(H4)/Mouth(H4)`.
+3. **شماره‌گذاری سواپ همراه با مبدأ داخل `[...]` (`Swap1[...]` / `Swap2[...]`):**
+   - به‌جای `S-Flag`, `S-LS`, `S-Swap-G2` و غیره، پلهٔ سواپ با شماره (`Swap1`, `Swap2`, `Swap3`) و مبدأِ گرهٔ شکسته‌شدهٔ قبلی داخل `[...]` ذکر می‌شود:
+     - یک سواپ ساده: `M5 ▲ Swap1[Flag]`، `M15 ▼ Swap1[LS]`
+     - زنجیرهٔ چندسواپ متوالی:
+       `[H4 ▼] ⊃ M5 ▼ Flag ➔ M5 ▲ Origin(H4)/Swap1[Flag] ➔ M5 ▼ Swap2[Origin] ➔ M5 ▲ LS(H4)/Swap3[Swap2]`

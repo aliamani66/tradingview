@@ -1253,4 +1253,61 @@ describe('FlagPro Isolated Engine Suite', () => {
     expect(frontierBearH1).toBeDefined();
     expect(frontierBearH1!.confirmationTimeMs).toBeGreaterThan(frontierBearH1!.formationTimeMs);
   });
+
+  it('19. NEVER fabricates synthetic FTR or swingBars=2 ghost boxes when no real 1m ZigZag box exists at a reacted pivot', () => {
+    // Same tight 2-candle 1m pause base `[2048..2052]` as Test 11, but with `swingBars: 6` so NO real
+    // 1m ZigZag Flag forms on that 2-candle pause (and only real 15m/1m ZigZag boxes are allowed).
+    const m1Candles = makeSyntheticTrendWithFlags(
+      1_700_000_000_000,
+      60_000,
+      [
+        { target: 2080, bars: 20 },
+        { target: 2048, bars: 12 },
+        { target: 2052, bars: 2 },
+        { target: 1995, bars: 18 },
+        { target: 2050.5, bars: 18 },
+        { target: 1990, bars: 18 },
+      ],
+      2035
+    );
+    const m15Candles = resampleCandles(m1Candles, '15m');
+
+    const settings: FlagProSettings = {
+      ...DEFAULT_FLAGPRO_SETTINGS,
+      smartDisplayMode: true,
+      enableReactionRadar: true,
+      autoRevealM1Reactions: true,
+      showIndepPivotSourceNodes: true,
+      zigzag: { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, mode: 'flagpro_swing', swingBars: 6 },
+      timeframes: {
+        ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
+        '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: false, showBoxes: false },
+        '15m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'], showBoxes: true },
+        '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], showBoxes: false },
+        '1m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1m'], showBoxes: false },
+      },
+    };
+
+    const snap = runFlagProPipeline({
+      symbol: 'XAUUSD',
+      chartTf: '15m',
+      chartCandles: m15Candles,
+      mtfCandles: { '15m': m15Candles, '1m': m1Candles },
+      settings,
+      pointSize: 0.01,
+      digits: 2,
+    });
+
+    // Zero synthetic `ftr` / `fine` / `ipfine` ghost boxes anywhere in snapshot
+    const allBoxes = [...snap.boxes, ...snap.visibleBoxes];
+    expect(
+      allBoxes.some(
+        (b) =>
+          b.id.includes('_ftr_') ||
+          b.id.startsWith('fine_') ||
+          b.id.startsWith('ipfine_') ||
+          b.rsTags?.includes('FTR')
+      )
+    ).toBe(false);
+  });
 });

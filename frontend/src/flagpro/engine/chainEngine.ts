@@ -23,6 +23,24 @@ function mouthDescriptionFa(edge: 'top' | 'bottom', parentTfTag: string): string
   return `دهانه‌ی شکست ${edge === 'top' ? 'سقف' : 'کف'} گره ${parentTfTag}`;
 }
 
+function resolveSwapAncestors(
+  box: FlagBoxItem,
+  boxById: Map<string, FlagBoxItem>
+): FlagBoxItem[] {
+  const visited = new Set<string>([box.id]);
+  const ancestors: FlagBoxItem[] = [];
+  let curParentId = box.swapParentBoxId;
+
+  while (curParentId && !visited.has(curParentId) && ancestors.length < 8) {
+    visited.add(curParentId);
+    const parent = boxById.get(curParentId);
+    if (!parent) break;
+    ancestors.unshift(parent);
+    curParentId = parent.swapParentBoxId;
+  }
+  return ancestors;
+}
+
 /**
  * Lightweight path for `labels_only` backtest walks: computes only swap generation
  * and rebuilds `identity`, `nodeTypeKey`, and `displayLabel` identically to
@@ -42,24 +60,15 @@ export function refreshBoxIdentitiesWithSwapGen(params: {
 
   for (const box of activeBoxes) {
     if (box.rsTags.includes('FTR')) continue;
-    let gen = 0;
-    if (box.swapParentBoxId) {
-      const visited = new Set<string>([box.id]);
-      let curParentId: string | undefined = box.swapParentBoxId;
-      while (curParentId && !visited.has(curParentId) && gen < 8) {
-        visited.add(curParentId);
-        const parent = boxById.get(curParentId);
-        if (!parent) break;
-        gen++;
-        curParentId = parent.swapParentBoxId;
-      }
-    }
+    const ancestors = box.swapParentBoxId ? resolveSwapAncestors(box, boxById) : [];
+    const rootBonus = ancestors.length > 0 && ancestors[0].isSwap ? 1 : 0;
+    const gen = ancestors.length + rootBonus;
     const identity = buildNodeIdentity(box, settings, gen);
     box.identity = identity;
     box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
     box.displayLabel = formatNodeName(identity, {
       showRefTf: settings.showOriginSourceTag,
-      separator: settings.labelFormat === 'full_chain' ? ' > ' : '+',
+      separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
     });
   }
 }
@@ -86,35 +95,24 @@ export function buildBoxPassportsAndChains(params: {
     boxById.set(b.id, b);
   }
 
-  // Helper to resolve Swap Generation recursively (`Gen-1`, `Gen-2`, `Gen-3`...)
+  // Helper to resolve Swap Generation recursively (`Swap1[...]`, `Swap2[...]`, `Swap3[...]`...)
   const resolveSwapLineage = (
     box: FlagBoxItem
   ): { gen: number; chainNodes: string[] } => {
-    const visited = new Set<string>([box.id]);
-    const ancestors: FlagBoxItem[] = [];
-    let curParentId = box.swapParentBoxId;
-
-    while (curParentId && !visited.has(curParentId) && ancestors.length < 8) {
-      visited.add(curParentId);
-      const parent = boxById.get(curParentId);
-      if (!parent) break;
-      ancestors.unshift(parent);
-      curParentId = parent.swapParentBoxId;
-    }
-
+    const ancestors = resolveSwapAncestors(box, boxById);
     if (ancestors.length === 0) {
       return { gen: 0, chainNodes: [] };
     }
 
-    const nodes = ancestors.map((a, idx) => {
-      const cleanRole = (
-        a.conciseRoleTag || (a.isBullish ? 'Flag-BU' : 'Flag-BE')
-      ).replace(/\([^)]*\)/g, '');
-      return `${a.tfTag}:${cleanRole}${idx > 0 ? `(G${idx})` : ''}`;
-    });
-    const myGen = ancestors.length;
-    const myCleanRole = box.conciseRoleTag.replace(/\([^)]*\)/g, '');
-    nodes.push(`${box.tfTag}:${myCleanRole}(G${myGen})`);
+    const rootBonus = ancestors[0].isSwap ? 1 : 0;
+    const formatAtGen = (item: FlagBoxItem, g: number) =>
+      formatNodeName(buildNodeIdentity(item, settings, g), { showRefTf: true });
+
+    const nodes = ancestors.map((a, idx) =>
+      formatAtGen(a, a.isSwap ? Math.max(1, idx + rootBonus) : 0)
+    );
+    const myGen = ancestors.length + rootBonus;
+    nodes.push(formatAtGen(box, myGen));
     return { gen: myGen, chainNodes: nodes };
   };
 
@@ -151,17 +149,17 @@ export function buildBoxPassportsAndChains(params: {
     // =========================================================================
     const evoSteps: EvolutionChainStep[] = [
       {
-        role: box.isBullish ? 'Flag-BU' : 'Flag-BE',
+        role: `${box.isBullish ? '▲' : '▼'} Flag`,
         timestampMs: box.confirmationTimeMs || box.formationTimeMs,
         noteFa: `تایید شکست اولیه فلگ ${box.isBullish ? 'صعودی' : 'نزولی'} در ${box.tfTag}`,
       },
     ];
 
     if (box.isOInner) {
-      const srcTf = box.originSourceTfTag || box.tfTag;
+      const srcTf = (box.originSourceTfTag || box.tfTag).replace(/[+/]/g, ',');
       const ipTypeFa = box.originAnchorIpIsHigh ? 'سقف مستقل' : 'کف مستقل';
       evoSteps.push({
-        role: `Origin-${box.isOInnerBull ? 'BU' : 'BE'} ⬅ ${srcTf}`,
+        role: `${box.isOInnerBull ? '▲' : '▼'} Origin ⬅ ${srcTf}`,
         timestampMs: Math.max(
           box.formationTimeMs,
           box.originAnchorIpTimeMs || box.formationTimeMs
@@ -171,10 +169,10 @@ export function buildBoxPassportsAndChains(params: {
     }
 
     if (box.isPreIP) {
-      const srcTf = box.lsSourceTfTag || box.tfTag;
+      const srcTf = (box.lsSourceTfTag || box.tfTag).replace(/[+/]/g, ',');
       const ipTypeFa = box.targetIPIsHigh ? 'سقف مستقل' : 'کف مستقل';
       evoSteps.push({
-        role: `LS-${box.isLSBull ? 'BU' : 'BE'} ➔ ${srcTf}`,
+        role: `${box.isLSBull ? '▲' : '▼'} LS ➔ ${srcTf}`,
         timestampMs: box.targetIPTimeMs || box.confirmationTimeMs,
         noteFa: `تثبیت به عنوان گره پرتاب ماقبل ${ipTypeFa} ${srcTf}`,
       });
@@ -200,7 +198,7 @@ export function buildBoxPassportsAndChains(params: {
 
     if (box.isBOFlag) {
       evoSteps.push({
-        role: `RS-${box.isRSBull ? 'BU' : 'BE'}`,
+        role: `${box.isRSBull ? '▲' : '▼'} RS`,
         timestampMs: box.rsBreakTimeMs || box.confirmationTimeMs,
         noteFa: 'تلاقی با شکست خط منشأ ساختار (RS Breakout)',
       });
@@ -208,10 +206,14 @@ export function buildBoxPassportsAndChains(params: {
 
     const swapInfo = resolveSwapLineage(box);
     if (box.isSwap) {
+      const genNum = Math.max(1, swapInfo.gen);
+      const src = box.swapSourceRole === 'Swap' && genNum >= 2
+        ? `Swap${genNum - 1}`
+        : box.swapSourceRole || 'Flag';
       evoSteps.push({
-        role: `S-${box.swapSourceRole}-${box.isSwapBull ? 'BU' : 'BE'} (نسل ${Math.max(1, swapInfo.gen)})`,
+        role: `${box.isSwapBull ? '▲' : '▼'} Swap${genNum}[${src}]`,
         timestampMs: box.swapBreakTimeMs || box.confirmationTimeMs,
-        noteFa: `بلعیدن و سواپ گره قبلی (${box.swapSourceRole}) — نسل ${Math.max(1, swapInfo.gen)}`,
+        noteFa: `بلعیدن و سواپ گره قبلی (${src}) — نسل ${genNum}`,
       });
     }
 
@@ -225,11 +227,11 @@ export function buildBoxPassportsAndChains(params: {
 
     if (box.reactedByIps && box.reactedByIps.length > 0) {
       for (const rIp of box.reactedByIps) {
-        const ipCode = `IP-${rIp.isHigh ? 'H' : 'L'}(${rIp.tfTags.join('/')})`;
+        const ipCode = `IP-${rIp.isHigh ? 'H' : 'L'}(${rIp.tfTags.join(',')})`;
         evoSteps.push({
           role: `🎯 واکنش ${ipCode}`,
           timestampMs: rIp.timestampMs,
-          noteFa: `متوقف کردن قیمت و ثبت پیوت مستقل ${rIp.isHigh ? 'سقف' : 'کف'} ${rIp.tfTags.join('/')} (@ ${rIp.price.toFixed(digits)}، حرکت ${rIp.moveAfterPips}p)`,
+          noteFa: `متوقف کردن قیمت و ثبت پیوت مستقل ${rIp.isHigh ? 'سقف' : 'کف'} ${rIp.tfTags.join(',')} (@ ${rIp.price.toFixed(digits)}، حرکت ${rIp.moveAfterPips}p)`,
         });
       }
     }
@@ -245,6 +247,9 @@ export function buildBoxPassportsAndChains(params: {
     let causalNodes: string[] = [];
     let parentBoxId: string | null = null;
 
+    const selfFormatted = formatNodeName(buildNodeIdentity(box, settings, swapInfo.gen), {
+      showRefTf: true,
+    });
     if (swapInfo.gen > 0) {
       causalNodes = swapInfo.chainNodes;
       parentBoxId = box.swapParentBoxId || null;
@@ -252,27 +257,28 @@ export function buildBoxPassportsAndChains(params: {
       parentBoxId = box.rsParentBoxId;
       const lsParent = boxById.get(box.rsParentBoxId);
       if (lsParent) {
-        const ipTf = lsParent.lsSourceTfTag || lsParent.tfTag;
+        const ipTf = (lsParent.lsSourceTfTag || lsParent.tfTag).replace(/[+/]/g, ',');
         const ipDir = lsParent.targetIPIsHigh ? 'IP-H' : 'IP-L';
-        causalNodes = [
-          `${lsParent.tfTag}:LS-${lsParent.isLSBull ? 'BU' : 'BE'}`,
-          `${ipDir}(${ipTf})`,
-          `${box.tfTag}:${box.conciseRoleTag}`,
-        ];
+        const lsFormatted = formatNodeName(buildNodeIdentity(lsParent, settings, 0), {
+          showRefTf: true,
+        });
+        causalNodes = [lsFormatted, `${ipDir}(${ipTf})`, selfFormatted];
+      } else {
+        causalNodes = [selfFormatted];
       }
     } else if (anchorIp) {
-      const ipCode = `${anchorIp.isHigh ? 'IP-H' : 'IP-L'}(${anchorIp.tfLabel})`;
+      const ipCode = `${anchorIp.isHigh ? 'IP-H' : 'IP-L'}(${anchorIp.tfLabel.replace(/[+/]/g, ',')})`;
       causalNodes =
         anchorIp.relation === 'LS_BEFORE_IP'
-          ? [`${box.tfTag}:${box.conciseRoleTag}`, ipCode]
-          : [ipCode, `${box.tfTag}:${box.conciseRoleTag}`];
+          ? [selfFormatted, ipCode]
+          : [ipCode, selfFormatted];
     } else {
-      causalNodes = [`${box.tfTag}:${box.conciseRoleTag}`];
+      causalNodes = [selfFormatted];
     }
 
     if (box.reactedByIps && box.reactedByIps.length > 0) {
       const reactedTagList = box.reactedByIps
-        .map((r) => `🎯 IP-${r.isHigh ? 'H' : 'L'}(${r.tfTags.join('/')})`)
+        .map((r) => `🎯 IP-${r.isHigh ? 'H' : 'L'}(${r.tfTags.join(',')})`)
         .join(' + ');
       causalNodes.push(reactedTagList);
     }
@@ -280,7 +286,7 @@ export function buildBoxPassportsAndChains(params: {
     const causalChainText = causalNodes.join(' ➔ ');
 
     // =========================================================================
-    // 4. FRACTAL MULTI-TIMEFRAME NESTING CHAIN (`H4 ⊃ H1 ⊃ M15 ⊃ M5`)
+    // 4. FRACTAL MULTI-TIMEFRAME NESTING CHAIN (`H4[...] ⊃ M5 ...`)
     // =========================================================================
     const fractalParents: FractalParentNode[] = [];
     const seenParentTfs = new Set<string>();
@@ -303,15 +309,13 @@ export function buildBoxPassportsAndChains(params: {
       if (overlapTop <= overlapBot) continue;
 
       const htfBull = resolveTradeDirection(htfBox, settings);
-      const htfRole =
-        htfBox.conciseRoleTag ||
-        (htfBox.isOInner
-          ? `Origin-${htfBox.isOInnerBull ? 'BU' : 'BE'}`
-          : htfBox.isPreIP
-          ? `LS-${htfBox.isLSBull ? 'BU' : 'BE'}`
-          : htfBull
-          ? 'Flag-BU'
-          : 'Flag-BE');
+      const htfName = formatNodeName(
+        buildNodeIdentity(htfBox, settings, htfBox.identity?.swapGeneration ?? 0),
+        { showRefTf: true }
+      );
+      const htfRole = htfName.startsWith(`${htfBox.tfTag} `)
+        ? htfName.slice(htfBox.tfTag.length + 1)
+        : htfName;
 
       seenParentTfs.add(htfBox.tf);
       fractalParents.push({
@@ -335,14 +339,6 @@ export function buildBoxPassportsAndChains(params: {
         : 'mixed';
     }
 
-    const fractalChainText =
-      fractalParents.length > 0
-        ? [
-            ...fractalParents.map((p) => `${p.tfTag}[${p.role}]`),
-            `${box.tfTag}[${box.conciseRoleTag}]`,
-          ].join(' ⊃ ')
-        : `${box.tfTag}[${box.conciseRoleTag}] (بدون باکس مادر تایم بالاتر)`;
-
     // =========================================================================
     // 5. CLEAN TWO-LAYER CHART TITLE & PERSIAN NODE DESCRIPTION
     // =========================================================================
@@ -354,10 +350,18 @@ export function buildBoxPassportsAndChains(params: {
       box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
       box.displayLabel = formatNodeName(identity, {
         showRefTf: settings.showOriginSourceTag,
-        separator: settings.labelFormat === 'full_chain' ? ' > ' : '+',
+        separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
       });
     }
     const shortChartTitle = box.displayLabel;
+
+    const fractalChainText =
+      fractalParents.length > 0
+        ? [
+            ...fractalParents.map((p) => `${p.tfTag}[${p.role}]`),
+            shortChartTitle,
+          ].join(' ⊃ ')
+        : `${shortChartTitle} (بدون باکس مادر تایم بالاتر)`;
 
     // Build human-readable Persian Node Description
     const dirFa = isBull ? 'صعودی (تقاضا)' : 'نزولی (عرضه)';

@@ -118,7 +118,7 @@ export function assignMouthLinks(params: {
     b.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
     b.displayLabel = formatNodeName(identity, {
       showRefTf: settings.showOriginSourceTag,
-      separator: settings.labelFormat === 'full_chain' ? ' > ' : '+',
+      separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
     });
   }
   return mouths;

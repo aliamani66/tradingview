@@ -1049,6 +1049,12 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                           <span className="text-sky-300">TP3 {item.row.tp3Pct ?? 0}%</span>
                           <span className="text-slate-600"> · </span>
                           <span className="text-amber-300">TP4 {item.row.tp4Pct ?? 0}%</span>
+                          <span className="text-slate-600"> · </span>
+                          <span className="text-violet-300">TP5 {item.row.tp5Pct ?? 0}%</span>
+                          <span className="text-slate-600"> · </span>
+                          <span className="text-fuchsia-300 font-bold">TP6 {item.row.tp6Pct ?? 0}%</span>
+                          <span className="text-slate-600"> · </span>
+                          <span className="text-slate-300">Max {(item.row.maxMfeR ?? 0).toFixed(1)}R</span>
                         </span>
                         {item.row.bestExitModel && (
                           <span className="fp-badge fp-badge-warn">
@@ -1104,6 +1110,12 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                           <span className="text-sky-300">TP3 {item.row.tp3Pct ?? 0}%</span>
                           <span className="text-slate-600"> · </span>
                           <span className="text-amber-300">TP4 {item.row.tp4Pct ?? 0}%</span>
+                          <span className="text-slate-600"> · </span>
+                          <span className="text-violet-300">TP5 {item.row.tp5Pct ?? 0}%</span>
+                          <span className="text-slate-600"> · </span>
+                          <span className="text-fuchsia-300 font-bold">TP6 {item.row.tp6Pct ?? 0}%</span>
+                          <span className="text-slate-600"> · </span>
+                          <span className="text-slate-300">Max {(item.row.maxMfeR ?? 0).toFixed(1)}R</span>
                         </span>
                         {item.row.bestExitModel && (
                           <span className="fp-badge fp-badge-warn">
@@ -1128,7 +1140,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
         </div>
       </div>
 
-      {/* Section 2 Always-Visible: Exact Rare & High-Edge Setups (n >= 3, PF >= 1.8) */}
+        {/* Section 2 Always-Visible: Exact Rare & High-Edge Setups (n >= 3, PF >= 1.8) */}
       <div className="fp-card p-4 space-y-3 border-r-2 border-r-amber-400">
         <div>
           <h3 className="text-[14px] font-bold text-amber-300 flex items-center gap-2">
@@ -1138,7 +1150,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
             </span>
           </h3>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            حتی اگر حالت «تایم + خانواده» را انتخاب کرده باشید، اینجا اسم دقیق تک‌تک گره‌های خاص و سودده (مثل M5 S-Origin BE یا M15 S-Swap-G2 BU) را می‌بینید.
+            حتی اگر حالت «تایم + خانواده» را انتخاب کرده باشید، اینجا اسم دقیق تک‌تک گره‌های خاص و سودده (مثل M5 ▼ Swap1[Origin] یا M15 ▲ Origin(H4,H1)/Swap2[Origin]) را می‌بینید.
           </p>
         </div>
         {filteredReport.rareExactSetups.length === 0 ? (
@@ -1175,7 +1187,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                   <div className="text-[10.5px] text-slate-400 mt-0.5">{item.reasonFa}</div>
                   {item.row.total > 0 && (
                     <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                      <span dir="ltr" className="text-[10px] fp-num">
+                        <span dir="ltr" className="text-[10px] fp-num">
                         <span className="text-emerald-300">{item.row.tp1Pct ?? 0}%</span>
                         <span className="text-slate-600">/</span>
                         <span className="text-cyan-300">{item.row.tp2Pct ?? 0}%</span>
@@ -1183,6 +1195,10 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                         <span className="text-sky-300">{item.row.tp3Pct ?? 0}%</span>
                         <span className="text-slate-600">/</span>
                         <span className="text-amber-300">{item.row.tp4Pct ?? 0}%</span>
+                        <span className="text-slate-600">/</span>
+                        <span className="text-violet-300">{item.row.tp5Pct ?? 0}%</span>
+                        <span className="text-slate-600">/</span>
+                        <span className="text-fuchsia-300 font-bold">{item.row.tp6Pct ?? 0}%</span>
                       </span>
                       {item.row.bestExitModel && (
                         <span className="fp-badge fp-badge-warn fp-num">
@@ -1196,6 +1212,81 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                   +${item.row.netMoney.toFixed(1)}
                 </div>
               </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Section 3: Big-Mover Zones (TP5 / TP6 & High MFE Hunters) */}
+      <div className="fp-card p-4 space-y-3 border-r-2 border-r-fuchsia-500">
+        <div>
+          <h3 className="text-[14px] font-bold text-fuchsia-300 flex items-center gap-2">
+            <TrendingUp className="w-4 h-4" />
+            <span>
+              نواحی پرحرکت و روندساز (شکارچی TP5 / TP6 و بیشترین MFE —{' '}
+              <span className="fp-num">{filteredReport.bigMoverZones.length}</span> مورد)
+            </span>
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            نواحی‌ای که بالاترین درصد رسیدن به TP5 (6R)، TP6 (10R) و بیشترین میانگین حرکت (MFE) را ثبت کرده‌اند؛ مناسب مدل‌های رانر و پلکانی ۶ پله.
+          </p>
+        </div>
+        {filteredReport.bigMoverZones.length === 0 ? (
+          <div className="text-[12px] text-slate-400">
+            در این فیلتر هنوز ناحیه‌ای با حرکت بزرگ (TP4+/TP5+ یا میانگین MFE ≥ 2R) یافت نشد.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+            {filteredReport.bigMoverZones.map((item) => {
+              const checked = selectedZoneKeys.has(item.row.key);
+              return (
+                <div
+                  key={`bm_${item.row.key}`}
+                  onClick={() => toggleZoneKey(item.row.key)}
+                  className={`rounded-lg p-2.5 flex items-center justify-between gap-2 cursor-pointer border transition-all ${
+                    checked
+                      ? 'bg-[#0c4a6e]/40 border-[#38bdf8]'
+                      : 'bg-[#060911] border-slate-800 hover:border-slate-600'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {}}
+                        className="w-3.5 h-3.5 accent-[#38bdf8] cursor-pointer"
+                      />
+                      <bdi dir="ltr" className="fp-num font-bold text-white text-[12px] truncate">
+                        {item.row.key}
+                      </bdi>
+                    </div>
+                    <div className="text-[10.5px] text-slate-400">{item.reasonFa}</div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span dir="ltr" className="text-[10.5px] fp-num">
+                        <span className="text-amber-300">TP4 {item.row.tp4Pct ?? 0}%</span>
+                        <span className="text-slate-600"> · </span>
+                        <span className="text-violet-300 font-semibold">TP5 {item.row.tp5Pct ?? 0}%</span>
+                        <span className="text-slate-600"> · </span>
+                        <span className="text-fuchsia-300 font-bold">TP6 {item.row.tp6Pct ?? 0}%</span>
+                      </span>
+                      {item.row.bestExitModel && (
+                        <span className="fp-badge fp-badge-warn fp-num">
+                          <bdi dir="ltr">{item.row.bestExitShortLabel}</bdi>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-left shrink-0">
+                    <div dir="ltr" className="fp-num text-[12px] font-extrabold text-fuchsia-300">
+                      Max {(item.row.maxMfeR ?? 0).toFixed(1)}R
+                    </div>
+                    <div dir="ltr" className="fp-num text-[10.5px] text-slate-400">
+                      Ø {(item.row.avgMfeR ?? 0).toFixed(2)}R
+                    </div>
+                  </div>
+                </div>
               );
             })}
           </div>

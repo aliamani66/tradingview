@@ -1386,7 +1386,7 @@ export const FlagProSidebarPanel: React.FC = () => {
                 >
                   <option value="concise">کوتاه و تمیز (مثلاً M5 [Origin(H1)-BE])</option>
                   <option value="full_chain">
-                    زنجیره کامل ساختار (مثلاً LS-BU &gt; RS-BU &gt; S-LS-BE)
+                    زنجیره کامل ساختار (مثلاً LS &gt; RS &gt; Swap1[RS])
                   </option>
                 </select>
               </div>

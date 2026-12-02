@@ -429,4 +429,42 @@ describe('dashboardNodeTypes — nodeTypeTable & leaderboard key', () => {
     expect(byId.overlap_ny.hoursUtc).toEqual([12, 13, 14, 15, 16, 17, 18, 19, 20]);
     expect(byId.peak_overlap.hoursUtc).toEqual([12, 13, 14, 15]);
   });
+
+  it('computes tp5Pct, tp6Pct, avgMfeR, maxMfeR and picks fixed_10r when trades reach TP6', () => {
+    const rawHits = [6, 5, 2, 0];
+    const mfeValues = [11.2, 6.8, 2.4, 0.4];
+    const trades = rawHits.map((rawHit, idx) => {
+      const tr = makeEvalTrade({
+        id: `tp6_${idx}`,
+        nodeTypeKey: 'M15 Origin(H4) BU',
+        effectiveR: rawHit === 6 ? 3.4 : rawHit === 5 ? 2.8 : rawHit === 2 ? 1.25 : -1,
+        netMoney: rawHit > 0 ? 5 : -2,
+      });
+      tr.rawHitTP = rawHit;
+      tr.mfeR = mfeValues[idx];
+      tr.setup.hitTP = rawHit;
+      tr.setup.mfeR = mfeValues[idx];
+      tr.setup.slModes.atr_buffer = {
+        ...tr.setup.slModes.atr_buffer,
+        hitTP: rawHit,
+        isClosed: true,
+        stoppedOut: rawHit < 6,
+        standardR: rawHit === 6 ? 10 : -1,
+        scaleOutHitTP: rawHit,
+        scaleOutAvgR: rawHit === 6 ? 3.4 : rawHit === 5 ? 2.8 : rawHit === 2 ? 1.25 : -1,
+        scaleOutClosed: true,
+        beOnlyHitTP: rawHit,
+        beOnlyClosed: true,
+        mfeR: mfeValues[idx],
+      };
+      return tr;
+    });
+
+    const [row] = buildNodeTypeTable(trades, { minSample: 1, slMode: 'atr_buffer' });
+    expect(row.tp4Pct).toBe(50);
+    expect(row.tp5Pct).toBe(50);
+    expect(row.tp6Pct).toBe(25);
+    expect(row.avgMfeR).toBe(5.2);
+    expect(row.maxMfeR).toBe(11.2);
+  });
 });

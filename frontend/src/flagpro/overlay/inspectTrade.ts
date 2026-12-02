@@ -1,9 +1,10 @@
 import { BacktestTrade } from '../backtest/tradePass';
 import {
   ExitStrategyModel,
+  FIXED_EXIT_CONFIGS,
   resolveEffectiveRForExitModel,
 } from '../dashboard/analyticsEngine';
-import { StopLossMode } from '../types';
+import { StopLossMode, TP_R_MULTIPLIERS } from '../types';
 
 const HOUR_MS = 3_600_000;
 const PADDING_MS = 12 * HOUR_MS;
@@ -59,7 +60,7 @@ export interface InspectOverlayShape {
     isBuy: boolean;
   };
   lines: Array<{
-    kind: 'entry' | 'sl' | 'tp1' | 'tp2' | 'tp3' | 'tp4';
+    kind: 'entry' | 'sl' | 'tp1' | 'tp2' | 'tp3' | 'tp4' | 'tp5' | 'tp6';
     price: number;
     hitTimeMs?: number;
   }>;
@@ -89,16 +90,24 @@ export function buildInspectOverlay(
   const slPrice = modeRes ? modeRes.slPrice : trade.slPrice;
   const risk = modeRes ? modeRes.riskPrice : trade.risk;
   const sign = trade.isBuy ? 1 : -1;
-  const tp1 = modeRes ? trade.entryPrice + sign * risk * 1 : trade.tp1;
-  const tp2 = modeRes ? trade.entryPrice + sign * risk * 2 : trade.tp2;
-  const tp3 = modeRes ? trade.entryPrice + sign * risk * 3 : trade.tp3;
-  const tp4 = modeRes ? trade.entryPrice + sign * risk * 4 : trade.tp4;
-  const tps: [number, number, number, number] = [tp1, tp2, tp3, tp4];
-  const tpTimes: [number, number, number, number] = [
+  const tp1 = modeRes ? trade.entryPrice + sign * risk * TP_R_MULTIPLIERS[0] : trade.tp1;
+  const tp2 = modeRes ? trade.entryPrice + sign * risk * TP_R_MULTIPLIERS[1] : trade.tp2;
+  const tp3 = modeRes ? trade.entryPrice + sign * risk * TP_R_MULTIPLIERS[2] : trade.tp3;
+  const tp4 = modeRes ? trade.entryPrice + sign * risk * TP_R_MULTIPLIERS[3] : trade.tp4;
+  const tp5 = modeRes
+    ? trade.entryPrice + sign * risk * TP_R_MULTIPLIERS[4]
+    : trade.tp5 ?? trade.entryPrice + sign * risk * TP_R_MULTIPLIERS[4];
+  const tp6 = modeRes
+    ? trade.entryPrice + sign * risk * TP_R_MULTIPLIERS[5]
+    : trade.tp6 ?? trade.entryPrice + sign * risk * TP_R_MULTIPLIERS[5];
+  const tps: [number, number, number, number, number, number] = [tp1, tp2, tp3, tp4, tp5, tp6];
+  const tpTimes: [number, number, number, number, number, number] = [
     modeRes?.tpTimes?.[0] ?? trade.tp1TimeMs ?? 0,
     modeRes?.tpTimes?.[1] ?? trade.tp2TimeMs ?? 0,
     modeRes?.tpTimes?.[2] ?? trade.tp3TimeMs ?? 0,
     modeRes?.tpTimes?.[3] ?? trade.tp4TimeMs ?? 0,
+    modeRes?.tpTimes?.[4] ?? trade.tp5TimeMs ?? 0,
+    modeRes?.tpTimes?.[5] ?? trade.tp6TimeMs ?? 0,
   ];
 
   const geom = trade.boxGeometry ?? {
@@ -116,24 +125,20 @@ export function buildInspectOverlay(
       let exitPrice = slPrice;
       let reason = 'SL (-1R)';
       const isWin = resolved.effectiveR >= 0;
+      const fixedCfg = FIXED_EXIT_CONFIGS[exitModel];
 
       if (resolved.effectiveR < 0) {
         exitPrice = slPrice;
         reason = 'SL (-1R)';
-      } else if (
-        exitModel === 'fixed_1r' ||
-        exitModel === 'fixed_2r' ||
-        exitModel === 'fixed_3r' ||
-        exitModel === 'fixed_4r'
-      ) {
-        const lvl = Number(exitModel.slice(6, 7));
+      } else if (fixedCfg) {
+        const lvl = fixedCfg.targetLevel;
         exitPrice = tps[lvl - 1] ?? slPrice;
         reason = `TP${lvl} ✓ (+${resolved.effectiveR}R)`;
       } else if (resolved.outcomeLabel === 'BreakEven_TP1') {
         exitPrice = trade.entryPrice;
         reason = 'TP1 ✓ → برگشت به BE (+0R)';
       } else if (resolved.outcomeLabel.startsWith('Win_1:')) {
-        const lvl = Math.max(1, Math.min(4, resolved.hitTP));
+        const lvl = Math.max(1, Math.min(6, resolved.hitTP));
         exitPrice = tps[lvl - 1] ?? slPrice;
         reason = `TP${lvl} ✓ (+${resolved.effectiveR}R)`;
       } else if (resolved.hitTP > 0) {
@@ -156,20 +161,12 @@ export function buildInspectOverlay(
       : undefined;
     const exitPrice =
       activeSlMode?.exitPrice ??
-      (trade.hitTP === 4
-        ? tp4
-        : trade.hitTP === 3
-        ? tp3
-        : trade.hitTP === 2
-        ? tp2
-        : trade.hitTP === 1
-        ? tp1
-        : slPrice);
+      (trade.hitTP >= 1 && trade.hitTP <= 6 ? tps[trade.hitTP - 1] : slPrice);
 
     let reason = 'SL (-1R)';
     const isWin = trade.hitTP > 0 || trade.scaleOutAvgR > 0;
-    if (trade.hitTP === 4) {
-      reason = `TP4 ✓ (+${trade.scaleOutAvgR}R)`;
+    if (trade.hitTP >= 6) {
+      reason = `TP6 ✓ (+${trade.scaleOutAvgR}R)`;
     } else if (trade.hitTP > 0) {
       reason = `TP${trade.hitTP} ✓ → برگشت به SL/BE (+${trade.scaleOutAvgR}R)`;
     }
@@ -198,6 +195,8 @@ export function buildInspectOverlay(
       { kind: 'tp2', price: tp2, hitTimeMs: tpTimes[1] || 0 },
       { kind: 'tp3', price: tp3, hitTimeMs: tpTimes[2] || 0 },
       { kind: 'tp4', price: tp4, hitTimeMs: tpTimes[3] || 0 },
+      { kind: 'tp5', price: tp5, hitTimeMs: tpTimes[4] || 0 },
+      { kind: 'tp6', price: tp6, hitTimeMs: tpTimes[5] || 0 },
     ],
     entry: {
       timeMs: trade.entryTimeMs,

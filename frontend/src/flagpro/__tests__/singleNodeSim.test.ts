@@ -476,4 +476,66 @@ describe('singleNodeSim shared trade logic', () => {
     expect(trade!.scaleOutAvgR).toBe(-1);
     expect(trade!.realizedR).toBe(-1);
   });
+
+  it('tracks TP1..TP6 (1R,2R,3R,4R,6R,10R), 6-step weighted scale-out R, trailing SL at TP4, and mfeR', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    // entry=2010, sl=2005 -> risk=5:
+    // TP1=2015, TP2=2020, TP3=2025, TP4=2030, TP5=2040, TP6=2060
+    const fullRunSeries: Candle[] = [
+      { timestamp: baseTs, open: 2010, high: 2012, low: 2009, close: 2011, volume: 100 },
+      { timestamp: baseTs + step, open: 2011, high: 2042, low: 2010.5, close: 2040, volume: 100 }, // hits TP1..TP5 (mfeR = 6.4)
+      { timestamp: baseTs + 2 * step, open: 2040, high: 2065, low: 2039, close: 2060, volume: 100 }, // hits TP6 (10R, mfeR = 11.0)
+    ];
+
+    const fullRes = simulateSingleModeLifecycle({
+      mode: 'atr_buffer',
+      isBuy: true,
+      entryPrice: 2010,
+      slPrice: 2005,
+      risk: 5,
+      riskPips: 50,
+      exitSeries: fullRunSeries,
+      exitStartIdx: 1,
+      pointSize: 0.01,
+      fallbackSpread: 0,
+      spreadPriceOverride: 0,
+    });
+    expect(fullRes.outcome.hitTP).toBe(6);
+    expect(fullRes.outcome.isClosed).toBe(true);
+    expect(fullRes.outcome.standardR).toBe(10);
+    expect(fullRes.outcome.scaleOutHitTP).toBe(6);
+    expect(fullRes.outcome.scaleOutAvgR).toBe(3.4);
+    expect(fullRes.outcome.outcomeLabel).toBe('Win_1:10');
+    expect(fullRes.outcome.mfeR).toBe(11);
+    expect(fullRes.tpTimes[4]).toBe(baseTs + step);
+    expect(fullRes.tpTimes[5]).toBe(baseTs + 2 * step);
+
+    // Hit TP5 (2040) then pull back to TP4 (2030) where trailing SL is locked, without hitting original SL (2005)
+    const tp5TrailSeries: Candle[] = [
+      { timestamp: baseTs, open: 2010, high: 2012, low: 2009, close: 2011, volume: 100 },
+      { timestamp: baseTs + step, open: 2011, high: 2042, low: 2010.5, close: 2038, volume: 100 }, // hits TP1..TP5, trailing SL -> TP4 (2030)
+      { timestamp: baseTs + 2 * step, open: 2038, high: 2039, low: 2029, close: 2031, volume: 100 }, // stops trailing SL at TP4
+    ];
+
+    const trailRes = simulateSingleModeLifecycle({
+      mode: 'atr_buffer',
+      isBuy: true,
+      entryPrice: 2010,
+      slPrice: 2005,
+      risk: 5,
+      riskPips: 50,
+      exitSeries: tp5TrailSeries,
+      exitStartIdx: 1,
+      pointSize: 0.01,
+      fallbackSpread: 0,
+      spreadPriceOverride: 0,
+    });
+    expect(trailRes.outcome.hitTP).toBe(5);
+    expect(trailRes.outcome.isClosed).toBe(false); // fixed SL (2005) not hit and TP6 (2060) not hit
+    expect(trailRes.outcome.scaleOutHitTP).toBe(5);
+    expect(trailRes.outcome.scaleOutClosed).toBe(true);
+    expect(trailRes.outcome.scaleOutAvgR).toBe(2.8);
+    expect(trailRes.outcome.mfeR).toBe(6.4);
+  });
 });

@@ -209,7 +209,7 @@ describe('tradePass simulateTimelineTrades', () => {
 
     const trades = simulateTimelineTrades({ timelines: [tl], m1, spec: makeSpec() });
     expect(trades).toHaveLength(1);
-    expect(trades[0].nodeTypeKey).toBe('M5 BU');
+    expect(trades[0].nodeTypeKey).toBe('M5 ▲ Flag');
     expect(trades[0].labelFirstSeenMs).toBe(t0);
   });
 
@@ -240,7 +240,7 @@ describe('tradePass simulateTimelineTrades', () => {
 
     const trades = simulateTimelineTrades({ timelines: [tl], m1, spec: makeSpec() });
     expect(trades).toHaveLength(1);
-    expect(trades[0].nodeTypeKey).toBe('M5 Origin(H4) BU');
+    expect(trades[0].nodeTypeKey).toBe('M5 ▲ Origin(H4)');
     expect(trades[0].labelFirstSeenMs).toBe(tReg);
   });
 
@@ -283,7 +283,7 @@ describe('tradePass simulateTimelineTrades', () => {
     expect(trades).toHaveLength(1);
     expect(trades[0].isBuy).toBe(false);
     expect(trades[0].entryTimeMs).toBeGreaterThanOrEqual(tSwap);
-    expect(trades[0].nodeTypeKey).toBe('M5 Swap BE');
+    expect(trades[0].nodeTypeKey).toBe('M5 ▼ Swap1[Flag]');
   });
 
   it('one trade per node', () => {
@@ -345,7 +345,7 @@ describe('tradePass simulateTimelineTrades', () => {
       m1[i] = { ...m1[i], open: 2014, high: 2016, low: 2012, close: 2015 };
     }
     m1[35] = { ...m1[35], low: 2009.5 }; // entry before toMs
-    m1[60] = { ...m1[60], high: 2060, close: 2055 }; // TP4 hit in runoff AFTER toMs!
+    m1[60] = { ...m1[60], high: 2120, close: 2110 }; // TP6 (10R) hit in runoff AFTER toMs!
 
     const tl1: NodeTimeline = {
       key: '5m|early|1',

@@ -91,7 +91,7 @@ function link(parentTfTag: string, breakDir: 'up' | 'down'): EdgeBreakLink {
 
 const name = (
   b: FlagBoxItem,
-  o?: { gen?: number; showRefTf?: boolean; separator?: '+' | ' > ' }
+  o?: { gen?: number; showRefTf?: boolean; separator?: '/' | ' > ' }
 ) => formatNodeName(buildNodeIdentity(b, DEFAULT_FLAGPRO_SETTINGS, o?.gen), o);
 
 // Role strings recorded from the engine BEFORE Task 5 touched it (tests 5 and 7 pipelines),
@@ -107,15 +107,10 @@ const LEGACY_ROLES_TEST7: Record<string, [string, string]> = {
   '5m|1700377100000': ['Origin(H4)-BU', 'Origin(H4)-BU'],
   '5m|1700535500000': ['Flag-BE', 'Flag-BE'],
   '5m|1700604200000': ['Flag-BU', 'Flag-BU'],
-  '5m|1700199200000': ['FTR-BU', 'FTR-BU'],
-  '5m|1700582600000': ['FTR-BE', 'FTR-BE'],
-  '5m|1700466200000': ['FTR-BU', 'FTR-BU'],
 };
 // `<boxId>|<roleTag>|<isBuy>|<hitTP>|<realizedR>` of every evaluated trade in the test-7 pipeline.
-// After Task 2 (`didDepart` requires `minDeparturePrice`), the linear trend in test-7 never pulls back after real departure.
-const LEGACY_TRADES_TEST7: string[] = [
-  '5m_ftr_be_1700582900000_1700608100000|FTR-BE|false|4|4',
-];
+// After Task 2 (`didDepart` requires `minDeparturePrice`) and removing synthetic FTR fabrication, no synthetic FTR trade exists.
+const LEGACY_TRADES_TEST7: string[] = [];
 
 function roleMap(boxes: FlagBoxItem[]): Record<string, [string, string]> {
   const out: Record<string, [string, string]> = {};
@@ -125,42 +120,98 @@ function roleMap(boxes: FlagBoxItem[]): Record<string, [string, string]> {
 
 describe('FlagPro structured node identity', () => {
   it.each([
-    [{ tfTag: 'M5', isBullish: true }, 'M5 BU'],
-    [{ tfTag: 'M5', isOInner: true, isOInnerBull: false, originSourceTfTag: 'H4', rsTags: ['Origin'] }, 'M5 Origin(H4) BE'],
-    [{ tfTag: 'M15', isPreIP: true, isLSBull: true, lsSourceTfTag: 'H4', rsTags: ['LS'] }, 'M15 LS(H4) BU'],
-    [{ tfTag: 'M5', isPreIP: true, isLSBull: true, lsSourceTfTag: 'H4', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4', rsTags: ['LS', 'Origin'] }, 'M5 LS(H4)+Origin(H4) BU'],
-    [{ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4', isBOFlag: true, isRSBull: true, rsTags: ['Origin', 'RS'] }, 'M5 Origin(H4)+RS BU'],
-    [{ tfTag: 'M1', isSwap: true, isSwapBull: false, swapSourceRole: 'LS', rsTags: ['S-LS'] }, 'M1 S-LS BE'],
-    [{ tfTag: 'M1', isSwap: true, isSwapBull: true, swapSourceRole: 'Flag', rsTags: ['S-Flag'] }, 'M1 Swap BU'],
-    [{ tfTag: 'M5', isBullish: true, dpLinks: [link('H4', 'up')] }, 'M5 DP(H4) BU'],
-    [{ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4', rsTags: ['Origin'], dpLinks: [link('H4', 'up')] }, 'M5 Origin(H4)+DP(H4) BU'],
-    [{ tfTag: 'M1', isBullish: true, mouthLinks: [link('H4', 'up')] }, 'M1 Mouth(H4) BU'],
+    [{ tfTag: 'M5', isBullish: true }, 'M5 ▲ Flag'],
+    [{ tfTag: 'M5', isOInner: true, isOInnerBull: false, originSourceTfTag: 'H4', rsTags: ['Origin'] }, 'M5 ▼ Origin(H4)'],
+    [{ tfTag: 'M15', isPreIP: true, isLSBull: true, lsSourceTfTag: 'H4', rsTags: ['LS'] }, 'M15 ▲ LS(H4)'],
+    [{ tfTag: 'M5', isPreIP: true, isLSBull: true, lsSourceTfTag: 'H4', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4', rsTags: ['LS', 'Origin'] }, 'M5 ▲ LS(H4)/Origin(H4)'],
+    [{ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4', isBOFlag: true, isRSBull: true, rsTags: ['Origin', 'RS'] }, 'M5 ▲ Origin(H4)/RS'],
+    [{ tfTag: 'M1', isSwap: true, isSwapBull: false, swapSourceRole: 'LS', rsTags: ['S-LS'] }, 'M1 ▼ Swap1[LS]'],
+    [{ tfTag: 'M1', isSwap: true, isSwapBull: true, swapSourceRole: 'Flag', rsTags: ['S-Flag'] }, 'M1 ▲ Swap1[Flag]'],
+    [{ tfTag: 'M5', isBullish: true, dpLinks: [link('H4', 'up')] }, 'M5 ▲ DP(H4)'],
+    [{ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4', rsTags: ['Origin'], dpLinks: [link('H4', 'up')] }, 'M5 ▲ Origin(H4)/DP(H4)'],
+    [{ tfTag: 'M1', isBullish: true, mouthLinks: [link('H4', 'up')] }, 'M1 ▲ Mouth(H4)'],
   ] as Array<[Partial<FlagBoxItem>, string]>)('formats %j as %s', (partial, expected) => {
     expect(name(makeBox(partial))).toBe(expected);
   });
 
-  it('swap generation is written only from G2', () => {
-    const b = makeBox({ tfTag: 'M1', isSwap: true, isSwapBull: false, swapSourceRole: 'LS', rsTags: ['S-LS'] });
-    expect(name(b, { gen: 1 })).toBe('M1 S-LS BE');
-    expect(name(b, { gen: 2 })).toBe('M1 S-LS-G2 BE');
+  it('swap generation prints Swap1[Role], Swap2[Role], Swap3[Swap2]', () => {
+    const lsSwap = makeBox({ tfTag: 'M1', isSwap: true, isSwapBull: false, swapSourceRole: 'LS', rsTags: ['S-LS'] });
+    expect(name(lsSwap, { gen: 1 })).toBe('M1 ▼ Swap1[LS]');
+    expect(name(lsSwap, { gen: 2 })).toBe('M1 ▼ Swap2[LS]');
+    const originSwap = makeBox({ tfTag: 'M5', isSwap: true, isSwapBull: false, swapSourceRole: 'Origin', rsTags: ['S-Origin'] });
+    expect(name(originSwap, { gen: 2 })).toBe('M5 ▼ Swap2[Origin]');
   });
 
-  it('a plain swap carries the generation as Swap-G2', () => {
-    const b = makeBox({ tfTag: 'M1', isSwap: true, isSwapBull: true, swapSourceRole: 'Flag', rsTags: ['S-Flag'] });
-    expect(name(b, { gen: 2 })).toBe('M1 Swap-G2 BU');
+  it('a plain multi-generation swap carries Swap2[Swap1] and Swap3[Swap2]', () => {
+    const b = makeBox({ tfTag: 'M1', isSwap: true, isSwapBull: true, swapSourceRole: 'Swap', rsTags: ['S-Swap'] });
+    expect(name(b, { gen: 2 })).toBe('M1 ▲ Swap2[Swap1]');
+    expect(name(b, { gen: 3 })).toBe('M1 ▲ Swap3[Swap2]');
   });
 
-  it('a multi-timeframe anchor label is printed as one token', () => {
-    expect(name(makeBox({ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4/H1', rsTags: ['Origin'] }))).toBe('M5 Origin(H4/H1) BU');
+  it('formats causalChainText cleanly for a 3-swap chain with Origin and LS roles', () => {
+    const settings = DEFAULT_FLAGPRO_SETTINGS;
+    const n0 = makeBox({ id: 'n0', tfTag: 'M5', isBullish: false, t1Ms: 1_700_000_000_000 });
+    const n1 = makeBox({
+      id: 'n1',
+      tfTag: 'M5',
+      isOInner: true,
+      isOInnerBull: true,
+      originSourceTfTag: 'H4',
+      isSwap: true,
+      isSwapBull: true,
+      swapSourceRole: 'Flag',
+      swapParentBoxId: 'n0',
+      rsTags: ['Origin', 'S-Flag'],
+      t1Ms: 1_700_000_300_000,
+    });
+    const n2 = makeBox({
+      id: 'n2',
+      tfTag: 'M5',
+      isSwap: true,
+      isSwapBull: false,
+      swapSourceRole: 'Origin',
+      swapParentBoxId: 'n1',
+      rsTags: ['S-Origin'],
+      t1Ms: 1_700_000_600_000,
+    });
+    const n3 = makeBox({
+      id: 'n3',
+      tfTag: 'M5',
+      isPreIP: true,
+      isLSBull: true,
+      lsSourceTfTag: 'H4',
+      targetIPTimeMs: 1_700_000_900_000,
+      isSwap: true,
+      isSwapBull: true,
+      swapSourceRole: 'Swap',
+      swapParentBoxId: 'n2',
+      rsTags: ['LS', 'S-Swap'],
+      t1Ms: 1_700_000_900_000,
+    });
+    buildBoxPassportsAndChains({
+      activeBoxes: [n0, n1, n2, n3],
+      allComputedBoxes: [n0, n1, n2, n3],
+      settings,
+      digits: 2,
+    });
+    expect(n3.displayLabel).toBe('M5 ▲ LS(H4)/Swap3[Swap2]');
+    expect(n3.passport!.causalChainText).toBe(
+      'M5 ▼ Flag ➔ M5 ▲ Origin(H4)/Swap1[Flag] ➔ M5 ▼ Swap2[Origin] ➔ M5 ▲ LS(H4)/Swap3[Swap2]'
+    );
+  });
+
+  it('a multi-timeframe anchor label uses commas inside parentheses', () => {
+    expect(name(makeBox({ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4/H1', rsTags: ['Origin'] }))).toBe('M5 ▲ Origin(H4,H1)');
+    expect(name(makeBox({ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4+H1', rsTags: ['Origin'] }))).toBe('M5 ▲ Origin(H4,H1)');
   });
 
   it('same-timeframe origin has no parentheses', () => {
-    expect(name(makeBox({ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: '', rsTags: ['Origin'] }))).toBe('M5 Origin BU');
+    expect(name(makeBox({ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: '', rsTags: ['Origin'] }))).toBe('M5 ▲ Origin');
   });
 
   it('the full-chain separator joins tokens with " > "', () => {
     const b = makeBox({ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4', isBOFlag: true, isRSBull: true, rsTags: ['Origin', 'RS'] });
-    expect(name(b, { separator: ' > ' })).toBe('M5 Origin(H4) > RS BU');
+    expect(name(b, { separator: ' > ' })).toBe('M5 ▲ Origin(H4) > RS');
   });
 
   it('dp and mouth refs use the link with the highest parent timeframe', () => {
@@ -172,7 +223,7 @@ describe('FlagPro structured node identity', () => {
 
   it('mouth always prints its parent tag, even when references are hidden', () => {
     const b = makeBox({ tfTag: 'M1', isBullish: true, mouthLinks: [link('H4', 'up')], dpLinks: [link('H4', 'up')] });
-    expect(name(b, { showRefTf: false })).toBe('M1 DP+Mouth(H4) BU');
+    expect(name(b, { showRefTf: false })).toBe('M1 ▲ DP/Mouth(H4)');
   });
 
   it('direction priority is Origin > DP > Swap > RS > LS > own', () => {
@@ -202,19 +253,14 @@ describe('FlagPro structured node identity', () => {
     for (const snap of [runVisibleRolesPipeline(), runPassportPipeline()]) {
       expect(snap.boxes.length).toBeGreaterThan(0);
       for (const b of snap.boxes) {
-        expect(b.displayLabel).not.toMatch(/\[|Flag/);
         expect(b.passport!.shortChartTitle).toBe(b.displayLabel);
-        if (b.identity) {
-          expect(b.displayLabel.endsWith(b.identity.isBullish ? ' BU' : ' BE')).toBe(true);
-          expect(b.nodeTypeKey).toBe(formatNodeName(b.identity, { showRefTf: true }));
-          expect(resolveTradeDirection(b, snap.activeSettings)).toBe(b.isBullish);
-        } else {
-          expect(b.rsTags).toContain('FTR'); // FTR boxes keep the label made by the reaction engine
-          expect(b.displayLabel).toMatch(/ FTR B[UE]$/);
-        }
+        expect(b.identity).toBeDefined();
+        expect(b.displayLabel.includes(b.identity!.isBullish ? ' ▲ ' : ' ▼ ')).toBe(true);
+        expect(b.nodeTypeKey).toBe(formatNodeName(b.identity!, { showRefTf: true }));
+        expect(resolveTradeDirection(b, snap.activeSettings)).toBe(b.isBullish);
       }
       for (const t of snap.allEvaluatedTrades) {
-        expect(t.nodeName!.endsWith(t.isBuy ? ' BU' : ' BE')).toBe(true);
+        expect(t.nodeName!.includes(t.isBuy ? ' ▲ ' : ' ▼ ')).toBe(true);
         expect(t.identity!.isBullish).toBe(t.isBuy);
         expect(t.nodeTypeKey).toBeTruthy();
       }
@@ -235,8 +281,8 @@ describe('FlagPro structured node identity', () => {
   it('showOriginSourceTag=false hides the reference in the label but not in nodeTypeKey', () => {
     const b = makeBox({ tfTag: 'M5', isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4', rsTags: ['Origin'] });
     finalizeBoxLabelsAndStyles([b], { ...DEFAULT_FLAGPRO_SETTINGS, showOriginSourceTag: false });
-    expect(b.displayLabel).toBe('M5 Origin BU');
-    expect(b.nodeTypeKey).toBe('M5 Origin(H4) BU');
+    expect(b.displayLabel).toBe('M5 ▲ Origin');
+    expect(b.nodeTypeKey).toBe('M5 ▲ Origin(H4)');
   });
 
   it('simulator: with enableOInner off an Origin box trades in its own direction and uses no Origin anchor', () => {
@@ -265,7 +311,7 @@ describe('FlagPro structured node identity', () => {
     const off = simulate(false);
     expect(on?.isBuy ?? false).toBe(false); // Origin direction decides (a bearish setup may not even enter)
     expect(off.isBuy).toBe(true); // Origin off: own direction decides
-    expect(off.nodeName!.endsWith(' BU')).toBe(true);
+    expect(off.nodeName!.includes(' ▲ ')).toBe(true);
   });
 });
 
@@ -291,7 +337,7 @@ describe('passport direction follows the traded direction', () => {
     expect(box.identity!.isBullish).toBe(false);
     expect(box.passport!.descriptionFa).toContain('نزولی');
     expect(box.passport!.descriptionFa).not.toContain('صعودی');
-    expect(box.passport!.shortChartTitle.endsWith(' BE')).toBe(true);
+    expect(box.passport!.shortChartTitle.includes(' ▼ ')).toBe(true);
   });
 
   it('alignment is computed on the traded direction of a multi-role parent', () => {

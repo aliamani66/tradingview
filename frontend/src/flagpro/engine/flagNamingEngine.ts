@@ -117,7 +117,7 @@ function resolveAnchorIpsForTimeframe(
       .sort((a, b) => a.timestampMs - b.timestampMs);
 
     if (htfIps.length > 0) {
-      const label = checkedHtfList.map((t) => FLAGPRO_TF_LABELS[t]).join('/');
+      const label = checkedHtfList.map((t) => FLAGPRO_TF_LABELS[t]).join(',');
       return {
         ips: htfIps,
         usingCrossTf: true,
@@ -189,7 +189,7 @@ export function processOriginAndLSBoxes(params: {
         .map((aTf) => FLAGPRO_TF_LABELS[aTf]);
       const ipOriginLabel =
         matchedAnchorLabels.length > 0
-          ? matchedAnchorLabels.join('+')
+          ? matchedAnchorLabels.join(',')
           : FLAGPRO_TF_LABELS[anchorTfs[0] || tf];
 
       // A) Cross-TF Pre-IP (`LS`) pairing: last matching-direction launch box before `ip`
@@ -501,7 +501,7 @@ export function finalizeBoxLabelsAndStyles(
     box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
     box.displayLabel = formatNodeName(identity, {
       showRefTf: settings.showOriginSourceTag,
-      separator: settings.labelFormat === 'full_chain' ? ' > ' : '+',
+      separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
     });
     box.drawColor = drawColor;
     box.drawWidth = drawWidth;

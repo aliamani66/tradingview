@@ -496,7 +496,7 @@ export function detectTimeframeFlagBoxes(params: {
       rsTags,
       conciseRoleTag: '',
       fullChainRoleTag: '',
-      displayLabel: `${tfTag} ${isBullish ? 'BU' : 'BE'}`,
+      displayLabel: `${tfTag} ${isBullish ? '▲' : '▼'} Flag`,
       drawColor: tfCfg.color,
       drawWidth: tfCfg.lineWidth,
       drawStyle: tfCfg.lineStyle,

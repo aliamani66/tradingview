@@ -558,6 +558,10 @@ export const FlagProDashboardApp: React.FC = () => {
       if (journalTfFilter !== 'ALL' && item.setup.tfTag !== journalTfFilter) return false;
       if (journalOutcomeFilter === 'WIN' && item.effectiveR <= 0) return false;
       if (journalOutcomeFilter === 'LOSS' && item.effectiveR >= 0) return false;
+      const rawTp = item.rawHitTP ?? item.hitTP;
+      if (journalOutcomeFilter === 'BIG_TP4' && rawTp < 4) return false;
+      if (journalOutcomeFilter === 'BIG_TP5' && rawTp < 5) return false;
+      if (journalOutcomeFilter === 'BIG_TP6' && rawTp < 6) return false;
       if (q) {
         const hay = [
           item.setup.conciseRole,

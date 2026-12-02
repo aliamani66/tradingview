@@ -92,8 +92,8 @@ describe('nodeTimeline recorder and merge', () => {
       toMs: iv.toMs,
       nodeTypeKey: iv.nodeTypeKey,
     }))).toEqual([
-      { fromMs: 1, toMs: 3, nodeTypeKey: 'M5 BU' },
-      { fromMs: 3, toMs: null, nodeTypeKey: 'M5 Origin(H4) BU' },
+      { fromMs: 1, toMs: 3, nodeTypeKey: 'M5 ▲ Flag' },
+      { fromMs: 3, toMs: null, nodeTypeKey: 'M5 ▲ Origin(H4)' },
     ]);
   });
 
@@ -193,8 +193,8 @@ describe('nodeTimeline recorder and merge', () => {
       toMs: iv.toMs,
       nodeTypeKey: iv.nodeTypeKey,
     }))).toEqual([
-      { fromMs: 1, toMs: 5, nodeTypeKey: 'M5 BU' },
-      { fromMs: 5, toMs: null, nodeTypeKey: 'M5 Origin(H4) BU' },
+      { fromMs: 1, toMs: 5, nodeTypeKey: 'M5 ▲ Flag' },
+      { fromMs: 5, toMs: null, nodeTypeKey: 'M5 ▲ Origin(H4)' },
     ]);
   });
 

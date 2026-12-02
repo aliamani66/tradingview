@@ -440,7 +440,7 @@ export function ensureFlagProIndicatorRegistered(): void {
             let labelText = baseLbl;
             if (isIpSourceBox) {
               const rIp = box.reactedByIps![0];
-              const ipCode = `IP-${rIp.isHigh ? 'H' : 'L'}(${rIp.tfTags.join('/')})`;
+              const ipCode = `IP-${rIp.isHigh ? 'H' : 'L'}(${rIp.tfTags.join(',')})`;
               labelText = `🎯 ${baseLbl} ➔ علت ${ipCode}`;
             } else if (isReactedBox) {
               const pivTag = box.lastReactionPivotLabel || 'Pivot';
@@ -572,7 +572,7 @@ export function ensureFlagProIndicatorRegistered(): void {
           }
 
           if (settings.showIndepPivotLabels) {
-            const tag = `IP-${ip.isHigh ? 'H' : 'L'} (${ip.tfTags.join('/')})${ip.pending ? '?' : ''}`;
+            const tag = `IP-${ip.isHigh ? 'H' : 'L'} (${ip.tfTags.join(',')})${ip.pending ? '?' : ''}`;
             ctx.font = 'bold 9.5px "Segoe UI", Tahoma, sans-serif';
             ctx.fillStyle = clr;
             ctx.textAlign = 'center';
@@ -618,9 +618,12 @@ export function ensureFlagProIndicatorRegistered(): void {
           );
           if (x2 < viewLeft || x1 > viewRight) continue;
 
+          const sign = tr.isBuy ? 1 : -1;
+          const tp5Price = tr.tp5 ?? tr.entryPrice + sign * tr.risk * 6;
+          const tp6Price = tr.tp6 ?? tr.entryPrice + sign * tr.risk * 10;
           const yEntry = yAxis.convertToPixel(tr.entryPrice);
           const ySL = yAxis.convertToPixel(tr.slPrice);
-          const yTP4 = yAxis.convertToPixel(tr.tp4);
+          const yTP6 = yAxis.convertToPixel(tp6Price);
 
           if (settings.showTradeShading || focusedBoxId) {
             // Loss zone
@@ -635,9 +638,9 @@ export function ensureFlagProIndicatorRegistered(): void {
             ctx.fillStyle = 'rgba(8, 153, 129, 0.11)';
             ctx.fillRect(
               x1,
-              Math.min(yEntry, yTP4),
+              Math.min(yEntry, yTP6),
               x2 - x1,
-              Math.max(1, Math.abs(yTP4 - yEntry))
+              Math.max(1, Math.abs(yTP6 - yEntry))
             );
           }
 
@@ -667,12 +670,14 @@ export function ensureFlagProIndicatorRegistered(): void {
           ctx.lineTo(x2, ySL);
           ctx.stroke();
 
-          // TP1..TP4 Lines
+          // TP1..TP6 Lines
           const tps = [
             { level: 1, price: tr.tp1, hitTs: tr.tp1TimeMs },
             { level: 2, price: tr.tp2, hitTs: tr.tp2TimeMs },
             { level: 3, price: tr.tp3, hitTs: tr.tp3TimeMs },
             { level: 4, price: tr.tp4, hitTs: tr.tp4TimeMs },
+            { level: 5, price: tp5Price, hitTs: tr.tp5TimeMs ?? 0 },
+            { level: 6, price: tp6Price, hitTs: tr.tp6TimeMs ?? 0 },
           ];
 
           ctx.font = 'bold 9.5px "Segoe UI", sans-serif';
@@ -765,7 +770,7 @@ export function ensureFlagProIndicatorRegistered(): void {
           ctx.fillText(`🔍 ${ov.box.label}`, bxLeft + 4, rectY - 3);
         }
 
-        // Draw Entry / SL / TP1..TP4 lines from `entry.timeMs` up to `min(clockMs, exit.timeMs)`
+        // Draw Entry / SL / TP1..TP6 lines from `entry.timeMs` up to `min(clockMs, exit.timeMs)`
         // (while waiting before entry, show a 6-bar preview to the right of `entry.timeMs` so levels are readable)
         const barStepMs =
           candles.length >= 2

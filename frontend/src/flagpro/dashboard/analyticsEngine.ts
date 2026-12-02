@@ -10,6 +10,8 @@ import {
   SimulatedTradeSetup,
   STOP_LOSS_MODES_ORDER,
   StopLossMode,
+  TP_COUNT,
+  tpLevelToR,
 } from '../types';
 import { nodeTypeKeyOf } from './nodeTypeTable';
 
@@ -139,11 +141,53 @@ export type ExitStrategyModel =
   | 'scale_50_tp1_50_tp2'
   | 'scale_25_tp1_75_tp3'
   | 'scale_50_tp1_50_tp3'
+  | 'scale_25_tp1_75_tp5'
+  | 'scale_50_tp1_50_tp5'
+  | 'scale_25_tp1_75_tp6'
+  | 'scale_50_tp1_50_tp6'
   | 'be_tp1_full_tp2'
+  | 'be_tp1_full_tp5'
+  | 'be_tp1_full_tp6'
   | 'fixed_1r'
   | 'fixed_2r'
   | 'fixed_3r'
-  | 'fixed_4r';
+  | 'fixed_4r'
+  | 'fixed_6r'
+  | 'fixed_10r';
+
+export interface PartialExitConfig {
+  tp1Frac: number;
+  runnerLevel: 2 | 3 | 5 | 6;
+  runnerR: number;
+}
+
+export const PARTIAL_EXIT_CONFIGS: Partial<Record<ExitStrategyModel, PartialExitConfig>> = {
+  scale_25_tp1_75_tp2: { tp1Frac: 0.25, runnerLevel: 2, runnerR: 2 },
+  scale_50_tp1_50_tp2: { tp1Frac: 0.5, runnerLevel: 2, runnerR: 2 },
+  scale_25_tp1_75_tp3: { tp1Frac: 0.25, runnerLevel: 3, runnerR: 3 },
+  scale_50_tp1_50_tp3: { tp1Frac: 0.5, runnerLevel: 3, runnerR: 3 },
+  scale_25_tp1_75_tp5: { tp1Frac: 0.25, runnerLevel: 5, runnerR: 6 },
+  scale_50_tp1_50_tp5: { tp1Frac: 0.5, runnerLevel: 5, runnerR: 6 },
+  scale_25_tp1_75_tp6: { tp1Frac: 0.25, runnerLevel: 6, runnerR: 10 },
+  scale_50_tp1_50_tp6: { tp1Frac: 0.5, runnerLevel: 6, runnerR: 10 },
+  be_tp1_full_tp2: { tp1Frac: 0, runnerLevel: 2, runnerR: 2 },
+  be_tp1_full_tp5: { tp1Frac: 0, runnerLevel: 5, runnerR: 6 },
+  be_tp1_full_tp6: { tp1Frac: 0, runnerLevel: 6, runnerR: 10 },
+};
+
+export interface FixedExitConfig {
+  targetLevel: 1 | 2 | 3 | 4 | 5 | 6;
+  targetR: number;
+}
+
+export const FIXED_EXIT_CONFIGS: Partial<Record<ExitStrategyModel, FixedExitConfig>> = {
+  fixed_1r: { targetLevel: 1, targetR: 1 },
+  fixed_2r: { targetLevel: 2, targetR: 2 },
+  fixed_3r: { targetLevel: 3, targetR: 3 },
+  fixed_4r: { targetLevel: 4, targetR: 4 },
+  fixed_6r: { targetLevel: 5, targetR: 6 },
+  fixed_10r: { targetLevel: 6, targetR: 10 },
+};
 
 export interface ExitStrategyMeta {
   model: ExitStrategyModel;
@@ -154,8 +198,8 @@ export interface ExitStrategyMeta {
 export const EXIT_STRATEGY_MODELS: ExitStrategyMeta[] = [
   {
     model: 'scale_out_be',
-    title: '💎 پلکانی ۴ پله (۲۵٪ در TP1..TP4 + تریلینگ SL)',
-    shortDesc: '۲۵٪ در TP1 و ریسک‌فری؛ ۲۵٪ در TP2 (استاپ→TP1)؛ ۲۵٪ در TP3 (استاپ→TP2)؛ ۲۵٪ در TP4.',
+    title: '💎 پلکانی ۶ پله (۲۵/۲۵/۱۵/۱۵/۱۰/۱۰ در TP1..TP6 + تریلینگ SL)',
+    shortDesc: '۲۵٪ TP1 (+BE)، ۲۵٪ TP2 (SL→TP1)، ۱۵٪ TP3 (SL→TP2)، ۱۵٪ TP4 (SL→TP3)، ۱۰٪ TP5 (SL→TP4)، ۱۰٪ TP6 (حداکثر +3.40R).',
   },
   {
     model: 'scale_25_tp1_75_tp2',
@@ -178,9 +222,39 @@ export const EXIT_STRATEGY_MODELS: ExitStrategyMeta[] = [
     shortDesc: 'در TP1 معادل ۵۰٪ حجم بسته (+0.50R) و ریسک‌فری می‌شود؛ ۵۰٪ رانر تا TP3 نگه داشته می‌شود (حداکثر +2.00R).',
   },
   {
+    model: 'scale_25_tp1_75_tp5',
+    title: '⚡ پلکانی ۲۵٪ TP1 + ریسک‌فری / ۷۵٪ رانر TP5 (1:6)',
+    shortDesc: 'در TP1 معادل ۲۵٪ حجم بسته (+0.25R) و ریسک‌فری می‌شود؛ ۷۵٪ رانر تا TP5 (نسبت 6R) نگه داشته می‌شود (حداکثر +4.75R).',
+  },
+  {
+    model: 'scale_50_tp1_50_tp5',
+    title: '⚡ پلکانی ۵۰٪ TP1 + ریسک‌فری / ۵۰٪ رانر TP5 (1:6)',
+    shortDesc: 'در TP1 معادل ۵۰٪ حجم بسته (+0.50R) و ریسک‌فری می‌شود؛ ۵۰٪ رانر تا TP5 (نسبت 6R) نگه داشته می‌شود (حداکثر +3.50R).',
+  },
+  {
+    model: 'scale_25_tp1_75_tp6',
+    title: '🛸 پلکانی ۲۵٪ TP1 + ریسک‌فری / ۷۵٪ رانر TP6 (1:10)',
+    shortDesc: 'در TP1 معادل ۲۵٪ حجم بسته (+0.25R) و ریسک‌فری می‌شود؛ ۷۵٪ رانر تا TP6 (نسبت 10R) نگه داشته می‌شود (حداکثر +7.75R).',
+  },
+  {
+    model: 'scale_50_tp1_50_tp6',
+    title: '🛸 پلکانی ۵۰٪ TP1 + ریسک‌فری / ۵۰٪ رانر TP6 (1:10)',
+    shortDesc: 'در TP1 معادل ۵۰٪ حجم بسته (+0.50R) و ریسک‌فری می‌شود؛ ۵۰٪ رانر تا TP6 (نسبت 10R) نگه داشته می‌شود (حداکثر +5.50R).',
+  },
+  {
     model: 'be_tp1_full_tp2',
     title: '🛡️ فقط ریسک‌فری روی TP1 (۰٪ خروج) / ۱۰۰٪ TP2',
     shortDesc: 'در TP1 حجمی بسته نمی‌شود و فقط استاپ به نقطه ورود منتقل می‌شود؛ خروج کامل روی TP2 (+2.00R یا 0R در BE).',
+  },
+  {
+    model: 'be_tp1_full_tp5',
+    title: '🛡️ فقط ریسک‌فری روی TP1 (۰٪ خروج) / ۱۰۰٪ TP5 (1:6)',
+    shortDesc: 'در TP1 حجمی بسته نمی‌شود و استاپ روی BE قفل می‌شود؛ شکار حرکت بزرگ تا TP5 (+6.00R یا 0R در BE).',
+  },
+  {
+    model: 'be_tp1_full_tp6',
+    title: '🛡️ فقط ریسک‌فری روی TP1 (۰٪ خروج) / ۱۰۰٪ TP6 (1:10)',
+    shortDesc: 'در TP1 حجمی بسته نمی‌شود و استاپ روی BE قفل می‌شود؛ شکار حرکت انفجاری تا TP6 (+10.00R یا 0R در BE).',
   },
   {
     model: 'fixed_1r',
@@ -201,6 +275,16 @@ export const EXIT_STRATEGY_MODELS: ExitStrategyMeta[] = [
     model: 'fixed_4r',
     title: '🎯 خروج یکجا روی TP4 (نسبت 1:4)',
     shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت چهارم (+4.00R).',
+  },
+  {
+    model: 'fixed_6r',
+    title: '🎯 خروج یکجا روی TP5 (نسبت 1:6)',
+    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت پنجم (+6.00R).',
+  },
+  {
+    model: 'fixed_10r',
+    title: '🎯 خروج یکجا روی TP6 (نسبت 1:10)',
+    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت ششم (+10.00R).',
   },
 ];
 
@@ -239,6 +323,10 @@ export interface EvaluatedMoneyTrade {
   netMoney: number;
   isWin: boolean;
   hitTP: number;
+  /** Structural highest TP reached (0..6) on the active SL mode regardless of exitModel clamp */
+  rawHitTP?: number;
+  /** Maximum Favorable Excursion in R reached while the trade was open */
+  mfeR?: number;
   outcomeLabel: string;
   isClosed?: boolean;
   exitTimeMs?: number;
@@ -308,6 +396,10 @@ export interface PatternKingRow {
   tp2Hits: number;
   tp3Hits: number;
   tp4Hits: number;
+  tp5Hits: number;
+  tp6Hits: number;
+  avgMfeR: number;
+  maxMfeR: number;
   netR: number;
   netMoney: number;
   profitFactor: number;
@@ -383,23 +475,12 @@ export function resolveEffectiveRForExitModel(
       riskPips,
       outcomeLabel,
       maeR,
-      effectiveIsClosed: modeRes?.scaleOutClosed ?? (isClosed || scaleHit >= 4 || scaleAvgR < 0),
+      effectiveIsClosed: modeRes?.scaleOutClosed ?? (isClosed || scaleHit >= TP_COUNT || scaleAvgR < 0),
       effectiveExitTimeMs: modeRes?.scaleOutExitTimeMs || baseExitMs,
     };
   }
 
-  const partialConfigs: Record<
-    string,
-    { tp1Frac: number; runnerTp: 2 | 3 }
-  > = {
-    scale_25_tp1_75_tp2: { tp1Frac: 0.25, runnerTp: 2 },
-    scale_50_tp1_50_tp2: { tp1Frac: 0.5, runnerTp: 2 },
-    scale_25_tp1_75_tp3: { tp1Frac: 0.25, runnerTp: 3 },
-    scale_50_tp1_50_tp3: { tp1Frac: 0.5, runnerTp: 3 },
-    be_tp1_full_tp2: { tp1Frac: 0, runnerTp: 2 },
-  };
-
-  const partial = partialConfigs[exitModel];
+  const partial = PARTIAL_EXIT_CONFIGS[exitModel];
   if (partial) {
     const hasBeOnlyTrack = modeRes?.beOnlyHitTP !== undefined;
     const trackHit = hasBeOnlyTrack ? modeRes!.beOnlyHitTP! : scaleHit;
@@ -415,18 +496,18 @@ export function resolveEffectiveRForExitModel(
 
     // Without dedicated Track 3, never extrapolate `scaleHit === 2 && hitTP >= 3` as safe BE-runner
     const reachedRunner = hasBeOnlyTrack
-      ? trackHit >= partial.runnerTp
-      : scaleHit >= partial.runnerTp || (scaleHit === 0 && hitTP >= partial.runnerTp);
+      ? trackHit >= partial.runnerLevel
+      : scaleHit >= partial.runnerLevel || (scaleHit === 0 && hitTP >= partial.runnerLevel);
 
     if (reachedRunner) {
       const r = Number(
-        (partial.tp1Frac * 1 + (1 - partial.tp1Frac) * partial.runnerTp).toFixed(2)
+        (partial.tp1Frac * 1 + (1 - partial.tp1Frac) * partial.runnerR).toFixed(2)
       );
       return {
         effectiveR: r,
-        hitTP: partial.runnerTp,
+        hitTP: partial.runnerLevel,
         riskPips,
-        outcomeLabel: `Win_1:${partial.runnerTp}`,
+        outcomeLabel: `Win_1:${partial.runnerR}`,
         maeR: rawMae ?? 0,
         effectiveIsClosed: true,
         effectiveExitTimeMs: trackExitMs,
@@ -468,14 +549,9 @@ export function resolveEffectiveRForExitModel(
     };
   }
 
-  const targetLevel =
-    exitModel === 'fixed_1r'
-      ? 1
-      : exitModel === 'fixed_2r'
-      ? 2
-      : exitModel === 'fixed_3r'
-      ? 3
-      : 4;
+  const fixedCfg = FIXED_EXIT_CONFIGS[exitModel] ?? { targetLevel: 4, targetR: 4 };
+  const targetLevel = fixedCfg.targetLevel;
+  const targetR = fixedCfg.targetR;
 
   const fixedMaeRaw = modeRes?.maeR;
   if (hitTP >= targetLevel) {
@@ -484,14 +560,16 @@ export function resolveEffectiveRForExitModel(
       setup.tp2TimeMs,
       setup.tp3TimeMs,
       setup.tp4TimeMs,
+      setup.tp5TimeMs ?? 0,
+      setup.tp6TimeMs ?? 0,
     ];
     const tpTs =
       modeRes?.tpTimes?.[targetLevel - 1] || tpTimes[targetLevel - 1] || 0;
     return {
-      effectiveR: targetLevel,
+      effectiveR: targetR,
       hitTP,
       riskPips,
-      outcomeLabel: `Win_1:${targetLevel}`,
+      outcomeLabel: `Win_1:${targetR}`,
       maeR: modeRes?.maeBeforeTp?.[targetLevel - 1] ?? 0,
       effectiveIsClosed: true,
       effectiveExitTimeMs: tpTs > setup.entryTimeMs ? tpTs : baseExitMs,
@@ -696,6 +774,9 @@ export function computePortfolioSimulation(
       const pointEquityDdMoney = r2(eDd);
       const pointEquityDdPct = r1(ePct);
       const pointMaeR = r2(Math.max(0, resolved.maeR));
+      const modeRes = s.slModes?.[resolvedMode];
+      const rawHitTP = modeRes ? modeRes.hitTP : s.hitTP ?? 0;
+      const mfeR = r2(Math.max(0, modeRes?.mfeR ?? s.mfeR ?? tpLevelToR(rawHitTP)));
       const evTrade: EvaluatedMoneyTrade = {
         setup: s,
         effectiveR: isTradeClosed ? r2(resolved.effectiveR) : 0,
@@ -706,6 +787,8 @@ export function computePortfolioSimulation(
         netMoney,
         isWin,
         hitTP: resolved.hitTP,
+        rawHitTP,
+        mfeR,
         outcomeLabel: resolved.outcomeLabel,
         isClosed: isTradeClosed,
         exitTimeMs: isTradeClosed ? resolved.effectiveExitTimeMs : 0,
@@ -822,6 +905,10 @@ export function buildPatternKingsLeaderboard(
     let tp2 = 0;
     let tp3 = 0;
     let tp4 = 0;
+    let tp5 = 0;
+    let tp6 = 0;
+    let sumMfeR = 0;
+    let maxMfeR = 0;
     let netR = 0;
     let netMoney = 0;
     let gp = 0;
@@ -833,10 +920,16 @@ export function buildPatternKingsLeaderboard(
     for (const it of grp.items) {
       if (it.effectiveR > 0) wins++;
       else if (it.effectiveR < 0) losses++;
-      if (it.hitTP >= 1) tp1++;
-      if (it.hitTP >= 2) tp2++;
-      if (it.hitTP >= 3) tp3++;
-      if (it.hitTP >= 4) tp4++;
+      const h = it.rawHitTP ?? it.hitTP;
+      if (h >= 1) tp1++;
+      if (h >= 2) tp2++;
+      if (h >= 3) tp3++;
+      if (h >= 4) tp4++;
+      if (h >= 5) tp5++;
+      if (h >= 6) tp6++;
+      const mfe = it.mfeR ?? it.setup.mfeR ?? tpLevelToR(h);
+      sumMfeR += mfe;
+      if (mfe > maxMfeR) maxMfeR = mfe;
       netR += it.effectiveR;
       netMoney += it.netMoney;
       if (it.netMoney >= 0) gp += it.netMoney;
@@ -873,6 +966,10 @@ export function buildPatternKingsLeaderboard(
       tp2Hits: tp2,
       tp3Hits: tp3,
       tp4Hits: tp4,
+      tp5Hits: tp5,
+      tp6Hits: tp6,
+      avgMfeR: total > 0 ? r2(sumMfeR / total) : 0,
+      maxMfeR: r2(maxMfeR),
       netR: Number(netR.toFixed(2)),
       netMoney: Number(netMoney.toFixed(2)),
       profitFactor: pf,

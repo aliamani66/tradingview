@@ -124,7 +124,10 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
               <th onClick={() => onToggleSort('winRate')} className="text-center cursor-pointer hover:text-white">
                 وین‌ریت{sortArrow('winRate')}
               </th>
-              <th className="text-center">TP1 / TP2 / TP3 / TP4</th>
+              <th className="text-center">TP1 / TP2 / TP3 / TP4 / TP5 / TP6</th>
+              <th onClick={() => onToggleSort('avgMfeR')} className="text-center cursor-pointer hover:text-white">
+                اوج حرکت (MFE){sortArrow('avgMfeR')}
+              </th>
               <th onClick={() => onToggleSort('profitFactor')} className="text-center cursor-pointer hover:text-white">
                 پرافیت فاکتور{sortArrow('profitFactor')}
               </th>
@@ -170,7 +173,14 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
                     {r.winRate}%
                   </td>
                   <td dir="ltr" className="text-center fp-num text-slate-300 text-[11px]">
-                    {r.tp1Hits} / {r.tp2Hits} / {r.tp3Hits} / {r.tp4Hits}
+                    {r.tp1Hits} / {r.tp2Hits} / {r.tp3Hits} / {r.tp4Hits} /{' '}
+                    <span className="text-violet-300 font-semibold">{r.tp5Hits}</span> /{' '}
+                    <span className="text-fuchsia-300 font-bold">{r.tp6Hits}</span>
+                  </td>
+                  <td dir="ltr" className="text-center fp-num text-[11px] whitespace-nowrap">
+                    <span className="text-amber-300">Ø {r.avgMfeR.toFixed(2)}R</span>
+                    <span className="text-slate-600"> · </span>
+                    <span className="text-fuchsia-300 font-bold">Max {r.maxMfeR.toFixed(1)}R</span>
                   </td>
                   <td dir="ltr" className="text-center fp-num font-bold text-sky-400">
                     {r.profitFactor}
