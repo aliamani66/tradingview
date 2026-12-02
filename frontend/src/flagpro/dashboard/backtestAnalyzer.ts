@@ -537,8 +537,26 @@ export interface OptimizerProfile {
   oosConsistent: boolean;
   last30Pf: number | null;
   last30NetMoney: number;
+  /** Number of trades in the last 30% of the time range (0 = the stability test could not run). */
+  last30Trades: number;
   /** Floating drawdown reached 100%: with this lot the account would be wiped. Never auto-applied. */
   accountWiped?: boolean;
+}
+
+/**
+ * Stability points (0..10) of the last-30% test. 10 = no time range at all (nothing to test, all trades at one moment),
+ * otherwise points need at least 3 trades in the last 30%: 10 when clearly profitable (PF >= 1.05), 5 when not losing.
+ */
+function oosStabilityPoints(
+  noTimeRange: boolean,
+  lastCnt: number,
+  lastNet: number,
+  last30Pf: number | null
+): number {
+  if (noTimeRange) return 10;
+  if (lastCnt < 3) return 0;
+  if (lastNet > 0 && (last30Pf ?? 0) >= 1.05) return 10;
+  return lastNet >= 0 ? 5 : 0;
 }
 
 const CANONICAL_TF_ORDER: Record<string, number> = {
@@ -805,6 +823,7 @@ export function extractTopStrategies(params: {
     prelimScore: number;
     last30Pf: number | null;
     last30NetMoney: number;
+    last30Trades: number;
     oosConsistent: boolean;
   }
 
@@ -1176,21 +1195,15 @@ export function extractTopStrategies(params: {
                   : lastGp > 0
                   ? 99.9
                   : 0;
+              // O-03: without at least 3 trades in the last 30% the strategy is untested, not "stable".
               const oosConsistent =
                 splitAtMs === undefined
                   ? true
-                  : lastCnt >= 3
-                  ? (last30Pf ?? 0) >= 1.0 && lastNet > 0
-                  : lastNet >= 0;
+                  : lastCnt >= 3 && lastNet > 0 && (last30Pf ?? 0) >= 1.0;
 
               const wrScore = Math.max(0, Math.min(1, (wr - 35) / 50)) * 20;
               const pfScore = Math.max(0, Math.min(1, (Math.min(pf, 4.0) - 1.0) / 3.0)) * 15;
-              const oosScore =
-                splitAtMs === undefined || (lastNet > 0 && (last30Pf ?? 0) >= 1.05)
-                  ? 10
-                  : lastNet >= 0
-                  ? 5
-                  : 0;
+              const oosScore = oosStabilityPoints(splitAtMs === undefined, lastCnt, lastNet, last30Pf);
               const retRatio = net / Math.max(startBal * 0.05, gl * 0.25 + startBal * 0.05);
               const prelimScore =
                 Math.log1p(net) * 6 + Math.min(10, retRatio) * 2.5 + wrScore + pfScore + oosScore;
@@ -1243,6 +1256,7 @@ export function extractTopStrategies(params: {
                 prelimScore,
                 last30Pf,
                 last30NetMoney: Number(lastNet.toFixed(2)),
+                last30Trades: lastCnt,
                 oosConsistent,
               };
 
@@ -1418,13 +1432,12 @@ export function extractTopStrategies(params: {
       Math.max(0, Math.min(1, (sim.kpis.winRate - 35) / 50)) * 20;
     const pfNorm =
       Math.max(0, Math.min(1, (Math.min(sim.kpis.profitFactor, 4.0) - 1.0) / 3.0)) * 15;
-    const oosBonus =
-      splitAtMs === undefined ||
-      (cand.last30NetMoney > 0 && (cand.last30Pf ?? 0) >= 1.05)
-        ? 10
-        : cand.last30NetMoney >= 0
-        ? 5
-        : 0;
+    const oosBonus = oosStabilityPoints(
+      splitAtMs === undefined,
+      cand.last30Trades,
+      cand.last30NetMoney,
+      cand.last30Pf
+    );
     const compositeScore = Number(
       (profitNorm + returnToDdNorm + winRateNorm + pfNorm + oosBonus).toFixed(1)
     );
@@ -1464,6 +1477,7 @@ export function extractTopStrategies(params: {
       oosConsistent: cand.oosConsistent,
       last30Pf: cand.last30Pf,
       last30NetMoney: cand.last30NetMoney,
+      last30Trades: cand.last30Trades,
       ...(e.accountWiped ? { accountWiped: true } : {}),
     };
   });

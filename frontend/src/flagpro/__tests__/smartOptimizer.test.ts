@@ -573,3 +573,86 @@ describe('smartOptimizer — O-01 / O-06 stage-2 funnel', () => {
     expect(top.length).toBeGreaterThanOrEqual(20);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// O-03 / O-04 / O-02: last-30% stability test
+// ---------------------------------------------------------------------------------------------
+const DAY = 86_400_000;
+const allModesOf = (f: (m: StopLossMode) => SingleSlModeOutcome) => ({
+  fixed_pips: f('fixed_pips'),
+  atr_buffer: f('atr_buffer'),
+  pure_atr: f('pure_atr'),
+  box_percent: f('box_percent'),
+});
+const dayTrade = (
+  id: string,
+  day: number,
+  hitTP: number,
+  opts: { tfTag?: 'M5' | 'M15'; isBuy?: boolean; nodeTypeKey?: string; hour?: number } = {}
+): SimulatedTradeSetup => {
+  const entry = Date.UTC(2026, 5, 1, opts.hour ?? 13, 0, 0) + day * DAY;
+  return makeSetup({
+    id,
+    tfTag: opts.tfTag ?? 'M5',
+    isBuy: opts.isBuy ?? true,
+    nodeTypeKey: opts.nodeTypeKey,
+    entryTimeMs: entry,
+    slModes: allModesOf((m) => makeSlMode(m, hitTP, true, entry + 300_000, 10, hitTP > 0 ? 0.1 : 1)),
+  });
+};
+
+describe('smartOptimizer — O-03 no trades in the last 30% is not "stable"', () => {
+  it('a profitable strategy with no trades in the last 30% is untested: not consistent, last30Trades 0, no stability points', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 20; i++) setups.push(dayTrade(`a_${i}`, i, 2, { nodeTypeKey: 'M5 Origin(H4) BU' }));
+    // one unrelated trade far in the future only stretches the time range (it belongs to another zone)
+    setups.push(dayTrade('b_0', 40, 0, { tfTag: 'M15', isBuy: false, nodeTypeKey: 'M15 DP(H4) BE' }));
+    const top = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    expect(top.length).toBeGreaterThan(0);
+    const aOnly = top.filter((r) => r.selectedZoneKeys.join(',') === 'M5 Origin(H4) BU');
+    expect(aOnly.length).toBeGreaterThan(0);
+    for (const row of top) {
+      expect(row.oosConsistent).toBe(false);
+    }
+    for (const row of aOnly) {
+      expect(row.last30Trades).toBe(0);
+      expect(row.last30Pf).toBeNull();
+    }
+    // 100% win rate, PF 99.9 and the best profit would reach 100 only with the 10 stability points
+    expect(Math.max(...top.map((r) => r.compositeScore))).toBeLessThanOrEqual(90);
+  });
+
+  it('enough profitable trades in the last 30% still count as consistent (10 points)', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 50; i++) setups.push(dayTrade(`c_${i}`, i, 2, { nodeTypeKey: 'M5 Origin(H4) BU' }));
+    const top = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    expect(top.length).toBeGreaterThan(0);
+    expect(top[0].oosConsistent).toBe(true);
+    expect(top[0].last30Trades).toBeGreaterThanOrEqual(3);
+    expect(top[0].compositeScore).toBeGreaterThan(90);
+  });
+
+  it('data without a time range (all trades at one moment) keeps the full 10 points and consistent = true', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 5; i++) setups.push(dayTrade(`s_${i}`, 0, 2, { nodeTypeKey: 'M5 Origin(H4) BU' }));
+    const top = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    expect(top.length).toBeGreaterThan(0);
+    for (const row of top) expect(row.oosConsistent).toBe(true);
+    expect(top[0].compositeScore).toBeGreaterThan(90);
+  });
+});

@@ -700,8 +700,13 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                         </td>
                         <td dir="ltr" className="text-center fp-num text-[10.5px]">
                           <span className={`fp-badge ${prof.oosConsistent ? 'fp-badge-profit' : 'fp-badge-warn'}`}>
-                            PF {prof.last30Pf ?? '—'}
+                            PF {prof.last30Pf ?? '—'} · {prof.last30Trades} معامله
                           </span>
+                          {prof.last30Trades < 3 && (
+                            <span className="block text-amber-300 whitespace-nowrap">
+                              آزمون‌نشده (معاملهٔ کافی در ۳۰٪ آخر نیست)
+                            </span>
+                          )}
                         </td>
                         <td className="text-center">
                           <button
