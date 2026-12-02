@@ -85,9 +85,11 @@ class BacktestImportService:
         cache_service: Any,
         day_fetcher: Optional[DayFetcher] = None,
         yahoo_fetcher: Optional[YahooFetcher] = None,
+        mt5_service: Any = None,
     ) -> None:
         self.store = store
         self.cache = cache_service
+        self.mt5 = mt5_service
         self._day_fetcher: DayFetcher = day_fetcher or (
             lambda client, sem, base_url, instrument, day: fetch_dukascopy_day(
                 client, sem, base_url, instrument, day,
@@ -289,24 +291,12 @@ class BacktestImportService:
             self._finish(message=self._summary(total, bars_total, failed, "day"))
 
     async def _run_local_hcc(self, sym: str, days: List[dt.date]) -> None:
-        entries = discover_local_mt5_hcc_sources().get(sym)
-        if not entries:
+        entries = discover_local_mt5_hcc_sources().get(sym) or []
+        mt5_live_ok = bool(self.mt5 is not None and getattr(self.mt5, "connected", False))
+        if not entries and not mt5_live_ok:
             self._finish(error=f"No local MT5 .hcc history found on disk for {sym}.")
             return
         meta = DUKASCOPY_INSTRUMENTS[sym]
-        self._update(message=f"[{sym}] Reading local MT5 .hcc cache...")
-        decoded = await asyncio.to_thread(
-            decode_mt5_hcc_files_for_symbol,
-            entries[0]["files"],
-            days[0].year,
-            days[-1].year,
-            int(meta["digits"]),
-            int(meta["spread"]),
-        )
-        if not decoded:
-            self._finish(error=f"No usable 1m bars decoded from local .hcc files for {sym}.")
-            return
-        ts_ms, opens, highs, lows, closes, vols, _spreads = decoded
         lo_ms = int(
             dt.datetime.combine(days[0], dt.time.min, tzinfo=dt.timezone.utc).timestamp() * 1000
         )
@@ -315,28 +305,91 @@ class BacktestImportService:
                 days[-1] + dt.timedelta(days=1), dt.time.min, tzinfo=dt.timezone.utc
             ).timestamp() * 1000
         )
-        bars_total = 0
-        total = len(ts_ms)
-        for i in range(0, total, STORE_CHUNK_BARS):
-            if self._cancel_requested:
-                break
-            chunk = [
-                {"timestamp": ts_ms[j], "open": opens[j], "high": highs[j], "low": lows[j],
-                 "close": closes[j], "volume": vols[j]}
-                for j in range(i, min(i + STORE_CHUNK_BARS, total))
-                if lo_ms <= ts_ms[j] < hi_ms
-            ]
-            bars_total += await self._store_bars(sym, chunk)
-            self._update(
-                bars_imported=bars_total,
-                completed_days=min(len(days), len(days) * (i + STORE_CHUNK_BARS) // max(1, total)),
-                progress_pct=round(min(i + STORE_CHUNK_BARS, total) / max(1, total) * 99.0, 1),
+
+        bars_hcc = 0
+        bars_live = 0
+        hcc_max_ts = 0
+
+        if entries:
+            self._update(message=f"[{sym}] Reading local MT5 .hcc cache...")
+            decoded = await asyncio.to_thread(
+                decode_mt5_hcc_files_for_symbol,
+                entries[0]["files"],
+                days[0].year,
+                days[-1].year,
+                int(meta["digits"]),
+                int(meta["spread"]),
             )
+            if decoded:
+                ts_ms, opens, highs, lows, closes, vols, _spreads = decoded
+                total = len(ts_ms)
+                for i in range(0, total, STORE_CHUNK_BARS):
+                    if self._cancel_requested:
+                        break
+                    chunk = [
+                        {"timestamp": ts_ms[j], "open": opens[j], "high": highs[j], "low": lows[j],
+                         "close": closes[j], "volume": vols[j]}
+                        for j in range(i, min(i + STORE_CHUNK_BARS, total))
+                        if lo_ms <= ts_ms[j] < hi_ms
+                    ]
+                    if chunk:
+                        hcc_max_ts = max(hcc_max_ts, max(b["timestamp"] for b in chunk))
+                    bars_hcc += await self._store_bars(sym, chunk)
+                    self._update(
+                        bars_imported=bars_hcc,
+                        completed_days=min(len(days), len(days) * (i + STORE_CHUNK_BARS) // max(1, total)),
+                        progress_pct=round(min(i + STORE_CHUNK_BARS, total) / max(1, total) * (70.0 if mt5_live_ok else 99.0), 1),
+                    )
+            elif not mt5_live_ok:
+                self._finish(error=f"No usable 1m bars decoded from local .hcc files for {sym}.")
+                return
+
+        if mt5_live_ok and not self._cancel_requested:
+            live_from_ms = max(lo_ms, hcc_max_ts + MINUTE_MS) if hcc_max_ts > 0 else lo_ms
+            if live_from_ms < hi_ms:
+                self._update(message=f"[{sym}] Syncing recent 1m bars from live MT5 terminal...")
+                chunk_span_ms = 14 * 86_400_000
+                pad_ms = 8 * 3_600_000
+                cur = live_from_ms
+                total_span = max(1, hi_ms - live_from_ms)
+                while cur < hi_ms and not self._cancel_requested:
+                    if not getattr(self.mt5, "connected", False):
+                        break
+                    chunk_end = min(hi_ms, cur + chunk_span_ms)
+                    raw = await asyncio.to_thread(
+                        self.mt5.fetch_candles_range,
+                        sym,
+                        "1m",
+                        max(0, cur - pad_ms),
+                        chunk_end + pad_ms,
+                    )
+                    filtered = [b for b in (raw or []) if cur <= int(b.get("timestamp", 0)) < chunk_end]
+                    if filtered:
+                        bars_live += await self._store_bars(sym, filtered)
+                    done_ratio = (chunk_end - live_from_ms) / total_span
+                    base_pct = 70.0 if entries else 0.0
+                    self._update(
+                        bars_imported=bars_hcc + bars_live,
+                        completed_days=min(len(days), max(1, int(len(days) * (base_pct + done_ratio * (99.0 - base_pct)) / 99.0))),
+                        progress_pct=round(base_pct + done_ratio * (99.0 - base_pct), 1),
+                    )
+                    cur = chunk_end
+
+        bars_total = bars_hcc + bars_live
         if self._cancel_requested:
             self._finish(message=f"Cancelled; {bars_total:,} bars kept.")
             return
+        if bars_total == 0 and not entries and mt5_live_ok:
+            self._finish(error=f"No 1m bars returned by local .hcc or live MT5 for {sym} in range.")
+            return
         self._update(completed_days=len(days))
-        self._finish(message=f"Imported {bars_total:,} 1m bars from local MT5 .hcc history.")
+        if bars_live > 0 and bars_hcc > 0:
+            msg = f"Imported {bars_total:,} 1m bars ({bars_hcc:,} local .hcc + {bars_live:,} live MT5)."
+        elif bars_live > 0:
+            msg = f"Imported {bars_total:,} 1m bars from live MT5 terminal."
+        else:
+            msg = f"Imported {bars_total:,} 1m bars from local MT5 .hcc history."
+        self._finish(message=msg)
 
     async def _run_yahoo(self, sym: str, days: List[dt.date], proxy: str) -> None:
         meta = DUKASCOPY_INSTRUMENTS[sym]

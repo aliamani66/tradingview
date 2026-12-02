@@ -11,10 +11,10 @@ import { FlagProSettings } from '../types';
 
 const DAY_MS = 86_400_000;
 const MIN_RUN_SPAN_MS = 7 * DAY_MS;
-const THREE_MONTHS_MS = 90 * DAY_MS;
+const TWO_MONTHS_MS = 60 * DAY_MS;
 
 /**
- * Picks the latest up-to-3-month run range inside `cov` that leaves `DEFAULT_WARMUP_MS`
+ * Picks the latest up-to-2-month run range inside `cov` that leaves `DEFAULT_WARMUP_MS`
  * of stored data before `fromMs` and `DEFAULT_RUNOFF_MS` after `toMs`.
  * Returns `null` when coverage is shorter than `warmup + 1 week + runoff`.
  */
@@ -36,7 +36,7 @@ export function defaultRunRange(
   // before `earliestFromMs` or after `latestToMs`
   const toMs = Math.floor(latestToMs / DAY_MS) * DAY_MS;
   const minFromDayMs = Math.ceil(earliestFromMs / DAY_MS) * DAY_MS;
-  const targetFrom = Math.max(minFromDayMs, toMs - THREE_MONTHS_MS);
+  const targetFrom = Math.max(minFromDayMs, toMs - TWO_MONTHS_MS);
   const fromMs = Math.ceil(targetFrom / DAY_MS) * DAY_MS;
 
   if (toMs - fromMs < MIN_RUN_SPAN_MS) return null;

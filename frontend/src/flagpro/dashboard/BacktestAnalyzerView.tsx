@@ -19,6 +19,7 @@ import {
 } from './analyticsEngine';
 import {
   analyzeBacktestRun,
+  countOptimizerCombinations,
   extractTopStrategies,
   filterTradesForAnalyzer,
   loadAnalyzerRules,
@@ -98,6 +99,11 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   const effectiveRawSetups = useMemo(
     () => rawSetups ?? trades.map((t) => t.setup),
     [rawSetups, trades]
+  );
+
+  const optimizerGridCount = useMemo(
+    () => countOptimizerCombinations(effectiveRawSetups, excludeH4Plus),
+    [effectiveRawSetups, excludeH4Plus]
   );
 
   // Interactive What-If Filters (Timeframes, Hours UTC, Direction, Specific Zones)
@@ -309,7 +315,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   const applySmartPreset = (opts?: { applyFilter?: boolean; notifyUser?: boolean }) => {
     const applyFilter = opts?.applyFilter ?? true;
     const notifyUser = opts?.notifyUser ?? true;
-    // 1. Run deterministic 43,200-combination grid search independent of current UI exit/SL selection
+    // 1. Run deterministic multi-dimensional grid search independent of current UI exit/SL selection
     const profiles = extractTopStrategies({
       rawSetups: effectiveRawSetups,
       moneyCfg,
@@ -562,7 +568,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="text-[13.5px] font-extrabold text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>۲۰ استراتژی برتر استخراج‌شده (جستجوی قطعی ۴۳٬۲۰۰ ترکیب — با کلیک روی هر ردیف، پارامترها یکجا اعمال می‌شوند)</span>
+              <span>۲۰ استراتژی برتر استخراج‌شده (جستجوی قطعی {optimizerGridCount.toLocaleString('fa-IR')} ترکیب — با کلیک روی هر ردیف، پارامترها یکجا اعمال می‌شوند)</span>
             </div>
             <label className="flex items-center gap-2 text-[11.5px] px-2.5 py-1 rounded-lg bg-[#060911] border border-slate-700/70">
               <span className="text-slate-300">حداکثر افت شناور مجاز:</span>

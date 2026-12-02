@@ -60,7 +60,7 @@ from backtest_store import BacktestStore
 news_service = NewsService(cache_service=cache_service)
 dukascopy_service = DukascopyService(cache_service=cache_service)
 backtest_store = BacktestStore()
-backtest_import_service = BacktestImportService(backtest_store, cache_service)
+backtest_import_service = BacktestImportService(backtest_store, cache_service, mt5_service=mt5_service)
 backtest_api.configure(backtest_store, backtest_import_service)
 
 logging.basicConfig(

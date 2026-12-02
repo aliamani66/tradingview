@@ -170,22 +170,23 @@ export const EquityCurveCanvas: React.FC<EquityCurveCanvasProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // Underwater Drawdown Bars (Floating Intra-Trade + Realized Balance DD)
+      // Underwater Drawdown Bars (Floating Intra-Trade = Orange, Realized Balance DD = Sky Blue)
       if (includeFloating) {
         const barW = Math.max(2, Math.min(10, plotW / primary.length - 1));
+        const balBarW = Math.max(1.2, barW * 0.55);
         for (let i = 1; i < primary.length; i++) {
           const p = primary[i];
           const x = toX(i, primary.length);
           const eqDd = p.equityDdMoney ?? p.ddMoney;
           if (eqDd > 0) {
             const eqDdH = Math.min(plotH * 0.28, (eqDd / maxDd) * (plotH * 0.24));
-            ctx.fillStyle = 'rgba(251, 146, 60, 0.45)';
+            ctx.fillStyle = 'rgba(251, 146, 60, 0.5)';
             ctx.fillRect(x - barW / 2, padT + plotH - eqDdH, barW, eqDdH);
           }
           if (p.ddMoney > 0) {
             const ddH = Math.min(plotH * 0.28, (p.ddMoney / maxDd) * (plotH * 0.24));
-            ctx.fillStyle = 'rgba(239, 68, 68, 0.65)';
-            ctx.fillRect(x - barW / 2, padT + plotH - ddH, barW, ddH);
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+            ctx.fillRect(x - balBarW / 2, padT + plotH - ddH, balBarW, ddH);
           }
         }
 
@@ -475,7 +476,10 @@ export const EquityCurveCanvas: React.FC<EquityCurveCanvasProps> = ({
               <div className="flex justify-between text-slate-400 text-[10.5px]">
                 <span>دراوداون کل (شناور / بالانس):</span>
                 <span dir="ltr" className="text-slate-200">
-                  -{hoveredPoint.equityDdPct ?? hoveredPoint.ddPct}% / -{hoveredPoint.ddPct}% | {hoveredPoint.concurrentOpen} باز
+                  <span className="text-orange-300 font-semibold">-{hoveredPoint.equityDdPct ?? hoveredPoint.ddPct}%</span>
+                  {' / '}
+                  <span className="text-sky-300 font-semibold">-{hoveredPoint.ddPct}%</span>
+                  {` | ${hoveredPoint.concurrentOpen} باز`}
                 </span>
               </div>
             </>
@@ -501,8 +505,12 @@ export const EquityCurveCanvas: React.FC<EquityCurveCanvasProps> = ({
             <span>سقف حساب (HWM)</span>
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="inline-block w-2.5 h-2.5 rounded-sm bg-orange-400/70 border border-rose-500/80" />
-            <span>میله دراوداون شناور (نارنجی) / بالانس (قرمز)</span>
+            <span className="inline-block w-2.5 h-2.5 rounded-sm bg-orange-400/75" />
+            <span>میله دراوداون شناور (نارنجی)</span>
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#38bdf8]" />
+            <span>میله دراوداون بالانس (آبی)</span>
           </span>
         </div>
       )}

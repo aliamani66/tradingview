@@ -545,6 +545,37 @@ const CANONICAL_TF_ORDER: Record<string, number> = {
   W1: 7,
 };
 
+const MACRO_TF_SET = new Set(['H4', 'D1', 'W1']);
+
+const OPTIMIZER_ZONE_TIERS = [
+  { label: 'همه نواحی سودده (PF ≥ 1.0)', minPf: 1.0, minWr: 0 },
+  { label: 'نواحی منتخب (PF ≥ 1.25 و WR ≥ 45%)', minPf: 1.25, minWr: 45 },
+  { label: 'نواحی قوی (PF ≥ 1.50 و WR ≥ 52%)', minPf: 1.5, minWr: 52 },
+  { label: 'نواحی نخبه (PF ≥ 1.80 و WR ≥ 58%)', minPf: 1.8, minWr: 58 },
+] as const;
+
+export function countOptimizerCombinations(
+  rawSetups: SimulatedTradeSetup[],
+  excludeH4AndAbove: boolean
+): number {
+  const tfSet = new Set<string>();
+  for (const s of rawSetups) {
+    const tf = s.tfTag || 'M5';
+    if (!excludeH4AndAbove || !MACRO_TF_SET.has(tf)) tfSet.add(tf);
+  }
+  const tfCount = tfSet.size;
+  if (tfCount === 0) return 0;
+  const maxTfMask = (1 << tfCount) - 1;
+  return (
+    STOP_LOSS_MODES_ORDER.length *
+    EXIT_STRATEGY_MODELS.length *
+    MARKET_SESSION_PRESETS.length *
+    maxTfMask *
+    3 *
+    OPTIMIZER_ZONE_TIERS.length
+  );
+}
+
 export function extractTopStrategies(params: {
   rawSetups: SimulatedTradeSetup[];
   moneyCfg: DashboardMoneyConfig;
@@ -562,10 +593,9 @@ export function extractTopStrategies(params: {
     topN = 20,
   } = params;
 
-  const macroTfs = new Set(['H4', 'D1', 'W1']);
   const pool = (
     excludeH4AndAbove
-      ? rawSetups.filter((s) => !macroTfs.has(s.tfTag || ''))
+      ? rawSetups.filter((s) => !MACRO_TF_SET.has(s.tfTag || ''))
       : [...rawSetups]
   ).sort(
     (a, b) =>
@@ -659,14 +689,9 @@ export function extractTopStrategies(params: {
 
   const Z = zoneKeys.length;
   const sessCount = MARKET_SESSION_PRESETS.length;
-  const zoneTiers = [
-    { label: 'همه نواحی سودده (PF ≥ 1.0)', minPf: 1.0, minWr: 0 },
-    { label: 'نواحی منتخب (PF ≥ 1.25 و WR ≥ 45%)', minPf: 1.25, minWr: 45 },
-    { label: 'نواحی قوی (PF ≥ 1.50 و WR ≥ 52%)', minPf: 1.5, minWr: 52 },
-    { label: 'نواحی نخبه (PF ≥ 1.80 و WR ≥ 58%)', minPf: 1.8, minWr: 58 },
-  ];
+  const zoneTiers = OPTIMIZER_ZONE_TIERS;
 
-  // Precomputed per-slMode arrays (avoids calling resolveEffectiveRForExitModel 40*N times with object allocations!)
+  // Precomputed per-slMode arrays (avoids calling resolveEffectiveRForExitModel SL*Exit*N times with object allocations!)
   const slRiskMoneyArr = new Float64Array(N);
   const slHitTpArr = new Uint8Array(N);
   const slIsClosedArr = new Uint8Array(N);

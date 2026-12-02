@@ -83,7 +83,8 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
   const [importSource, setImportSource] = useState<'dukascopy' | 'local_hcc'>('dukascopy');
   const [importStartDate, setImportStartDate] = useState<string>(() => {
     const now = Date.now();
-    return toUtcDateStr(now - 185 * 86_400_000);
+    // 60d (2 months backtest) + 56d (8w warmup) + 5d (runoff) + weekend margin
+    return toUtcDateStr(now - 130 * 86_400_000);
   });
   const [importEndDate, setImportEndDate] = useState<string>(() =>
     toUtcDateStr(Date.now() - 86_400_000),
@@ -196,7 +197,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
     const base = loadStoredSettings();
     return buildRunSpec({
       symbol,
-      fromMs: fromMs || Date.now() - 30 * 86_400_000,
+      fromMs: fromMs || Date.now() - 60 * 86_400_000,
       toMs: toMs || Date.now(),
       stepSec,
       spreadPips,
@@ -385,7 +386,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
                 className="fp-select w-full px-2.5 py-1.5 font-semibold"
               >
                 <option value="dukascopy">Dukascopy (دانلود آنلاین)</option>
-                <option value="local_hcc">فایل‌های MT5 محلی (.hcc)</option>
+                <option value="local_hcc">MT5 محلی (.hcc) + ترمینال زنده MT5</option>
               </select>
             </label>
 
@@ -495,7 +496,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
 
           {coverage.bars <= 0 ? (
             <div className="p-4 rounded-lg bg-[#060911] border border-amber-500/30 text-amber-300 text-[12px]">
-              هنوز هیچ کندل ۱ دقیقه‌ای برای <b>{symbol}</b> در مخزن بک‌تست وارد نشده است. ابتدا از بخش سمت راست تاریخچه (حداقل ۳ تا ۶ ماه) را وارد کنید.
+              هنوز هیچ کندل ۱ دقیقه‌ای برای <b>{symbol}</b> در مخزن بک‌تست وارد نشده است. ابتدا از بخش سمت راست تاریخچه (حدود ۴ تا ۶ ماه برای پوشش ۲ ماه بک‌تست + ۸ هفته گرم‌شدن) را وارد کنید.
             </div>
           ) : (
             <div className="space-y-3">

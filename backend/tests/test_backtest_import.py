@@ -198,6 +198,54 @@ def test_local_hcc_imports_range_into_store(store, cache, monkeypatch):
     assert chart_rows(cache, "XAUUSD") == 0
 
 
+def test_local_hcc_supplements_newer_bars_from_connected_mt5(store, cache, monkeypatch):
+    import backtest_import_service as mod
+
+    d1 = day_start_ms(dt.date(2024, 1, 2))
+    d2 = day_start_ms(dt.date(2024, 1, 5))
+    monkeypatch.setattr(
+        mod, "discover_local_mt5_hcc_sources",
+        lambda: {"XAUUSD": [{"server": "S", "raw_symbol": "XAUUSD", "files": ["x.hcc"]}]},
+    )
+    monkeypatch.setattr(
+        mod, "decode_mt5_hcc_files_for_symbol",
+        lambda files, y0, y1, digits, spread: (
+            [d1], [1.0], [2.0], [0.5], [1.5], [5.0], [3],
+        ),
+    )
+
+    class FakeMt5:
+        connected = True
+
+        def fetch_candles_range(self, symbol, tf, start_ms, end_ms):
+            return [bar(d1), bar(d2), bar(d2 + 60_000)]
+
+    svc = make_service(store, cache, mt5_service=FakeMt5())
+    svc.start("XAUUSD", "2024-01-02", "2024-01-06", source="local_hcc")
+    st = wait_done(svc)
+    assert st["error"] == ""
+    assert store.data_range("XAUUSD")["bars"] == 3
+    assert "live MT5" in st["message"]
+
+
+def test_local_hcc_ignores_disconnected_mt5_to_avoid_mock_candles(store, cache, monkeypatch):
+    import backtest_import_service as mod
+
+    monkeypatch.setattr(mod, "discover_local_mt5_hcc_sources", lambda: {})
+
+    class DisconnectedMt5:
+        connected = False
+
+        def fetch_candles_range(self, symbol, tf, start_ms, end_ms):
+            raise AssertionError("must not call fetch_candles_range when disconnected")
+
+    svc = make_service(store, cache, mt5_service=DisconnectedMt5())
+    svc.start("XAUUSD", "2024-01-02", "2024-01-03", source="local_hcc")
+    st = wait_done(svc)
+    assert st["error"] != ""
+    assert store.data_range("XAUUSD")["bars"] == 0
+
+
 # ---- yahoo source ----
 
 def test_yahoo_imports_only_into_store(store, cache):

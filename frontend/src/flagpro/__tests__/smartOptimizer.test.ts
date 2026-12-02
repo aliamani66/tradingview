@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { DashboardMoneyConfig } from '../dashboard/analyticsEngine';
-import { extractTopStrategies } from '../dashboard/backtestAnalyzer';
+import {
+  DashboardMoneyConfig,
+  EXIT_STRATEGY_MODELS,
+} from '../dashboard/analyticsEngine';
+import {
+  countOptimizerCombinations,
+  extractTopStrategies,
+  MARKET_SESSION_PRESETS,
+} from '../dashboard/backtestAnalyzer';
 import {
   SimulatedTradeSetup,
   SingleSlModeOutcome,
+  STOP_LOSS_MODES_ORDER,
   StopLossMode,
 } from '../types';
 
@@ -53,13 +61,13 @@ function makeSlMode(
 
 function makeSetup(opts: {
   id: string;
-  tfTag?: 'M1' | 'M5' | 'M15' | 'H1';
+  tfTag?: 'M1' | 'M5' | 'M15' | 'H1' | 'H4';
   nodeTypeKey?: string;
   isBuy?: boolean;
   entryTimeMs: number;
   slModes: Record<StopLossMode, SingleSlModeOutcome>;
 }): SimulatedTradeSetup {
-  const tfMap = { M1: '1m', M5: '5m', M15: '15m', H1: '1h' } as const;
+  const tfMap = { M1: '1m', M5: '5m', M15: '15m', H1: '1h', H4: '4h' } as const;
   const tfTag = opts.tfTag ?? 'M5';
   const tf = tfMap[tfTag];
   const active = opts.slModes.atr_buffer;
@@ -114,7 +122,7 @@ const BASE_MONEY_CFG: DashboardMoneyConfig = {
   slModeOverride: 'atr_buffer',
 };
 
-describe('smartOptimizer — deterministic 43,200-grid top-20 extractor', () => {
+describe('smartOptimizer — deterministic multi-dimensional grid top-20 extractor', () => {
   it('is 100% deterministic and completely independent of UI exitModel & slModeOverride', () => {
     const baseMs = Date.UTC(2026, 5, 1, 8, 0, 0);
     const setups: SimulatedTradeSetup[] = [];
@@ -270,5 +278,28 @@ describe('smartOptimizer — deterministic 43,200-grid top-20 extractor', () => 
     for (const row of capped) {
       expect(row.maxEquityDdPct).toBeLessThanOrEqual(15);
     }
+  });
+
+  it('computes dynamic grid combination count from SL, exit models, sessions, and active timeframes', () => {
+    const entry = Date.UTC(2026, 5, 1, 8, 0, 0);
+    const dummySlModes = {
+      fixed_pips: makeSlMode('fixed_pips', 2, true, entry + 60_000),
+      atr_buffer: makeSlMode('atr_buffer', 2, true, entry + 60_000),
+      pure_atr: makeSlMode('pure_atr', 2, true, entry + 60_000),
+      box_percent: makeSlMode('box_percent', 2, true, entry + 60_000),
+    };
+    const sample = (['M1', 'M5', 'M15', 'H1', 'H4'] as const).map((tf, idx) =>
+      makeSetup({ id: `tf_${tf}_${idx}`, tfTag: tf, entryTimeMs: entry, slModes: dummySlModes })
+    );
+    const perTfMask =
+      STOP_LOSS_MODES_ORDER.length *
+      EXIT_STRATEGY_MODELS.length *
+      MARKET_SESSION_PRESETS.length *
+      3 *
+      4;
+
+    expect(countOptimizerCombinations(sample, true)).toBe(perTfMask * ((1 << 4) - 1));
+    expect(countOptimizerCombinations(sample, false)).toBe(perTfMask * ((1 << 5) - 1));
+    expect(countOptimizerCombinations([], true)).toBe(0);
   });
 });

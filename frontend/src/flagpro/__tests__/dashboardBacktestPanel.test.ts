@@ -49,6 +49,7 @@ describe('backtestPanelLogic', () => {
     expect(r).not.toBeNull();
     expect(r!.fromMs).toBeGreaterThanOrEqual(firstMs + DEFAULT_WARMUP_MS);
     expect(r!.toMs).toBeLessThanOrEqual(lastMs + 60_000 - DEFAULT_RUNOFF_MS);
+    expect(r!.toMs - r!.fromMs).toBe(60 * DAY_MS);
   });
 
   it('defaultRunRange is null when coverage is shorter than warm-up + 1 week + run-off', () => {
