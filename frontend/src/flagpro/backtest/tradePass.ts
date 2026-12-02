@@ -5,7 +5,7 @@ import {
   FlagProTimeframe,
   SimulatedTradeSetup,
 } from '../types';
-import { buildHtfFromM1, HtfAlignment } from './htfBuilder';
+import { bucketStartMs, buildHtfFromM1, HtfAlignment } from './htfBuilder';
 import { NodeTimeline } from './nodeTimeline';
 import { BacktestRunSpec } from './runSettings';
 
@@ -67,7 +67,8 @@ function buildCausalAtrSeries(
   if (endExclusive <= 0) return [];
   const tfMs = FLAGPRO_TF_SECONDS[tf] * 1000;
   const lookbackBars = Math.max(30, atrPeriod + 16);
-  const windowStartMs = asOfMs - lookbackBars * tfMs;
+  // Start on a bucket boundary so the first ATR bar is a full bucket, not a partial one.
+  const windowStartMs = bucketStartMs(asOfMs - lookbackBars * tfMs, tf, alignment);
   const startIdx = lowerBoundM1(m1, windowStartMs, endExclusive);
   const slice = m1.slice(startIdx, endExclusive);
   return buildHtfFromM1(slice, tf, alignment);
@@ -99,10 +100,11 @@ export function simulateTimelineTrades(params: {
         interval.toMs !== null ? Math.min(interval.toMs, spec.toMs) : spec.toMs;
       if (searchEndTimeMs <= interval.fromMs) continue;
 
-      const atrCutMs = Math.max(
-        interval.fromMs,
-        interval.box.formationTimeMs > 0 ? interval.box.formationTimeMs : interval.box.t1Ms,
-      );
+      // The simulator reads ATR at the formation time, so the series is anchored on formation.
+      // formEndMs <= max(fromMs, formEndMs), so nothing after that causal cut is ever read.
+      const formEndMs =
+        interval.box.formationTimeMs > 0 ? interval.box.formationTimeMs : interval.box.t1Ms;
+      const atrCutMs = formEndMs;
       const atrSeries = buildCausalAtrSeries(
         m1,
         tl.tf,

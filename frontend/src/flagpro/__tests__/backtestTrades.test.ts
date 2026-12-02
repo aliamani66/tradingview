@@ -469,6 +469,64 @@ describe('tradePass simulateTimelineTrades', () => {
     expect(r1.map((t) => t.nodeKey)).toEqual(['5m|a_first|1', '5m|z_second|2']);
   });
 
+  describe('S-02 ATR window anchored on formation', () => {
+    const FORM_IDX = 120;
+    const LATE_IDX = FORM_IDX + 240; // interval starts 4h after formation
+    const TOUCH_IDX = LATE_IDX + 20;
+
+    // Calm bars (range 2) before formation, wild bars (range 18) after it.
+    function volatilityShiftSeries(): Candle[] {
+      const m1 = makeSeries(420);
+      for (let i = FORM_IDX; i < m1.length; i++) {
+        m1[i] = { ...m1[i], open: 2020, high: 2030, low: 2012, close: 2020 };
+      }
+      m1[TOUCH_IDX] = { ...m1[TOUCH_IDX], low: 2009.5 };
+      return m1;
+    }
+
+    function formationBox(): FlagBoxItem {
+      return makeBox({
+        t1Ms: BASE_TS + (FORM_IDX - 20) * M1_MS,
+        t2Ms: BASE_TS + (FORM_IDX + 20) * M1_MS,
+        formationTimeMs: BASE_TS + FORM_IDX * M1_MS,
+        confirmationTimeMs: BASE_TS + (FORM_IDX + 5) * M1_MS,
+        topPivotTimeMs: BASE_TS + (FORM_IDX - 5) * M1_MS,
+        bottomPivotTimeMs: BASE_TS + FORM_IDX * M1_MS,
+      });
+    }
+
+    function runWithFrom(fromIdx: number, m1: Candle[]) {
+      const tl: NodeTimeline = {
+        key: `5m|s02|${fromIdx}`,
+        tf: '5m',
+        intervals: [makeInterval(formationBox(), BASE_TS + fromIdx * M1_MS, null)],
+      };
+      const trades = simulateTimelineTrades({
+        timelines: [tl],
+        m1,
+        spec: makeSpec({ toMs: BASE_TS + 420 * M1_MS }),
+      });
+      expect(trades).toHaveLength(1);
+      return trades[0];
+    }
+
+    it('uses the ATR of the bars ending at formation, not bars after it', () => {
+      const m1 = volatilityShiftSeries();
+      const trade = runWithFrom(LATE_IDX, m1);
+      // Calm ATR = 2 -> buffer 2 * 0.5 = 1 -> SL = patternLow(2005) - 1 -> risk 2010 - 2004 = 6 = 60 pips.
+      expect(trade.slModes.atr_buffer.riskPips).toBeCloseTo(60, 6);
+    });
+
+    it('the stop of a node does not depend on when its interval starts', () => {
+      const m1 = volatilityShiftSeries();
+      const atFormation = runWithFrom(FORM_IDX, m1);
+      const fourHoursLater = runWithFrom(LATE_IDX, m1);
+      for (const mode of ['atr_buffer', 'pure_atr', 'fixed_pips', 'box_percent'] as const) {
+        expect(fourHoursLater.slModes[mode].riskPips).toBe(atFormation.slModes[mode].riskPips);
+      }
+    });
+  });
+
   it('stops entry scan causally when opposite box edge breaks before fill even if mitigationTimeMs is 0', () => {
     // Small BUY box [2005.0, 2005.5] with 1.0 spread (10 pips):
     // low = 2004.8 breaks box.bottom (2005.0), yet low + spread (2005.8) > box.top (2005.5) so limit didn't fill,
