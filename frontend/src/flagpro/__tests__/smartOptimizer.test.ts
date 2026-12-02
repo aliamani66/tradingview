@@ -725,3 +725,34 @@ describe('smartOptimizer — O-02 stability of the last 30% comes first in the r
     top.forEach((r, i) => expect(r.rank).toBe(i + 1));
   });
 });
+
+describe('smartOptimizer — O-08 what-if uses the shared group key', () => {
+  it('whatIfRecommended counts the trades of the recommended multi-role families', () => {
+    const entry = Date.UTC(2026, 5, 1, 8, 0, 0);
+    const slModes = allModesOf((m) => makeSlMode(m, 2, true, entry + 1000));
+    const trades: EvaluatedMoneyTrade[] = [];
+    for (let i = 0; i < 6; i++) {
+      const setup = makeSetup({ id: `w_${i}`, entryTimeMs: entry + i * 60_000, slModes });
+      (setup as unknown as { identity: { roles: string[] } }).identity = { roles: ['Origin', 'DP'] };
+      trades.push({
+        setup,
+        effectiveR: 1,
+        riskPips: 10,
+        riskMoney: 4,
+        grossMoney: 4,
+        commissionMoney: 0,
+        netMoney: 4,
+        isWin: true,
+        hitTP: 2,
+        outcomeLabel: 'x',
+        isClosed: true,
+        exitTimeMs: entry + 1000,
+      });
+    }
+    const report = analyzeBacktestRun({ trades, grouping: 'tf_role_family', minSample: 3 });
+    expect(report.recommendedZones.length).toBe(1);
+    const expected = report.recommendedZones.reduce((acc, z) => acc + z.row.total, 0);
+    expect(expected).toBe(6);
+    expect(report.whatIfRecommended.trades).toBe(expected);
+  });
+});

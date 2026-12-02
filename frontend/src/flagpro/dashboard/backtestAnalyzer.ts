@@ -21,6 +21,7 @@ import {
   isTradeStillOpen,
   NodeGroupingMode,
   NodeTypeRow,
+  nodeGroupKeyOf,
   nodeTypeKeyOf,
   splitTimeMs,
   TimeframeSummaryRow,
@@ -321,48 +322,11 @@ export function analyzeBacktestRun(params: {
   let wiNetMoney = 0;
   let wiNetR = 0;
 
-  for (const r of candidatePool) {
-    if (!recKeys.has(r.key)) continue;
-    wiTrades += r.total;
-    wiWins += r.wins;
-    wiLosses += r.losses;
-    wiNetMoney += r.netMoney;
-    wiNetR += (r.avgR ?? 0) * r.total;
-    // Approximate gross profit/loss from PF & netMoney is not exact, so compute directly from trades when needed:
-  }
   if (recKeys.size > 0) {
-    wiGp = 0;
-    wiGl = 0;
-    wiTrades = 0;
-    wiWins = 0;
-    wiLosses = 0;
-    wiNetMoney = 0;
-    wiNetR = 0;
     for (const t of trades) {
       if (isTradeStillOpen(t)) continue;
-      const setup = t.setup as { isOpen?: boolean; tfTag?: string; nodeTypeKey?: string; conciseRole?: string; identity?: { roles?: string[] } };
-      let k = setup.nodeTypeKey || `${setup.tfTag} | ${setup.conciseRole}`;
-      if (grouping !== 'exact') {
-        const roles = setup.identity?.roles;
-        const fam =
-          roles && roles.length > 0
-            ? roles.join('+')
-            : k.includes('Origin')
-            ? 'Origin'
-            : k.includes('DP')
-            ? 'DP'
-            : k.includes('Mouth')
-            ? 'Mouth'
-            : k.includes('Swap') || k.includes('S-')
-            ? 'Swap'
-            : k.includes('RS')
-            ? 'RS'
-            : k.includes('LS')
-            ? 'LS'
-            : 'فلگ ساده (Plain)';
-        k = grouping === 'role_family' ? fam : `${setup.tfTag} · ${fam}`;
-      }
-      if (!recKeys.has(k)) continue;
+      // O-08: same key function the node table used to build row.key
+      if (!recKeys.has(nodeGroupKeyOf(t.setup, grouping))) continue;
       wiTrades++;
       const oc = classifyOutcome(t.netMoney, t.effectiveR);
       if (oc === 'win') wiWins++;
