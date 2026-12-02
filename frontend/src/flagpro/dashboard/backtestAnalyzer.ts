@@ -537,6 +537,8 @@ export interface OptimizerProfile {
   oosConsistent: boolean;
   last30Pf: number | null;
   last30NetMoney: number;
+  /** Floating drawdown reached 100%: with this lot the account would be wiped. Never auto-applied. */
+  accountWiped?: boolean;
 }
 
 const CANONICAL_TF_ORDER: Record<string, number> = {
@@ -1229,8 +1231,10 @@ export function extractTopStrategies(params: {
     selectedZoneKeys: string[];
     tradeSig: string;
     returnToDdRatio: number;
+    accountWiped: boolean;
   }
   const stage2: Stage2Eval[] = [];
+  const wipedStage2: Stage2Eval[] = [];
 
   for (const cand of mergedMap.values()) {
     const slMode = STOP_LOSS_MODES_ORDER[cand.slIdx];
@@ -1275,16 +1279,20 @@ export function extractTopStrategies(params: {
     const denom = Math.max(startBal * 0.05, sim.kpis.maxEquityDdMoney);
     const returnToDdRatio = Number((sim.kpis.netProfit / denom).toFixed(2));
 
-    stage2.push({
+    const accountWiped = sim.kpis.maxEquityDdPct >= 100;
+    (accountWiped ? wipedStage2 : stage2).push({
       cand,
       sim,
       allowedTfs,
       selectedZoneKeys,
       tradeSig: `${slMode}|${em.model}|${subSetups.length}|${h1}|${h2}`,
       returnToDdRatio,
+      accountWiped,
     });
   }
 
+  // Wiped accounts (floating drawdown >= 100%) are dropped; they are only kept, flagged, when nothing else is left.
+  if (stage2.length === 0) stage2.push(...wipedStage2);
   if (stage2.length === 0) return [];
 
   // Deduplicate identical trade sets under the same (slMode, exitModel), preferring simpler description
@@ -1372,6 +1380,7 @@ export function extractTopStrategies(params: {
       oosConsistent: cand.oosConsistent,
       last30Pf: cand.last30Pf,
       last30NetMoney: cand.last30NetMoney,
+      ...(e.accountWiped ? { accountWiped: true } : {}),
     };
   });
 

@@ -378,3 +378,77 @@ describe('smartOptimizer — D leftovers (closed-trade counts, win/loss rule)', 
     expect(report.directionSummary[0].losses).toBe(3);
   });
 });
+
+describe('smartOptimizer — O-05 wiped account', () => {
+  const baseMs = Date.UTC(2026, 5, 1, 13, 0, 0);
+  const allModes = (f: (m: StopLossMode) => SingleSlModeOutcome) => ({
+    fixed_pips: f('fixed_pips'),
+    atr_buffer: f('atr_buffer'),
+    pure_atr: f('pure_atr'),
+    box_percent: f('box_percent'),
+  });
+  // 30 trades open at the same time, each 1R adverse at risk 4 USD -> 120 USD floating loss on a 100 USD account,
+  // every one of them finally wins.
+  const wipeSetups = (): SimulatedTradeSetup[] => {
+    const out: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 30; i++) {
+      const entry = baseMs + i * 60_000;
+      out.push(
+        makeSetup({
+          id: `wipe_${i}`,
+          tfTag: 'M5',
+          nodeTypeKey: 'M5 Origin(H4) BU',
+          entryTimeMs: entry,
+          slModes: allModes((m) => makeSlMode(m, 2, true, baseMs + 20 * 86_400_000, 10, 1, { maeBeforeTp: [1, 1, 1, 1] })),
+        })
+      );
+    }
+    return out;
+  };
+  const safeSetups = (): SimulatedTradeSetup[] => {
+    const out: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 10; i++) {
+      const entry = baseMs + i * 2 * 86_400_000;
+      out.push(
+        makeSetup({
+          id: `safe_${i}`,
+          tfTag: 'M15',
+          nodeTypeKey: 'M15 DP(H4) BE',
+          isBuy: false,
+          entryTimeMs: entry,
+          slModes: allModes((m) => makeSlMode(m, 2, true, entry + 300_000, 10, 0.1)),
+        })
+      );
+    }
+    return out;
+  };
+
+  it('drops strategies whose floating drawdown reaches 100% when a safe alternative exists', () => {
+    const top = extractTopStrategies({
+      rawSetups: [...wipeSetups(), ...safeSetups()],
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    expect(top.length).toBeGreaterThan(0);
+    for (const row of top) {
+      expect(row.maxEquityDdPct).toBeLessThan(100);
+      expect(row.accountWiped).toBeFalsy();
+      expect(row.selectedZoneKeys).not.toContain('M5 Origin(H4) BU');
+    }
+  });
+
+  it('returns wiped strategies flagged accountWiped only when nothing else is left', () => {
+    const top = extractTopStrategies({
+      rawSetups: wipeSetups(),
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    expect(top.length).toBeGreaterThan(0);
+    for (const row of top) {
+      expect(row.maxEquityDdPct).toBeGreaterThanOrEqual(100);
+      expect(row.accountWiped).toBe(true);
+    }
+  });
+});

@@ -345,7 +345,9 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
 
     if (applyFilter) {
       if (profiles.length > 0) {
-        applyProfile(profiles[0], notifyUser);
+        // A wiped-account profile is only shown with a warning; it is never applied automatically.
+        const pick = profiles.find((p) => !p.accountWiped);
+        if (pick) applyProfile(pick, notifyUser);
       } else {
         const winKeys = new Set(winningExact.map((r) => r.key));
         const winTfs = new Set(winningExact.map((r) => r.tfTag));
@@ -612,6 +614,11 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
             ))}
           </div>
 
+          {sortedTopProfiles.some((p) => p.accountWiped) && (
+            <div className="text-[12px] text-rose-300 font-bold p-3 mb-2 rounded-lg bg-rose-950/40 border border-rose-500/50">
+              ⚠ با این لات حساب صفر می‌شود (افت شناور ۱۰۰٪). ردیف‌های قرمز خودکار اعمال نمی‌شوند؛ لات یا سقف ریسک را کم کنید.
+            </div>
+          )}
           {sortedTopProfiles.length === 0 ? (
             <div className="text-[12px] text-amber-300 p-3 rounded-lg bg-[#060911] border border-amber-500/30">
               با سقف افت شناور و حداقل نمونه فعلی، استراتژی سوددهی یافت نشد (سقف افت یا حداقل نمونه را تغییر دهید).
@@ -646,7 +653,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                         key={`${prof.rank}_${prof.slMode}_${prof.exitModel}_${prof.sessionId}`}
                         onClick={() => applyProfile(prof)}
                         className={`cursor-pointer ${
-                          isSelected ? 'bg-[#0c4a6e]/45' : ''
+                          prof.accountWiped ? 'bg-rose-950/50' : isSelected ? 'bg-[#0c4a6e]/45' : ''
                         }`}
                       >
                         <td dir="ltr" className="text-center fp-num font-extrabold text-amber-300">
@@ -684,6 +691,9 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                         </td>
                         <td dir="ltr" className="text-center fp-num font-bold text-rose-400 whitespace-nowrap">
                           {prof.maxEquityDdPct}% (${prof.maxEquityDdMoney})
+                          {prof.accountWiped && (
+                            <span className="block text-rose-300 font-extrabold">حساب صفر می‌شود</span>
+                          )}
                         </td>
                         <td dir="ltr" className="text-center fp-num font-bold text-amber-200">
                           {prof.returnToDdRatio}x

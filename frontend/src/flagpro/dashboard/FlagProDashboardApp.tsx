@@ -406,8 +406,9 @@ export const FlagProDashboardApp: React.FC = () => {
       minSample: rules.minSample,
       topN: 20,
     });
-    if (profiles.length > 0) {
-      const picked = profiles[0];
+    // Profiles flagged accountWiped (floating drawdown 100%) are never applied automatically.
+    const picked = profiles.find((p) => !p.accountWiped);
+    if (picked) {
       setSlModeOverride(picked.slMode);
       setExitModel(picked.exitModel);
       setAnalyzerFilter({
