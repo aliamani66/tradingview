@@ -9,6 +9,7 @@ import {
   EvaluatedMoneyTrade,
   EXIT_STRATEGY_MODELS,
   ExitStrategyModel,
+  classifyOutcome,
   FIXED_EXIT_CONFIGS,
   PARTIAL_EXIT_CONFIGS,
   resolveEffectiveRForExitModel,
@@ -220,8 +221,9 @@ export function analyzeBacktestRun(params: {
       continue;
     }
     totalClosed++;
-    if (t.effectiveR > 0) wins++;
-    else if (t.effectiveR < 0) losses++;
+    const oc = classifyOutcome(t.netMoney, t.effectiveR);
+    if (oc === 'win') wins++;
+    else if (oc === 'loss') losses++;
     if (t.netMoney >= 0) gp += t.netMoney;
     else gl += Math.abs(t.netMoney);
     netMoney += t.netMoney;
@@ -362,8 +364,9 @@ export function analyzeBacktestRun(params: {
       }
       if (!recKeys.has(k)) continue;
       wiTrades++;
-      if (t.effectiveR > 0) wiWins++;
-      else if (t.effectiveR < 0) wiLosses++;
+      const oc = classifyOutcome(t.netMoney, t.effectiveR);
+      if (oc === 'win') wiWins++;
+      else if (oc === 'loss') wiLosses++;
       if (t.netMoney >= 0) wiGp += t.netMoney;
       else wiGl += Math.abs(t.netMoney);
       wiNetMoney += t.netMoney;
@@ -428,10 +431,11 @@ export function analyzeBacktestRun(params: {
       hrMap.set(hr, ha);
     }
     const da = dirMap.get(setup.isBuy ? 'BUY' : 'SELL')!;
+    const oc = classifyOutcome(t.netMoney, t.effectiveR);
     for (const acc of [ha, da]) {
       acc.total++;
-      if (t.effectiveR > 0) acc.wins++;
-      else if (t.effectiveR < 0) acc.losses++;
+      if (oc === 'win') acc.wins++;
+      else if (oc === 'loss') acc.losses++;
       if (t.netMoney >= 0) acc.gp += t.netMoney;
       else acc.gl += Math.abs(t.netMoney);
       acc.netMoney += t.netMoney;
@@ -910,8 +914,9 @@ export function extractTopStrategies(params: {
         if (!effClosed) continue;
 
         const net = Math.round((effR * slRiskMoneyArr[i] - commPerTrade) * 100) / 100;
-        const w = effR > 0 ? 1 : 0;
-        const l = effR < 0 ? 1 : 0;
+        const oc = classifyOutcome(net, effR);
+        const w = oc === 'win' ? 1 : 0;
+        const l = oc === 'loss' ? 1 : 0;
         const slIdxBucket = tradeSliceArr[i];
         const z = zoneIdArr[i];
         const szOff = slIdxBucket * Z + z;
@@ -1256,7 +1261,7 @@ export function extractTopStrategies(params: {
       },
       { kpisOnly: true, alreadySorted: true }
     );
-    if (sim.kpis.totalTrades < Math.max(3, minSample) || sim.kpis.netProfit <= 0) continue;
+    if (sim.kpis.closedTrades < Math.max(3, minSample) || sim.kpis.netProfit <= 0) continue;
     if (
       maxEquityDdCapPct !== undefined &&
       maxEquityDdCapPct > 0 &&
@@ -1356,7 +1361,7 @@ export function extractTopStrategies(params: {
       allowedHours: [...preset.hoursUtc],
       side: sideStr,
       selectedZoneKeys,
-      trades: sim.kpis.totalTrades,
+      trades: sim.kpis.closedTrades,
       winRate: sim.kpis.winRate,
       profitFactor: sim.kpis.profitFactor,
       netProfit: sim.kpis.netProfit,

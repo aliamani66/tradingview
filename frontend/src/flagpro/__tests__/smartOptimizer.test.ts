@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   DashboardMoneyConfig,
+  EvaluatedMoneyTrade,
   EXIT_STRATEGY_MODELS,
 } from '../dashboard/analyticsEngine';
 import {
+  analyzeBacktestRun,
   countOptimizerCombinations,
   extractTopStrategies,
   MARKET_SESSION_PRESETS,
@@ -301,5 +303,78 @@ describe('smartOptimizer — deterministic multi-dimensional grid top-20 extract
     expect(countOptimizerCombinations(sample, true)).toBe(perTfMask * ((1 << 4) - 1));
     expect(countOptimizerCombinations(sample, false)).toBe(perTfMask * ((1 << 5) - 1));
     expect(countOptimizerCombinations([], true)).toBe(0);
+  });
+});
+
+describe('smartOptimizer — D leftovers (closed-trade counts, win/loss rule)', () => {
+  it('OptimizerProfile.trades counts closed trades only (open trades are not samples)', () => {
+    const baseMs = Date.UTC(2026, 5, 1, 8, 0, 0);
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 14; i++) {
+      const entry = baseMs + i * 3_600_000;
+      const closedWin = i < 6;
+      const sl = (mode: StopLossMode) =>
+        closedWin
+          ? makeSlMode(mode, 2, true, entry + 300_000, 10, 0.1)
+          : makeSlMode(mode, 0, false, 0, 10, 0.1);
+      setups.push(
+        makeSetup({
+          id: `cl_${i}`,
+          entryTimeMs: entry,
+          slModes: {
+            fixed_pips: sl('fixed_pips'),
+            atr_buffer: sl('atr_buffer'),
+            pure_atr: sl('pure_atr'),
+            box_percent: sl('box_percent'),
+          },
+        })
+      );
+    }
+    const top = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    expect(top.length).toBeGreaterThan(0);
+    for (const row of top) expect(row.trades).toBe(6);
+  });
+
+  it('analyzeBacktestRun classifies win/loss by net money (commission-eaten +0.25R is a loss; 0R is break-even)', () => {
+    const entry = Date.UTC(2026, 5, 1, 8, 0, 0);
+    const slModes = {
+      fixed_pips: makeSlMode('fixed_pips', 1, true, entry + 1000),
+      atr_buffer: makeSlMode('atr_buffer', 1, true, entry + 1000),
+      pure_atr: makeSlMode('pure_atr', 1, true, entry + 1000),
+      box_percent: makeSlMode('box_percent', 1, true, entry + 1000),
+    };
+    const mk = (id: string, effectiveR: number, netMoney: number): EvaluatedMoneyTrade => ({
+      setup: makeSetup({ id, entryTimeMs: entry, slModes }),
+      effectiveR,
+      riskPips: 10,
+      riskMoney: 4,
+      grossMoney: netMoney,
+      commissionMoney: 0,
+      netMoney,
+      isWin: netMoney > 0,
+      hitTP: 1,
+      outcomeLabel: 'x',
+      isClosed: true,
+      exitTimeMs: entry + 1000,
+    });
+    const report = analyzeBacktestRun({
+      trades: [
+        mk('a', 0.25, -0.09),
+        mk('b', 0.25, -0.09),
+        mk('c', 1, 4),
+        mk('d', -1, -4),
+        mk('e', 0, -0.1),
+      ],
+    });
+    expect(report.overallWinRate).toBe(25);
+    expect(report.hourlySummary[0].wins).toBe(1);
+    expect(report.hourlySummary[0].losses).toBe(3);
+    expect(report.directionSummary[0].wins).toBe(1);
+    expect(report.directionSummary[0].losses).toBe(3);
   });
 });
