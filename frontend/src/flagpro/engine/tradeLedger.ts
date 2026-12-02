@@ -5,6 +5,7 @@ import {
   FlagProSettings,
   SimulatedTradeSetup,
 } from '../types';
+import { stableBoxKey } from './nodeKey';
 import { advanceEnteredTrade } from './tradeSimulator';
 
 /**
@@ -66,7 +67,7 @@ export function tradeLedgerScopeKey(
 const tradeKey = (t: SimulatedTradeSetup) =>
   `${t.tf}|${t.isBuy ? 'B' : 'S'}|${t.entryTimeMs}|${t.entryPrice}`;
 
-const boxKeyOf = (b: FlagBoxItem) => `${b.tf}|${b.topPivotTimeMs}|${b.bottomPivotTimeMs}`;
+const boxKeyOf = (b: FlagBoxItem) => stableBoxKey(b);
 
 /** Fresh outcome from the engine on top of the recorded trade: what was true at entry does not change. */
 function withFreshOutcome(recorded: SimulatedTradeSetup, fresh: SimulatedTradeSetup): SimulatedTradeSetup {
@@ -166,6 +167,10 @@ export function applyTradeLedger(params: {
     }
     if (!entry.box) continue;
 
+    // Only an unbroken node still inside the pipeline window was really removed; a broken node or one
+    // the window left behind just ended normally and gets no "removed" mark.
+    if (entry.box.isMitigated || entry.box.t1Ms < snapshot.minTimeMs) continue;
+
     if (entry.removedAtMs === 0) entry.removedAtMs = nowMs;
     const endMs = Math.max(entry.box.t2Ms, entry.trade.entryTimeMs);
     const frozen: FlagBoxItem = {
@@ -179,7 +184,8 @@ export function applyTradeLedger(params: {
       hasTradeEntered: entry.active,
     };
     entry.trade = { ...entry.trade, boxId: frozen.id, nodeRemovedAtMs: entry.removedAtMs };
-    if (entry.active) frozenBoxes.push(frozen);
+    // Once the trade has closed the frozen node is no longer drawn; the trade stays in the stats
+    if (entry.active && !entry.trade.isClosed) frozenBoxes.push(frozen);
   }
 
   const all = Array.from(ledger.entries.values()).sort(
@@ -188,7 +194,8 @@ export function applyTradeLedger(params: {
   const allEvaluatedTrades = all.map((e) => e.trade);
   const trades = all.filter((e) => e.active).map((e) => e.trade);
 
-  const wins = trades.filter((t) => t.scaleOutAvgR > 0 || t.realizedR > 0).length;
+  // Same rule as the dashboard: only closed trades count, open ones are outside win rate and net R
+  const wins = trades.filter((t) => t.isClosed && (t.scaleOutAvgR > 0 || t.realizedR > 0)).length;
   const losses = trades.filter(
     (t) => t.isClosed && t.scaleOutAvgR <= 0 && t.realizedR <= 0
   ).length;
@@ -206,9 +213,9 @@ export function applyTradeLedger(params: {
       totalTrades: trades.length,
       wins,
       losses,
-      openTrades: trades.filter((t) => !t.isClosed && t.scaleOutAvgR <= 0).length,
+      openTrades: trades.filter((t) => !t.isClosed).length,
       winRate: closedCount > 0 ? Number(((wins / closedCount) * 100).toFixed(1)) : 0,
-      netR: trades.reduce((acc, t) => acc + t.realizedR, 0),
+      netR: trades.reduce((acc, t) => acc + (t.isClosed ? t.realizedR : 0), 0),
     },
   };
 }

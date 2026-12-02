@@ -168,6 +168,82 @@ describe('trade ledger', () => {
     expect(run(ledger, snapshot(T + 7 * MIN, [], []), flat(0, 7, 101.5), otherScope).trades).toHaveLength(0);
   });
 
+  describe('removed-node label (C-01)', () => {
+    it('a broken node that leaves the snapshot is not marked as removed', () => {
+      const ledger = createTradeLedger();
+      run(ledger, snapshot(T + 6 * MIN, [box('a', { isMitigated: true })], [trade('a')]), flat(0, 6, 101.5));
+
+      const out = run(ledger, snapshot(T + 7 * MIN, [], []), flat(0, 7, 101.5));
+
+      expect(out.boxes.some((b) => b.isFrozenTradeBox)).toBe(false);
+      expect(out.visibleBoxes.some((b) => b.isFrozenTradeBox)).toBe(false);
+      expect(out.allEvaluatedTrades).toHaveLength(1);
+      expect(out.allEvaluatedTrades[0].nodeRemovedAtMs).toBeUndefined();
+    });
+
+    it('an unbroken node inside the window that disappears is frozen with its removal time', () => {
+      const ledger = createTradeLedger();
+      run(ledger, snapshot(T + 6 * MIN, [box('a')], [trade('a')]), flat(0, 6, 101.5));
+
+      const out = run(ledger, snapshot(T + 7 * MIN, [], []), flat(0, 7, 101.5));
+
+      const frozen = out.boxes.find((b) => b.isFrozenTradeBox);
+      expect(frozen?.removedAtMs).toBe(T + 7 * MIN);
+      expect(out.allEvaluatedTrades[0].nodeRemovedAtMs).toBe(T + 7 * MIN);
+    });
+
+    it('a node that fell out of the pipeline window is not marked as removed', () => {
+      const ledger = createTradeLedger();
+      run(ledger, snapshot(T + 6 * MIN, [box('a')], [trade('a')]), flat(0, 6, 101.5));
+
+      const later = { ...snapshot(T + 7 * MIN, [], []), minTimeMs: T + 3 * MIN };
+      const out = run(ledger, later, flat(0, 7, 101.5));
+
+      expect(out.boxes.some((b) => b.isFrozenTradeBox)).toBe(false);
+      expect(out.allEvaluatedTrades[0].nodeRemovedAtMs).toBeUndefined();
+    });
+
+    it('the frozen node is no longer drawn once its trade has closed, the trade stays in the stats', () => {
+      const ledger = createTradeLedger();
+      run(ledger, snapshot(T + 6 * MIN, [box('a')], [trade('a')]), flat(0, 6, 101.5));
+      const gone = run(ledger, snapshot(T + 7 * MIN, [], []), flat(0, 7, 101.5));
+      expect(gone.visibleBoxes.some((b) => b.isFrozenTradeBox)).toBe(true);
+
+      const candles = [...flat(0, 8, 101.5), ...flat(9, 9, 99.5)];
+      const out = run(ledger, snapshot(T + 9 * MIN, [], []), candles);
+
+      expect(out.trades[0].isClosed).toBe(true);
+      expect(out.boxes.some((b) => b.isFrozenTradeBox)).toBe(false);
+      expect(out.visibleBoxes.some((b) => b.isFrozenTradeBox)).toBe(false);
+      expect(out.stats.totalTrades).toBe(1);
+    });
+
+    it('the same node with rounded pivot times is the same node: no frozen box, no second trade', () => {
+      const ledger = createTradeLedger();
+      const tf5 = { tf: '5m', tfTag: 'M5' } as Partial<FlagBoxItem>;
+      const exact = box('a', { ...tf5, topPivotTimeMs: T + 7 * MIN, bottomPivotTimeMs: T + 2 * MIN });
+      run(ledger, snapshot(T + 6 * MIN, [exact], [trade('a', { tf: '5m', tfTag: 'M5' })]), flat(0, 6, 101.5));
+
+      // Pivot times moved to the 5m bar open (T+5, T+0) once the 1m window no longer covers them
+      const rounded = box('b', { ...tf5, topPivotTimeMs: T + 5 * MIN, bottomPivotTimeMs: T });
+      const out = run(ledger, snapshot(T + 7 * MIN, [rounded], []), flat(0, 7, 101.5));
+
+      expect(out.boxes.some((b) => b.isFrozenTradeBox)).toBe(false);
+      expect(out.allEvaluatedTrades).toHaveLength(1);
+      expect(out.trades[0].boxId).toBe('b');
+    });
+  });
+
+  it('wins need a closed trade; an open trade in profit is not a win', () => {
+    const ledger = createTradeLedger();
+    const profitable = trade('a', { realizedR: 1.5, scaleOutAvgR: 1.2, hitTP: 1, tp1TimeMs: T + 6 * MIN });
+    const out = run(ledger, snapshot(T + 6 * MIN, [box('a')], [profitable]), flat(0, 6, 101.5));
+
+    expect(out.stats.wins).toBe(0);
+    expect(out.stats.winRate).toBe(0);
+    expect(out.stats.openTrades).toBe(1);
+  });
+
   it('display-only settings do not change the scope', () => {
     const a = tradeLedgerScopeKey('XAUUSD', '1m', settings, false);
     const b = tradeLedgerScopeKey('XAUUSD', '1m', { ...settings, autoDrawTrades: !settings.autoDrawTrades, boxFillOpacity: 0.5 }, false);

@@ -427,7 +427,7 @@ export function ensureFlagProIndicatorRegistered(): void {
           }
 
           // Structural Label Badge (Right-anchored near live price or reaction pivot when historical origin is off-screen!)
-          if (settings.showBoxLabels && (!dimmed || isFocused || box.isFrozenTradeBox)) {
+          if (settings.showBoxLabels && (!dimmed || isFocused)) {
             ctx.setLineDash([]);
             ctx.font = isFocused
               ? 'bold 10.5px "Segoe UI", Tahoma, sans-serif'
@@ -455,7 +455,7 @@ export function ensureFlagProIndicatorRegistered(): void {
               labelText = `📍 ${baseLbl}${distSuffix}`;
             }
             if (box.isFrozenTradeBox) {
-              labelText = `✂ ${box.displayLabel} · گره بعداً حذف شد، معامله انجام شده`;
+              labelText = `✂ ${box.displayLabel}`;
             }
 
             const textMetrics = ctx.measureText(labelText);
