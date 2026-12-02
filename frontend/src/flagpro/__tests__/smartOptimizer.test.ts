@@ -656,3 +656,37 @@ describe('smartOptimizer — O-03 no trades in the last 30% is not "stable"', ()
     expect(top[0].compositeScore).toBeGreaterThan(90);
   });
 });
+
+describe('smartOptimizer — O-04 no data leakage when the 70/30 split is switched off', () => {
+  it('fewer than 15 trades in the first 70%: rows are untested, last-30% stats are not accumulated', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 10; i++) setups.push(dayTrade(`t_${i}`, i, 2, { nodeTypeKey: 'M5 Origin(H4) BU' }));
+    for (let i = 0; i < 30; i++) setups.push(dayTrade(`l_${i}`, 70 + i, 2, { nodeTypeKey: 'M5 Origin(H4) BU' }));
+    const top = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    expect(top.length).toBeGreaterThan(0);
+    for (const row of top) {
+      expect(row.oosConsistent).toBe(false);
+      expect(row.last30Pf).toBeNull();
+      expect(row.last30Trades).toBe(0);
+      expect(row.trainSplitActive).toBe(false);
+      expect(row.compositeScore).toBeLessThanOrEqual(90);
+    }
+  });
+
+  it('with enough early trades the split is active', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 50; i++) setups.push(dayTrade(`e_${i}`, i, 2, { nodeTypeKey: 'M5 Origin(H4) BU' }));
+    const top = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    expect(top[0].trainSplitActive).toBe(true);
+  });
+});

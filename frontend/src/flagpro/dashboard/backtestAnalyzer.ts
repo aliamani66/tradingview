@@ -539,6 +539,8 @@ export interface OptimizerProfile {
   last30NetMoney: number;
   /** Number of trades in the last 30% of the time range (0 = the stability test could not run). */
   last30Trades: number;
+  /** false when the 70/30 split could not be used (too few trades in the first 70%): the stability test did not run. */
+  trainSplitActive: boolean;
   /** Floating drawdown reached 100%: with this lot the account would be wiped. Never auto-applied. */
   accountWiped?: boolean;
 }
@@ -994,7 +996,9 @@ export function extractTopStrategies(params: {
           else slZTrGl[szOff] += -net;
           slZTrNet[szOff] += net;
         }
-        if (splitAtMs !== undefined && !rawTrainArr[i]) {
+        // O-04: when the 70/30 split is off the zones were chosen on ALL data, so the "last 30%" is not an
+        // out-of-sample test; do not accumulate it (rows stay untested).
+        if (useTrainSplit && !rawTrainArr[i]) {
           slZsLastCnt[szsOff] += 1;
           if (net >= 0) slZsLastGp[szsOff] += net;
           else slZsLastGl[szsOff] += -net;
@@ -1478,6 +1482,7 @@ export function extractTopStrategies(params: {
       last30Pf: cand.last30Pf,
       last30NetMoney: cand.last30NetMoney,
       last30Trades: cand.last30Trades,
+      trainSplitActive: useTrainSplit || splitAtMs === undefined,
       ...(e.accountWiped ? { accountWiped: true } : {}),
     };
   });
