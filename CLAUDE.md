@@ -18,7 +18,7 @@ Persian, short, no jargon.
 
 ```powershell
 cd frontend; npx vitest run src/flagpro/__tests__/<file>.test.ts   # one area
-cd frontend; npx vitest run                                        # all (281 tests on 2026-12-03)
+cd frontend; npx vitest run                                        # all (323 tests on 2026-12-03)
 cd frontend; npx tsc --noEmit
 cd backend;  .\.venv\Scripts\python.exe -m pytest tests -q
 ```
