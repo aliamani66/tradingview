@@ -53,6 +53,8 @@ function simulateSlTrack(p: {
   fallbackSpread: number;
   hasSpreadOverride: boolean;
   fixedOverrideSpread: number;
+  initialAdverseR?: number;
+  initialAdverseTimeMs?: number;
 }): {
   hitTP: number;
   closed: boolean;
@@ -79,6 +81,8 @@ function simulateSlTrack(p: {
     fallbackSpread,
     hasSpreadOverride,
     fixedOverrideSpread,
+    initialAdverseR = 0,
+    initialAdverseTimeMs = 0,
   } = p;
 
   let hitTP = 0;
@@ -87,8 +91,8 @@ function simulateSlTrack(p: {
   let stoppedOut = false;
   let exitTimeMs = 0;
   let exitPrice = exitSeries[exitSeries.length - 1]?.close ?? entryPrice;
-  let maxAdverseR = 0;
-  let maeTimeMs = 0;
+  let maxAdverseR = initialAdverseR;
+  let maeTimeMs = initialAdverseR > 0 ? initialAdverseTimeMs : 0;
   let maxFavorableR = 0;
   let mfeTimeMs = 0;
   const tpTimes: number[] = new Array(TP_COUNT).fill(0);
@@ -113,7 +117,8 @@ function simulateSlTrack(p: {
       stoppedOut = true;
       exitTimeMs = bar.timestamp;
       exitPrice = trailingSl;
-      if (hitTP === 0 && 1 > maxAdverseR) {
+      // The fixed track never moves its stop, so any stop is a full 1R adverse move.
+      if ((hitTP === 0 || policy === 'fixed') && 1 > maxAdverseR) {
         maxAdverseR = 1;
         maeTimeMs = bar.timestamp;
       }
@@ -130,6 +135,7 @@ function simulateSlTrack(p: {
       }
     }
 
+    const slBeforeTps = trailingSl;
     const fav = isBuy
       ? Math.max(0, (bar.high - entryPrice) / safeRisk)
       : Math.max(0, (entryPrice - (bar.low + sp)) / safeRisk);
@@ -149,6 +155,21 @@ function simulateSlTrack(p: {
       } else if (policy === 'scale_out') {
         if (hitTP === 1) trailingSl = entryPrice;
         else if (hitTP >= 2 && hitTP <= TP_COUNT - 1) trailingSl = tps[hitTP - 2];
+      }
+    }
+
+    // A stop moved by a TP on this candle is also checked on it: the order of events inside the
+    // candle is unknown, so assume the pessimistic one (consistent with SL before TP).
+    if (hitTP < TP_COUNT && trailingSl !== slBeforeTps) {
+      const hitMovedStop = isBuy
+        ? bar.low <= trailingSl
+        : bar.high + sp >= trailingSl;
+      if (hitMovedStop) {
+        closed = true;
+        stoppedOut = true;
+        exitTimeMs = bar.timestamp;
+        exitPrice = trailingSl;
+        break;
       }
     }
 
@@ -187,6 +208,9 @@ export function simulateSingleModeLifecycle(params: {
   pointSize: number;
   fallbackSpread: number;
   spreadPriceOverride?: number;
+  entryBar?: Candle; // candle where the limit order filled; its adverse move counts toward MAE
+  entryBarSpread?: number;
+  entryTimeMs?: number;
 }): {
   outcome: SingleSlModeOutcome;
   tpTimes: number[];
@@ -203,6 +227,9 @@ export function simulateSingleModeLifecycle(params: {
     pointSize,
     fallbackSpread,
     spreadPriceOverride,
+    entryBar,
+    entryBarSpread = 0,
+    entryTimeMs = 0,
   } = params;
 
   const hasSpreadOverride = spreadPriceOverride !== undefined;
@@ -213,7 +240,22 @@ export function simulateSingleModeLifecycle(params: {
   );
   const safeRisk = Math.max(pointSize, risk);
 
+  // Entry candle: the order inside it is unknown, so its full adverse extreme counts (capped at 1R).
+  const initialAdverseR = entryBar
+    ? Math.max(
+        0,
+        Math.min(
+          1,
+          isBuy
+            ? (entryPrice - entryBar.low) / safeRisk
+            : (entryBar.high + entryBarSpread - entryPrice) / safeRisk
+        )
+      )
+    : 0;
+
   const trackOpts = {
+    initialAdverseR,
+    initialAdverseTimeMs: entryTimeMs,
     isBuy,
     entryPrice,
     slPrice,
@@ -486,7 +528,40 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
       ? exitSeries
       : entrySeries;
 
-  const exitStartIdx = Math.max(0, findBarIndexMs(effectiveExitSeries, entryTimeMs) + 1);
+  let exitStartIdx = Math.max(0, findBarIndexMs(effectiveExitSeries, entryTimeMs) + 1);
+  let fillBar = entrySeries[entryBarIdx];
+
+  // The entry candle may be coarser than the exit series. Find the first fine candle inside it that
+  // really touches the entry, so SL/TP/MFE are not evaluated on minutes before the order was filled.
+  if (effectiveExitSeries !== entrySeries) {
+    const entryBarEndMs =
+      entryBarIdx + 1 < entrySeries.length
+        ? entrySeries[entryBarIdx + 1].timestamp
+        : entryBarIdx > 0
+        ? entryTimeMs + (entryTimeMs - entrySeries[entryBarIdx - 1].timestamp)
+        : entryTimeMs + tfMs;
+    for (
+      let j = findFirstBarAtOrAfter(effectiveExitSeries, entryTimeMs);
+      j < effectiveExitSeries.length && effectiveExitSeries[j].timestamp < entryBarEndMs;
+      j++
+    ) {
+      const fc = effectiveExitSeries[j];
+      const fcSpread = hasSpreadOverride
+        ? fixedOverrideSpread
+        : fc.spread && fc.spread > 0
+        ? fc.spread * pointSize
+        : fallbackSpread;
+      const touched = isBuy ? fc.low + fcSpread <= entryPrice : fc.high >= entryPrice;
+      if (touched) {
+        fillBar = fc;
+        entryTimeMs = fc.timestamp;
+        entryBarSpread = fcSpread;
+        entrySpreadPips = Number((fcSpread / safePip).toFixed(2));
+        exitStartIdx = j + 1;
+        break;
+      }
+    }
+  }
 
   const slModesMap = {} as Record<StopLossMode, SingleSlModeOutcome>;
   let activeTpTimes: number[] = new Array(TP_COUNT).fill(0);
@@ -511,10 +586,9 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
           });
     const mRisk = Math.max(pointSize * 2, Math.abs(entryPrice - mSl));
     const mRiskPips = mRisk / safePip;
-    const entryBar = entrySeries[entryBarIdx];
     const entryBarHitSl = isBuy
-      ? entryBar.low <= mSl
-      : entryBar.high + entryBarSpread >= mSl;
+      ? fillBar.low <= mSl
+      : fillBar.high + entryBarSpread >= mSl;
     if (entryBarHitSl) {
       slModesMap[mode] = {
         mode,
@@ -561,6 +635,9 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
       pointSize,
       fallbackSpread,
       spreadPriceOverride,
+      entryBar: fillBar,
+      entryBarSpread,
+      entryTimeMs,
     });
     slModesMap[mode] = sim.outcome;
     if (mode === settings.slMode) {

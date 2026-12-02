@@ -484,7 +484,7 @@ describe('singleNodeSim shared trade logic', () => {
     // TP1=2015, TP2=2020, TP3=2025, TP4=2030, TP5=2040, TP6=2060
     const fullRunSeries: Candle[] = [
       { timestamp: baseTs, open: 2010, high: 2012, low: 2009, close: 2011, volume: 100 },
-      { timestamp: baseTs + step, open: 2011, high: 2042, low: 2010.5, close: 2040, volume: 100 }, // hits TP1..TP5 (mfeR = 6.4)
+      { timestamp: baseTs + step, open: 2011, high: 2042, low: 2031, close: 2040, volume: 100 }, // hits TP1..TP5 (mfeR = 6.4); low stays above the moved stop (TP4 = 2030)
       { timestamp: baseTs + 2 * step, open: 2040, high: 2065, low: 2039, close: 2060, volume: 100 }, // hits TP6 (10R, mfeR = 11.0)
     ];
 
@@ -537,5 +537,283 @@ describe('singleNodeSim shared trade logic', () => {
     expect(trailRes.outcome.scaleOutClosed).toBe(true);
     expect(trailRes.outcome.scaleOutAvgR).toBe(2.8);
     expect(trailRes.outcome.mfeR).toBe(6.4);
+  });
+
+  describe('S-06: fixed track maeR is 1 whenever the stop is hit', () => {
+    it('BUY: stop after TP1 still reports maeR = 1', () => {
+      const baseTs = 1_700_000_000_000;
+      const step = 300_000;
+      const exitSeries: Candle[] = [
+        { timestamp: baseTs, open: 2010, high: 2011, low: 2010, close: 2010, volume: 100 },
+        { timestamp: baseTs + step, open: 2010, high: 2016, low: 2009, close: 2015, volume: 100 }, // TP1, adverse 0.2R
+        { timestamp: baseTs + 2 * step, open: 2015, high: 2015, low: 2004, close: 2005, volume: 100 }, // stop
+      ];
+      const { outcome } = simulateSingleModeLifecycle({
+        mode: 'atr_buffer',
+        isBuy: true,
+        entryPrice: 2010,
+        slPrice: 2005,
+        risk: 5,
+        riskPips: 50,
+        exitSeries,
+        exitStartIdx: 1,
+        pointSize: 0.01,
+        fallbackSpread: 0,
+        spreadPriceOverride: 0,
+      });
+      expect(outcome.hitTP).toBe(1);
+      expect(outcome.stoppedOut).toBe(true);
+      expect(outcome.maeR).toBe(1);
+      expect(outcome.maeTimeMs).toBe(baseTs + 2 * step);
+    });
+
+    it('SELL: stop after TP1 still reports maeR = 1', () => {
+      const baseTs = 1_700_000_000_000;
+      const step = 300_000;
+      const exitSeries: Candle[] = [
+        { timestamp: baseTs, open: 2010, high: 2010, low: 2009, close: 2010, volume: 100 },
+        { timestamp: baseTs + step, open: 2010, high: 2011, low: 2004, close: 2005, volume: 100 }, // TP1, adverse 0.2R
+        { timestamp: baseTs + 2 * step, open: 2005, high: 2016, low: 2005, close: 2015, volume: 100 }, // stop
+      ];
+      const { outcome } = simulateSingleModeLifecycle({
+        mode: 'atr_buffer',
+        isBuy: false,
+        entryPrice: 2010,
+        slPrice: 2015,
+        risk: 5,
+        riskPips: 50,
+        exitSeries,
+        exitStartIdx: 1,
+        pointSize: 0.01,
+        fallbackSpread: 0,
+        spreadPriceOverride: 0,
+      });
+      expect(outcome.hitTP).toBe(1);
+      expect(outcome.stoppedOut).toBe(true);
+      expect(outcome.maeR).toBe(1);
+      expect(outcome.maeTimeMs).toBe(baseTs + 2 * step);
+    });
+  });
+
+  describe('S-03: a stop moved by a TP is checked on the same candle (pessimistic)', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    const common = {
+      mode: 'atr_buffer' as const,
+      riskPips: 50,
+      exitStartIdx: 1,
+      pointSize: 0.01,
+      fallbackSpread: 0,
+      spreadPriceOverride: 0,
+    };
+
+    // BUY entry 100, SL 95 (risk 5): TP1 = 105, TP6 = 150.
+    const buySeries: Candle[] = [
+      { timestamp: baseTs, open: 100, high: 101, low: 100, close: 100, volume: 100 },
+      { timestamp: baseTs + step, open: 100, high: 105.5, low: 99, close: 105, volume: 100 }, // TP1 and back through entry
+      { timestamp: baseTs + 2 * step, open: 105, high: 151, low: 105, close: 150, volume: 100 },
+    ];
+    // SELL mirror: entry 100, SL 105, TP1 = 95, TP6 = 50.
+    const sellSeries: Candle[] = [
+      { timestamp: baseTs, open: 100, high: 100, low: 99, close: 100, volume: 100 },
+      { timestamp: baseTs + step, open: 100, high: 101, low: 94.5, close: 95, volume: 100 },
+      { timestamp: baseTs + 2 * step, open: 95, high: 95, low: 49, close: 50, volume: 100 },
+    ];
+
+    it('BUY: be_only and scale_out exit at entry on the TP1 candle, fixed is unchanged', () => {
+      const { outcome } = simulateSingleModeLifecycle({
+        ...common,
+        isBuy: true,
+        entryPrice: 100,
+        slPrice: 95,
+        risk: 5,
+        exitSeries: buySeries,
+      });
+      expect(outcome.beOnlyHitTP).toBe(1);
+      expect(outcome.beOnlyClosed).toBe(true);
+      expect(outcome.beOnlyExitTimeMs).toBe(baseTs + step);
+      expect(outcome.scaleOutHitTP).toBe(1);
+      expect(outcome.scaleOutClosed).toBe(true);
+      expect(outcome.scaleOutExitTimeMs).toBe(baseTs + step);
+      expect(outcome.hitTP).toBe(6); // fixed track: stop never moves
+      expect(outcome.stoppedOut).toBe(false);
+    });
+
+    it('SELL: be_only and scale_out exit at entry on the TP1 candle, fixed is unchanged', () => {
+      const { outcome } = simulateSingleModeLifecycle({
+        ...common,
+        isBuy: false,
+        entryPrice: 100,
+        slPrice: 105,
+        risk: 5,
+        exitSeries: sellSeries,
+      });
+      expect(outcome.beOnlyHitTP).toBe(1);
+      expect(outcome.beOnlyClosed).toBe(true);
+      expect(outcome.beOnlyExitTimeMs).toBe(baseTs + step);
+      expect(outcome.scaleOutHitTP).toBe(1);
+      expect(outcome.scaleOutClosed).toBe(true);
+      expect(outcome.scaleOutExitTimeMs).toBe(baseTs + step);
+      expect(outcome.hitTP).toBe(6);
+      expect(outcome.stoppedOut).toBe(false);
+    });
+
+    it('BUY: candle that stays above the moved stop does not exit', () => {
+      const series = [buySeries[0], { ...buySeries[1], low: 100.5 }, buySeries[2]];
+      const { outcome } = simulateSingleModeLifecycle({
+        ...common,
+        isBuy: true,
+        entryPrice: 100,
+        slPrice: 95,
+        risk: 5,
+        exitSeries: series,
+      });
+      expect(outcome.beOnlyHitTP).toBe(6);
+      expect(outcome.scaleOutHitTP).toBe(6);
+    });
+  });
+
+  describe('S-05: the entry candle counts toward maeR', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    const settings = { ...DEFAULT_FLAGPRO_SETTINGS, slMode: 'fixed_pips' as const, slFixedPips: 10 };
+
+    // Same box as makeSimpleBox (zone 2005..2010). BUY entry 2010, SL 2004.
+    const buySeries: Candle[] = [
+      { timestamp: baseTs, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + 2 * step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + 3 * step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+      { timestamp: baseTs + 4 * step, open: 2010, high: 2016, low: 2009.5, close: 2015, volume: 100 }, // departs
+      // entry candle: touches 2010 and dips to 2006, stop (2004) not hit
+      { timestamp: baseTs + 5 * step, open: 2015, high: 2015, low: 2006, close: 2012, volume: 100 },
+      { timestamp: baseTs + 6 * step, open: 2012, high: 2060, low: 2012, close: 2055, volume: 100 },
+      { timestamp: baseTs + 7 * step, open: 2055, high: 2070, low: 2050, close: 2065, volume: 100 },
+    ];
+    const mirror = (c: Candle): Candle => ({
+      ...c,
+      open: 4015 - c.open,
+      high: 4015 - c.low,
+      low: 4015 - c.high,
+      close: 4015 - c.close,
+    });
+
+    function run(isBuy: boolean) {
+      const series = isBuy ? buySeries : buySeries.map(mirror);
+      return simulateSingleNodeTrade({
+        box: makeSimpleBox({ isBullish: isBuy }),
+        isBuy,
+        originAnchorPrice: 0,
+        entrySeries: series,
+        exitSeries: series,
+        atrSeries: series,
+        settings,
+        pointSize: 0.01,
+        pipSize: 0.1,
+        digits: 2,
+        spreadPriceOverride: 0,
+      });
+    }
+
+    it('BUY: low of the entry candle is reported as maeR on all three tracks', () => {
+      const trade = run(true);
+      expect(trade).not.toBeNull();
+      expect(trade!.entryTimeMs).toBe(baseTs + 5 * step);
+      expect(trade!.slPrice).toBeCloseTo(2004, 6);
+      const out = trade!.slModes.fixed_pips;
+      expect(out.hitTP).toBeGreaterThan(0);
+      const expected = (2010 - 2006) / (2010 - 2004);
+      expect(out.maeR).toBeCloseTo(expected, 3);
+      expect(out.scaleOutMaeR).toBeCloseTo(expected, 3);
+      expect(out.beOnlyMaeR).toBeCloseTo(expected, 3);
+      expect(out.maeTimeMs).toBe(baseTs + 5 * step);
+    });
+
+    it('SELL: high of the entry candle is reported as maeR on all three tracks', () => {
+      const trade = run(false);
+      expect(trade).not.toBeNull();
+      expect(trade!.entryTimeMs).toBe(baseTs + 5 * step);
+      expect(trade!.slPrice).toBeCloseTo(2011, 6);
+      const out = trade!.slModes.fixed_pips;
+      expect(out.hitTP).toBeGreaterThan(0);
+      const expected = (2009 - 2005) / (2011 - 2005);
+      expect(out.maeR).toBeCloseTo(expected, 3);
+      expect(out.scaleOutMaeR).toBeCloseTo(expected, 3);
+      expect(out.beOnlyMaeR).toBeCloseTo(expected, 3);
+      expect(out.maeTimeMs).toBe(baseTs + 5 * step);
+    });
+  });
+  describe('S-04: exits start at the real fill minute, not at the start of the coarse entry candle', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 900_000; // 15m entry series
+    const mirror = (c: Candle): Candle => ({
+      ...c,
+      open: 4015 - c.open,
+      high: 4015 - c.low,
+      low: 4015 - c.high,
+      close: 4015 - c.close,
+    });
+    const settings = { ...DEFAULT_FLAGPRO_SETTINGS, slMode: 'fixed_pips' as const, slFixedPips: 10 };
+
+    // BUY box zone 2005..2010 on M15, entry 2010, SL 2004 (risk 6), TP1 = 2016.
+    const coarse: Candle[] = [];
+    for (let i = 0; i < 10; i++) {
+      const ts = baseTs + i * step;
+      if (i === 4) coarse.push({ timestamp: ts, open: 2010, high: 2016, low: 2009.5, close: 2015, volume: 100 });
+      else if (i === 5) coarse.push({ timestamp: ts, open: 2016, high: 2017, low: 2009.5, close: 2012, volume: 100 });
+      else if (i > 5) coarse.push({ timestamp: ts, open: 2012, high: 2013, low: 2011.5, close: 2012, volume: 100 });
+      else coarse.push({ timestamp: ts, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 });
+    }
+    // 1m series for the entry candle (bar 5) and after. Minutes 0..8 trade high (>= TP1) and never reach
+    // the entry; minute 9 is the first minute that touches 2010.
+    const fine: Candle[] = [];
+    for (let m = 0; m < 5 * 15; m++) {
+      const ts = baseTs + 5 * step + m * 60_000;
+      if (m < 9) fine.push({ timestamp: ts, open: 2016, high: 2017, low: 2012, close: 2016, volume: 10 });
+      else if (m === 9) fine.push({ timestamp: ts, open: 2012, high: 2012, low: 2009.5, close: 2011, volume: 10 });
+      else fine.push({ timestamp: ts, open: 2012, high: 2013, low: 2011.5, close: 2012, volume: 10 });
+    }
+
+    function run(isBuy: boolean) {
+      const entry = isBuy ? coarse : coarse.map(mirror);
+      const exit = isBuy ? fine : fine.map(mirror);
+      return simulateSingleNodeTrade({
+        box: makeSimpleBox({
+          isBullish: isBuy,
+          tf: '15m',
+          tfTag: 'M15',
+          t1Ms: baseTs,
+          t2Ms: baseTs + 10 * step,
+          formationTimeMs: baseTs + 2 * step,
+          confirmationTimeMs: baseTs + 3 * step,
+        }),
+        isBuy,
+        originAnchorPrice: 0,
+        entrySeries: entry,
+        exitSeries: exit,
+        atrSeries: entry,
+        settings,
+        pointSize: 0.01,
+        pipSize: 0.1,
+        digits: 2,
+        spreadPriceOverride: 0,
+      });
+    }
+
+    it('BUY: minutes before the touch do not count as TP hits; entry time is the touching minute', () => {
+      const trade = run(true);
+      expect(trade).not.toBeNull();
+      expect(trade!.entryTimeMs).toBe(baseTs + 5 * step + 9 * 60_000);
+      expect(trade!.hitTP).toBe(0);
+      expect(trade!.isClosed).toBe(false);
+    });
+
+    it('SELL: minutes before the touch do not count as TP hits; entry time is the touching minute', () => {
+      const trade = run(false);
+      expect(trade).not.toBeNull();
+      expect(trade!.entryTimeMs).toBe(baseTs + 5 * step + 9 * 60_000);
+      expect(trade!.hitTP).toBe(0);
+      expect(trade!.isClosed).toBe(false);
+    });
   });
 });
