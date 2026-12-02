@@ -9,6 +9,7 @@ import {
   countOptimizerCombinations,
   extractTopStrategies,
   MARKET_SESSION_PRESETS,
+  OptimizerDebug,
 } from '../dashboard/backtestAnalyzer';
 import {
   SimulatedTradeSetup,
@@ -450,5 +451,125 @@ describe('smartOptimizer — O-05 wiped account', () => {
       expect(row.maxEquityDdPct).toBeGreaterThanOrEqual(100);
       expect(row.accountWiped).toBe(true);
     }
+  });
+});
+
+describe('smartOptimizer — O-01 / O-06 stage-2 funnel', () => {
+  // Varied synthetic data: 4 timeframes, mixed sides, per-zone win probability differs so that
+  // the score / profit / PF / win-rate / low-loss lists really disagree.
+  const richSetups = (): SimulatedTradeSetup[] => {
+    const baseMs = Date.UTC(2026, 3, 1, 0, 0, 0);
+    const tfTags: Array<'M1' | 'M5' | 'M15' | 'H1'> = ['M1', 'M5', 'M15', 'H1'];
+    const out: SimulatedTradeSetup[] = [];
+    let seed = 12345;
+    const rnd = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    for (let i = 0; i < 400; i++) {
+      const entry = baseMs + i * 5_400_000 + Math.floor(rnd() * 3_000_000);
+      const tfTag = tfTags[i % 4];
+      const zone = i % 7;
+      const winProb = 0.3 + zone * 0.09;
+      const hit = rnd() < winProb ? (rnd() < 0.5 ? 2 : 4) : 0;
+      const risk = 6 + Math.floor(rnd() * 25);
+      const mae = hit > 0 ? rnd() * 0.8 : 1;
+      const sl = (mode: StopLossMode) =>
+        makeSlMode(mode, hit, true, entry + 300_000, risk + (mode === 'pure_atr' ? 4 : 0), mae);
+      out.push(
+        makeSetup({
+          id: `rich_${i}`,
+          tfTag,
+          nodeTypeKey: `${tfTag} Origin(H4) Z${zone}`,
+          isBuy: i % 3 !== 0,
+          entryTimeMs: entry,
+          slModes: {
+            fixed_pips: sl('fixed_pips'),
+            atr_buffer: sl('atr_buffer'),
+            pure_atr: sl('pure_atr'),
+            box_percent: sl('box_percent'),
+          },
+        })
+      );
+    }
+    return out;
+  };
+  const keyOf = (c: {
+    slMode: string;
+    exitModel: string;
+    sessionId: string;
+    side: string;
+    selectedZoneKeys: string[];
+  }) => `${c.slMode}|${c.exitModel}|${c.sessionId}|${c.side}|${c.selectedZoneKeys.join(',')}`;
+
+  it('stage 2 receives candidates from all five top-k lists (round-robin), not only the first two', () => {
+    const debug: OptimizerDebug = {};
+    extractTopStrategies({
+      rawSetups: richSetups(),
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: false,
+      minSample: 3,
+      topN: 20,
+      debug,
+    });
+    const lists = debug.stage1Lists!;
+    const stage2Keys = new Set(debug.stage2Candidates!.map(keyOf));
+    for (const name of ['byScore', 'byProfit', 'byPf', 'byWr', 'byLowGl'] as const) {
+      expect(lists[name].length).toBeGreaterThan(0);
+      // the best row of EVERY list must reach stage 2
+      expect(stage2Keys.has(keyOf(lists[name][0]))).toBe(true);
+    }
+    // lists are sorted by their own criterion
+    for (let i = 1; i < lists.byWr.length; i++) {
+      expect(lists.byWr[i - 1].winRate).toBeGreaterThanOrEqual(lists.byWr[i].winRate);
+    }
+    for (let i = 1; i < lists.byPf.length; i++) {
+      expect(lists.byPf[i - 1].profitFactor).toBeGreaterThanOrEqual(lists.byPf[i].profitFactor);
+    }
+    for (let i = 1; i < lists.byLowGl.length; i++) {
+      expect(lists.byLowGl[i - 1].gl).toBeLessThanOrEqual(lists.byLowGl[i].gl);
+    }
+    expect(debug.stage2Candidates!.length).toBeGreaterThan(45);
+  });
+
+  it('stage 1 does not let identical trade sets (sessions that share all hours) fill the top lists', () => {
+    const baseMs = Date.UTC(2026, 5, 1, 13, 0, 0);
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 40; i++) {
+      const entry = baseMs + i * 86_400_000; // always 13:00 UTC, inside all six sessions
+      const win = i % 4 !== 0;
+      const sl = (mode: StopLossMode) =>
+        makeSlMode(mode, win ? 2 : 0, true, entry + 300_000, 10, win ? 0.1 : 1);
+      setups.push(
+        makeSetup({
+          id: `same_${i}`,
+          tfTag: i % 2 === 0 ? 'M5' : 'M15',
+          nodeTypeKey: i % 2 === 0 ? 'M5 Origin(H4) BU' : 'M15 DP(H4) BE',
+          isBuy: i % 2 === 0,
+          entryTimeMs: entry,
+          slModes: {
+            fixed_pips: sl('fixed_pips'),
+            atr_buffer: sl('atr_buffer'),
+            pure_atr: sl('pure_atr'),
+            box_percent: sl('box_percent'),
+          },
+        })
+      );
+    }
+    const debug: OptimizerDebug = {};
+    const top = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+      topN: 20,
+      debug,
+    });
+    const noSession = (c: { slMode: string; exitModel: string; side: string; selectedZoneKeys: string[] }) =>
+      `${c.slMode}|${c.exitModel}|${c.side}|${c.selectedZoneKeys.join(',')}`;
+    const cands = debug.stage2Candidates!;
+    expect(new Set(cands.map(noSession)).size).toBe(cands.length);
+    expect(new Set(top.map(noSession)).size).toBe(top.length);
+    expect(top.length).toBeGreaterThanOrEqual(20);
   });
 });

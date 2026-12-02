@@ -582,6 +582,30 @@ export function countOptimizerCombinations(
   );
 }
 
+/** Compact description of a stage-1 candidate; only used to test the stage-1 -> stage-2 funnel. */
+export interface OptimizerCandidateInfo {
+  slMode: StopLossMode;
+  exitModel: ExitStrategyModel;
+  sessionId: MarketSessionId;
+  side: 'ALL' | 'BUY' | 'SELL';
+  allowedTfs: string[];
+  selectedZoneKeys: string[];
+  trades: number;
+  winRate: number;
+  profitFactor: number;
+  netProfit: number;
+  gl: number;
+}
+
+/** Optional out-parameter of `extractTopStrategies`: filled with the funnel contents when passed. */
+export interface OptimizerDebug {
+  stage1Lists?: Record<
+    'byScore' | 'byProfit' | 'byPf' | 'byWr' | 'byLowGl',
+    OptimizerCandidateInfo[]
+  >;
+  stage2Candidates?: OptimizerCandidateInfo[];
+}
+
 export function extractTopStrategies(params: {
   rawSetups: SimulatedTradeSetup[];
   moneyCfg: DashboardMoneyConfig;
@@ -589,6 +613,7 @@ export function extractTopStrategies(params: {
   minSample: number;
   maxEquityDdCapPct?: number;
   topN?: number;
+  debug?: OptimizerDebug;
 }): OptimizerProfile[] {
   const {
     rawSetups,
@@ -597,6 +622,7 @@ export function extractTopStrategies(params: {
     minSample,
     maxEquityDdCapPct,
     topN = 20,
+    debug,
   } = params;
 
   const pool = (
@@ -789,6 +815,16 @@ export function extractTopStrategies(params: {
   const byLowGl: Stage1Candidate[] = [];
 
   const minFloor = Math.max(3, minSample);
+
+  // O-06: candidates that produce exactly the same trade set (e.g. sessions sharing all trade hours)
+  // must not take several top-k slots. Keep one per key, preferring the simpler description.
+  const seenStage1 = new Map<string, Stage1Candidate>();
+  const popCount = (m: number): number => {
+    let c = 0;
+    for (let x = m; x > 0; x >>= 1) c += x & 1;
+    return c;
+  };
+  const complexityOf = (c: Stage1Candidate): number => popCount(c.tfMask) * 100 - c.sessIdx;
 
   const tryInsertTop = (
     arr: Stage1Candidate[],
@@ -1176,6 +1212,19 @@ export function extractTopStrategies(params: {
                   pickedZones.push(z);
                 }
               }
+              const zoneSig = pickedZones.join(',');
+              const dupKey = `${slIdx}|${emIdx}|${sideIdx}|${zoneSig}|${tot}|${Math.round(net * 100)}|${Math.round(gl * 100)}`;
+              const prevDup = seenStage1.get(dupKey);
+              if (prevDup) {
+                // Same trade set already in the lists: only swap in the simpler description (in place).
+                if (popCount(tfMask) * 100 - sessIdx < complexityOf(prevDup)) {
+                  prevDup.tfMask = tfMask;
+                  prevDup.sessIdx = sessIdx;
+                  prevDup.tierIdx = tierIdx;
+                  prevDup.zoneMaskSet = zoneMaskSet;
+                }
+                continue;
+              }
 
               const cand: Stage1Candidate = {
                 slIdx,
@@ -1185,7 +1234,7 @@ export function extractTopStrategies(params: {
                 sideIdx,
                 tierIdx,
                 zoneMaskSet,
-                zoneSig: pickedZones.join(','),
+                zoneSig,
                 trades: tot,
                 winRate: wr,
                 profitFactor: pf,
@@ -1197,6 +1246,7 @@ export function extractTopStrategies(params: {
                 oosConsistent,
               };
 
+              seenStage1.set(dupKey, cand);
               if (wantScore) insertTop(byScore, cand, 35, (a, b) => b.prelimScore - a.prelimScore);
               if (wantProfit) insertTop(byProfit, cand, 25, (a, b) => b.netProfit - a.netProfit);
               if (wantPf) insertTop(byPf, cand, 15, (a, b) => b.profitFactor - a.profitFactor || b.netProfit - a.netProfit);
@@ -1209,16 +1259,50 @@ export function extractTopStrategies(params: {
     }
   }
 
-  // Merge unique Stage 1 candidates (capped proportional to topN for Stage 2 exact portfolio simulation)
-  const stage2Cap = Math.max(45, topN * 2);
+  // Merge unique Stage 1 candidates for the exact stage-2 simulation. Every list is fully sorted by its own
+  // criterion (insertTop sorts only once a list is full), then merged round-robin so each criterion
+  // (score, profit, PF, win rate, low gross loss) keeps its share when the cap is hit.
+  const stage2Cap = 150;
+  byScore.sort((a, b) => b.prelimScore - a.prelimScore);
+  byProfit.sort((a, b) => b.netProfit - a.netProfit);
+  byPf.sort((a, b) => b.profitFactor - a.profitFactor || b.netProfit - a.netProfit);
+  byWr.sort((a, b) => b.winRate - a.winRate || b.netProfit - a.netProfit);
+  byLowGl.sort((a, b) => a.gl - b.gl || b.netProfit - a.netProfit);
   const mergedMap = new Map<string, Stage1Candidate>();
-  for (const list of [byScore, byProfit, byPf, byWr, byLowGl]) {
-    for (const c of list) {
+  const mergeLists = [byScore, byProfit, byPf, byWr, byLowGl];
+  const longest = Math.max(...mergeLists.map((l) => l.length));
+  for (let round = 0; round < longest && mergedMap.size < stage2Cap; round++) {
+    for (const list of mergeLists) {
+      if (round >= list.length) continue;
+      const c = list[round];
       const k = `${c.slIdx}|${c.emIdx}|${c.sessIdx}|${c.sideIdx}|${c.zoneSig}`;
       if (!mergedMap.has(k)) mergedMap.set(k, c);
       if (mergedMap.size >= stage2Cap) break;
     }
-    if (mergedMap.size >= stage2Cap) break;
+  }
+
+  if (debug) {
+    const info = (c: Stage1Candidate): OptimizerCandidateInfo => ({
+      slMode: STOP_LOSS_MODES_ORDER[c.slIdx],
+      exitModel: EXIT_STRATEGY_MODELS[c.emIdx].model,
+      sessionId: MARKET_SESSION_PRESETS[c.sessIdx].id,
+      side: c.sideIdx === 1 ? 'BUY' : c.sideIdx === 2 ? 'SELL' : 'ALL',
+      allowedTfs: tfList.filter((_, idx) => (c.tfMask & (1 << idx)) !== 0),
+      selectedZoneKeys: zoneKeys.filter((_, idx) => c.zoneMaskSet[idx] === 1),
+      trades: c.trades,
+      winRate: c.winRate,
+      profitFactor: c.profitFactor,
+      netProfit: c.netProfit,
+      gl: c.gl,
+    });
+    debug.stage1Lists = {
+      byScore: byScore.map(info),
+      byProfit: byProfit.map(info),
+      byPf: byPf.map(info),
+      byWr: byWr.map(info),
+      byLowGl: byLowGl.map(info),
+    };
+    debug.stage2Candidates = Array.from(mergedMap.values()).map(info);
   }
 
   if (mergedMap.size === 0) return [];
