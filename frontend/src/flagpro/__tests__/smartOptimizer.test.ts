@@ -7,9 +7,11 @@ import {
 import {
   analyzeBacktestRun,
   countOptimizerCombinations,
+  describeAppliedProfile,
   extractTopStrategies,
   MARKET_SESSION_PRESETS,
   OptimizerDebug,
+  OptimizerProfile,
 } from '../dashboard/backtestAnalyzer';
 import {
   SimulatedTradeSetup,
@@ -754,5 +756,36 @@ describe('smartOptimizer — O-08 what-if uses the shared group key', () => {
     const expected = report.recommendedZones.reduce((acc, z) => acc + z.row.total, 0);
     expect(expected).toBe(6);
     expect(report.whatIfRecommended.trades).toBe(expected);
+  });
+});
+
+describe('smartOptimizer — O-07 applied-profile text', () => {
+  const profile = {
+    rank: 1,
+    slModeTitleFa: 'ATR + بافر (ATR Buffer)',
+    exitModelTitleFa: 'نیمه TP1 نیمه TP2',
+    sessionTitleFa: 'لندن و نیویورک',
+    side: 'BUY',
+    selectedZoneKeys: ['M5 Origin(H4) BU', 'M5 DP(H4) BE'],
+    netProfit: 120.5,
+  } as unknown as OptimizerProfile;
+
+  it('describes the applied profile: kept zones of all zones, models, session, side and net profit before -> after', () => {
+    const text = describeAppliedProfile({ profile, applied: true, totalZones: 9, netBefore: 80.25 });
+    expect(text).toContain('رتبهٔ ۱ اعمال شد');
+    expect(text).toContain('2 ناحیه نگه داشته شد از 9 ناحیه');
+    expect(text).toContain('ATR + بافر (ATR Buffer)');
+    expect(text).toContain('نیمه TP1 نیمه TP2');
+    expect(text).toContain('لندن و نیویورک');
+    expect(text).toContain('BUY');
+    expect(text).toContain('سود خالص قبل: $80.25');
+    expect(text).toContain('بعد: $120.50');
+    expect(text).not.toContain('جلوگیری');
+  });
+
+  it('says the profile was only proposed when it was not applied', () => {
+    const text = describeAppliedProfile({ profile, applied: false, totalZones: 9, netBefore: 80.25 });
+    expect(text).toContain('اعمال نشد');
+    expect(text).not.toContain('اعمال شد');
   });
 });

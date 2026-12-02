@@ -1470,6 +1470,32 @@ export function extractTopStrategies(params: {
   return finalList;
 }
 
+const toPersianDigits = (n: number): string =>
+  String(n).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
+
+/**
+ * O-07: the audit line shown after "بررسی هوشمند", built from the profile itself (its stop-loss mode, exit model,
+ * session, side and zones) instead of from the top-bar settings. `netBefore` is the net profit with the profile's
+ * stop-loss/exit models and ALL zones; `profile.netProfit` is the net profit after its filters.
+ */
+export function describeAppliedProfile(params: {
+  profile: OptimizerProfile;
+  applied: boolean;
+  totalZones: number;
+  netBefore: number;
+}): string {
+  const { profile, applied, totalZones, netBefore } = params;
+  const sideFa = profile.side === 'ALL' ? 'همه جهت‌ها' : profile.side;
+  const head = applied
+    ? `رتبهٔ ${toPersianDigits(profile.rank)} اعمال شد`
+    : `رتبهٔ ${toPersianDigits(profile.rank)} پیشنهاد شد (اعمال نشد)`;
+  return (
+    `✅ ${head}: ${profile.selectedZoneKeys.length} ناحیه نگه داشته شد از ${totalZones} ناحیه ` +
+    `(مدل استاپ ${profile.slModeTitleFa} · خروج ${profile.exitModelTitleFa} · سشن ${profile.sessionTitleFa} · جهت ${sideFa}) ` +
+    `· سود خالص قبل: $${netBefore.toFixed(2)} ← بعد: $${profile.netProfit.toFixed(2)}`
+  );
+}
+
 export function optimizeAnalyzerStrategies(params: {
   trades: EvaluatedMoneyTrade[];
   moneyCfg: DashboardMoneyConfig;

@@ -20,6 +20,7 @@ import {
 import {
   analyzeBacktestRun,
   countOptimizerCombinations,
+  describeAppliedProfile,
   extractTopStrategies,
   filterTradesForAnalyzer,
   loadAnalyzerRules,
@@ -340,8 +341,6 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     const winningExact = exactRows.filter(
       (r) => r.total >= minSample && (r.profitFactor ?? 0) >= 1.0 && r.netMoney > 0
     );
-    const losingExact = exactRows.filter((r) => r.netMoney < 0);
-    const savedLossMoney = losingExact.reduce((acc, r) => acc + Math.abs(r.netMoney), 0);
 
     const m1Kept = winningExact.filter((r) => r.tfTag === 'M1');
     const m5m15Kept = winningExact.filter((r) => r.tfTag === 'M5' || r.tfTag === 'M15');
@@ -363,8 +362,37 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       }
     }
 
+    // O-07: the headline comes from the profile itself (its models, session, side, zones), not from the top bar.
+    const headlineProfile = profiles.find((p) => !p.accountWiped);
+    let headline: string;
+    if (headlineProfile) {
+      const zonePool = excludeH4Plus
+        ? effectiveRawSetups.filter((s) => !MACRO_TF_TAGS.has(s.tfTag || ''))
+        : effectiveRawSetups;
+      const totalZones = new Set(zonePool.map((s) => nodeTypeKeyOf(s))).size;
+      const netBefore = computePortfolioSimulation(
+        zonePool,
+        {
+          ...moneyCfg,
+          slModeOverride: headlineProfile.slMode,
+          exitModel: headlineProfile.exitModel,
+        },
+        { kpisOnly: true }
+      ).kpis.netProfit;
+      headline = describeAppliedProfile({
+        profile: headlineProfile,
+        applied: applyFilter,
+        totalZones,
+        netBefore,
+      });
+    } else if (profiles.length > 0) {
+      headline = '⚠️ همهٔ پیشنهادها با این لات حساب را صفر می‌کنند؛ چیزی اعمال نشد.';
+    } else {
+      headline = `✅ بررسی کامل انجام شد (${excludeH4Plus ? 'H4/D1/W1 از معاملات کنار گذاشته شدند' : 'همه تایم‌ها'}): ${winningExact.length} ناحیه سودده (با حداقل ${minSample} معامله و PF ≥ 1.0) شناسایی شد.`;
+    }
+
     const lines: string[] = [
-      `✅ بررسی کامل انجام شد (${excludeH4Plus ? 'H4/D1/W1 از معاملات کنار گذاشته شدند' : 'همه تایم‌ها'}): ${winningExact.length} ناحیه سودده (با حداقل ${minSample} معامله و PF ≥ 1.0) شناسایی و ${losingExact.length} ناحیه ضررده حذف شدند (جلوگیری از $${savedLossMoney.toFixed(0)} ضرر).`,
+      headline,
       m1Kept.length > 0
         ? `🎯 از تایم‌فریم ۱ دقیقه (M1) ${m1Kept.length} ستاپ سودده نگه داشته شد: ${m1Kept.slice(0, 6).map((x) => `${x.key} (PF ${x.profitFactor})`).join(' · ')}`
         : `⏱️ در تایم‌فریم ۱ دقیقه (M1) ناحیه سودده‌ای با حداقل ${minSample} معامله یافت نشد.`,
