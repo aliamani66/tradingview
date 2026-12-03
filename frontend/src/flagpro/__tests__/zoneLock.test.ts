@@ -6,6 +6,7 @@ import {
   ZoneLockSettings,
 } from '../types';
 import {
+  buildZoneLockFromSelection,
   normalizeZoneLock,
   tradeAllowedByZoneLock,
   tradeMatchesZoneFilter,
@@ -150,5 +151,53 @@ describe('zoneLock in FlagPro settings', () => {
       zoneLock: 'garbage' as never,
     });
     expect(useFlagProStore.getState().settings.zoneLock).toBeNull();
+  });
+});
+
+describe('buildZoneLockFromSelection', () => {
+  const filter: ZoneFilterFields = {
+    allowedTfs: ['M5', 'M15'],
+    allowedHours: [14, 8, 10],
+    side: 'BUY',
+    selectedZoneKeys: ['M5 Origin(H4) BU'],
+    grouping: 'exact',
+  };
+
+  it('copies the five filter fields, sorts hours and stamps the time and label', () => {
+    const lock = buildZoneLockFromSelection({
+      filter,
+      exitModel: 'scale_out_be',
+      nowMs: 1234,
+      sourceLabel: 'rank',
+    });
+    expect(lock).toEqual({
+      allowedTfs: ['M5', 'M15'],
+      allowedHours: [8, 10, 14],
+      side: 'BUY',
+      selectedZoneKeys: ['M5 Origin(H4) BU'],
+      grouping: 'exact',
+      exitModel: 'scale_out_be',
+      appliedAtMs: 1234,
+      sourceLabel: 'rank',
+    });
+    expect(lock!.allowedTfs).not.toBe(filter.allowedTfs);
+    expect(lock!.selectedZoneKeys).not.toBe(filter.selectedZoneKeys);
+    expect(filter.allowedHours).toEqual([14, 8, 10]);
+  });
+
+  it('returns null when no timeframe or no hour is ticked', () => {
+    const p = { exitModel: 'scale_out_be' as const, nowMs: 1 };
+    expect(buildZoneLockFromSelection({ ...p, filter: { ...filter, allowedTfs: [] } })).toBeNull();
+    expect(buildZoneLockFromSelection({ ...p, filter: { ...filter, allowedHours: [] } })).toBeNull();
+  });
+
+  it('allows an empty zone selection', () => {
+    const lock = buildZoneLockFromSelection({
+      filter: { ...filter, selectedZoneKeys: [] },
+      exitModel: 'scale_out_be',
+      nowMs: 1,
+    });
+    expect(lock).not.toBeNull();
+    expect(lock!.selectedZoneKeys).toEqual([]);
   });
 });

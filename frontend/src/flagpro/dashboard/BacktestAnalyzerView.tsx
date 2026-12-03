@@ -5,6 +5,7 @@ import {
   ClipboardCopy,
   Clock,
   Filter,
+  Lock,
   RotateCcw,
   Sparkles,
   TrendingUp,
@@ -13,7 +14,9 @@ import {
   SimulatedTradeSetup,
   StopLossMode,
   ZoneFilterFields,
+  ZoneLockSettings,
 } from '../types';
+import { buildZoneLockFromSelection } from '../engine/zoneLock';
 import {
   computePortfolioSimulation,
   DashboardMoneyConfig,
@@ -72,6 +75,7 @@ export interface BacktestAnalyzerViewProps {
   onSyncFilter?: (filter: AnalyzerDashboardFilter | null) => void;
   onChangeExitModel?: (model: ExitStrategyModel) => void;
   onChangeSlMode?: (mode: StopLossMode) => void;
+  onApplyToChart?: (lock: ZoneLockSettings) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -91,6 +95,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   onSyncFilter,
   onChangeExitModel,
   onChangeSlMode,
+  onApplyToChart,
   onNotify,
 }) => {
   const userTouchedRef = React.useRef<boolean>(false);
@@ -499,6 +504,26 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     onNotify('فیلتر انتخابی روی نمودار رشد و کل داشبورد اعمال شد!');
   };
 
+  const handleApplyToChart = () => {
+    const lock = buildZoneLockFromSelection({
+      filter: {
+        allowedTfs: Array.from(enabledTfs),
+        allowedHours: Array.from(enabledHours),
+        side: sideFilter,
+        selectedZoneKeys: Array.from(selectedZoneKeys),
+        grouping,
+      },
+      exitModel: moneyCfg.exitModel,
+      nowMs: Date.now(),
+      sourceLabel: selectedStrategyRank !== null ? `رتبه #${selectedStrategyRank}` : 'انتخاب دستی',
+    });
+    if (!lock) {
+      onNotify('حداقل یک تایم‌فریم و یک ساعت باید تیک خورده باشد.');
+      return;
+    }
+    onApplyToChart?.(lock);
+  };
+
   const handleCopySummary = async () => {
     try {
       await navigator.clipboard.writeText(filteredReport.plainSummaryText);
@@ -542,6 +567,20 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
               {selectedZoneKeys.size > 0 ? ` (${selectedZoneKeys.size} ناحیه)` : ''}
             </span>
           </button>
+
+          {onApplyToChart && (
+            <button
+              type="button"
+              onClick={handleApplyToChart}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold cursor-pointer shadow"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>
+                اعمال روی اندیکاتور فلگ‌پرو
+                {selectedZoneKeys.size > 0 ? ` (${selectedZoneKeys.size} ناحیه)` : ''}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"

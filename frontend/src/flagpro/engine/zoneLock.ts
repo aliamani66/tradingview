@@ -8,6 +8,7 @@ import {
   nodeGroupKeyOf,
   nodeTypeKeyOf,
 } from '../dashboard/nodeTypeTable';
+import type { ExitStrategyModel } from '../dashboard/analyticsEngine';
 
 const SIDES = ['ALL', 'BUY', 'SELL'];
 const GROUPINGS: NodeGroupingMode[] = ['exact', 'role_family', 'tf_role_family'];
@@ -66,5 +67,26 @@ export function normalizeZoneLock(raw: unknown): ZoneLockSettings | null {
     exitModel: r.exitModel as ZoneLockSettings['exitModel'],
     appliedAtMs: r.appliedAtMs,
     ...(typeof r.sourceLabel === 'string' ? { sourceLabel: r.sourceLabel } : {}),
+  };
+}
+
+// Null when the selection would block every trade (no timeframe or no hour ticked).
+export function buildZoneLockFromSelection(p: {
+  filter: ZoneFilterFields;
+  exitModel: ExitStrategyModel;
+  nowMs: number;
+  sourceLabel?: string;
+}): ZoneLockSettings | null {
+  const { filter } = p;
+  if (filter.allowedTfs.length === 0 || filter.allowedHours.length === 0) return null;
+  return {
+    allowedTfs: [...filter.allowedTfs],
+    allowedHours: [...filter.allowedHours].sort((a, b) => a - b),
+    side: filter.side,
+    selectedZoneKeys: [...filter.selectedZoneKeys],
+    grouping: filter.grouping,
+    exitModel: p.exitModel,
+    appliedAtMs: p.nowMs,
+    ...(p.sourceLabel ? { sourceLabel: p.sourceLabel } : {}),
   };
 }

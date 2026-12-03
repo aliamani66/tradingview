@@ -24,6 +24,7 @@ import {
   SavedDashboardScenario,
   SimulatedTradeSetup,
   StopLossMode,
+  ZoneLockSettings,
 } from '../types';
 import {
   AntiSlFilterId,
@@ -487,6 +488,25 @@ export const FlagProDashboardApp: React.FC = () => {
     notify('لیست الگوهای منتخب مستقیماً روی چارت زنده اعمال شد.');
   };
 
+  const handleApplyZoneLockToChart = async (lock: ZoneLockSettings) => {
+    if (!(await isChartTabOpen())) {
+      notify('تب چارت باز نیست؛ اول چارت را باز کنید و دوباره بزنید.');
+      return;
+    }
+    sendDashboardCommandToChart({
+      type: 'apply_settings_to_chart',
+      settingsPatch: {
+        zoneLock: lock,
+        ...(moneyCfg.slModeOverride ? { slMode: moneyCfg.slModeOverride } : {}),
+      },
+    });
+    const sideFa =
+      lock.side === 'ALL' ? 'خرید و فروش' : lock.side === 'BUY' ? 'فقط خرید' : 'فقط فروش';
+    notify(
+      `قفل نواحی روی اندیکاتور اعمال شد: ${lock.selectedZoneKeys.length || 'همه'} ناحیه · ${lock.allowedTfs.join('، ')} · ${lock.allowedHours.length} ساعت · ${sideFa}`
+    );
+  };
+
   const handleSaveCurrentScenario = async () => {
     if (!snapshot) return;
     const title =
@@ -678,6 +698,7 @@ export const FlagProDashboardApp: React.FC = () => {
             onSyncFilter={setAnalyzerFilter}
             onChangeExitModel={setExitModel}
             onChangeSlMode={setSlModeOverride}
+            onApplyToChart={(lock) => void handleApplyZoneLockToChart(lock)}
             onNotify={notify}
           />
         )}
