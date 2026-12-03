@@ -23,6 +23,7 @@ import { useChartStore } from '../../store/useChartStore';
 import { TRADE_FILTERS_ACTIVE } from '../engine/tradeFilters';
 import { buildFlagProTradesCsv } from '../engine/tradeSimulator';
 import { FlagProPresetId, useFlagProStore } from '../store/useFlagProStore';
+import { describeZoneLockFa } from './zoneLockSummary';
 import { openFlagProDashboardTab } from '../sync/flagProSyncBus';
 import {
   ALL_ROLES_VISIBLE,
@@ -985,6 +986,41 @@ export const FlagProSidebarPanel: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              {/* Zone lock from the dashboard analyzer: kept outside the dimmed kings block */}
+              {settings.zoneLock ? (
+                <div className="rounded bg-[#131722] border border-[#38bdf8]/35 p-2 space-y-1.5">
+                  <div className="font-semibold text-[#38bdf8] text-[11px]">
+                    🔒 قفل نواحی فعال است
+                  </div>
+                  <div className="space-y-0.5 text-[10px] text-[#d1d4dc]">
+                    {describeZoneLockFa(settings.zoneLock).map((line) => (
+                      <div key={line}>{line}</div>
+                    ))}
+                    <div dir="ltr" className="text-left text-[#787b86] font-mono">
+                      {`زمان اعمال: ${new Date(settings.zoneLock.appliedAtMs).toLocaleString('en-GB', {
+                        timeZone: 'Asia/Tehran',
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })}`}
+                    </div>
+                  </div>
+                  <div className="text-[9.5px] text-[#787b86]">
+                    فقط معامله‌های این نواحی روی چارت باز می‌شوند. بک‌تست همیشه همه نواحی را می‌زند.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => updateSettings({ zoneLock: null })}
+                    className="w-full px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] border border-[#2a2e39] text-[10px] text-[#ff9800] font-semibold cursor-pointer transition-colors"
+                  >
+                    برداشتن قفل
+                  </button>
+                </div>
+              ) : (
+                <div className="text-[10px] text-[#787b86]">
+                  قفل نواحی خاموش است. از داشبورد ← بررسی هوشمند ← «اعمال روی اندیکاتور فلگ‌پرو» فعال می‌شود.
+                </div>
+              )}
 
               {/* Golden Kings & Smart Anti-SL Filters */}
               {!TRADE_FILTERS_ACTIVE && (
