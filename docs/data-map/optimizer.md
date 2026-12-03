@@ -19,9 +19,8 @@
 |---|---|---|---|
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, define | `OptimizerProfile`, `searchStrategies`, `extractTopStrategies`, `extractStrategyCategories`, `StrategyCategories`, `STRATEGY_CATEGORY_ORDER`, `pickDefaultCategory`, `analyzeBacktestRun`, `TOP_STRATEGIES_QUOTAS` | Defines the profile shape, runs the two-stage search, ranks and groups results and builds the run report. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, show | `extractStrategyCategories`, `analyzeBacktestRun`, `OptimizerProfile`, `StrategyCategoryId`, `STRATEGY_CATEGORY_LABELS_FA` | Runs the category search, shows the tabs and rows and applies the selected profile. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use | `extractTopStrategies` | Auto-runs the top strategy search and applies the first non-wiped profile to the dashboard filter. |
+| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use | `extractTopStrategies` | Auto-runs the top strategy search with the saved risk limits (not the drawdown cap, which is not saved) and applies the first non-wiped profile to the dashboard filter. |
 
 ## Inconsistencies
 
-- `extractTopStrategies` (dashboard auto-apply in `FlagProDashboardApp`) is called without `maxEquityDdCapPct` and ranks by `oosConsistent` then composite score, while `BacktestAnalyzerView` passes `maxEqDdCapPct` to `extractStrategyCategories` and its default tab is the first non-empty of low, medium, high, topProfit; so the same data can auto-apply a different strategy than the analyzer view would pick.
-- `extractTopStrategies` uses `DEFAULT_RISK_THRESHOLDS` instead of the user limits (see risk-class).
+- `extractTopStrategies` (dashboard auto-apply in `FlagProDashboardApp`) is called without `maxEquityDdCapPct` (the analyzer view keeps that cap only as component state, so it is not saved in the rules) and ranks by `oosConsistent` then composite score, while `BacktestAnalyzerView` passes `maxEqDdCapPct` to `extractStrategyCategories` and its default tab is the first non-empty of low, medium, high, topProfit; so the same data can auto-apply a different strategy than the analyzer view would pick.

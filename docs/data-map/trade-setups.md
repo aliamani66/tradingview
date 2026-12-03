@@ -30,7 +30,7 @@
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `nodeTypeKeyOf`, `roleFamilyOf`, `isTradeStillOpen`, `buildNodeTypeTable` | Groups evaluated trades by node type and counts wins and losses per group. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | carry, show | `trades` | Receives evaluated trades and shows the node type table. |
 | `frontend/src/flagpro/engine/singleNodeSim.ts` | compute | `simulateSingleNodeTrade` | Creates the trade setup of one node: departure, entry, SL, TPs, outcome in every SL mode. |
-| `frontend/src/flagpro/engine/tradeLedger.ts` | compute, carry | `applyTradeLedger`, `withFreshOutcome` | Keeps the first recorded entry of each trade and updates only its outcome from fresh simulation. |
+| `frontend/src/flagpro/engine/tradeLedger.ts` | compute, carry | `applyTradeLedger`, `withFreshOutcome` | Keeps the first recorded entry of each trade and updates only its outcome from fresh simulation; recomputes snapshot stats with `summarizeTradeStats`. |
 | `frontend/src/flagpro/engine/tradeSimulator.ts` | compute | `simulateFlagProTrades`, `advanceEnteredTrade` | Simulates a trade per box into activeTrades and allEvaluatedTrades; advances a recorded trade on new candles. |
 | `frontend/src/flagpro/engine/zoneLock.ts` | use | `tradeMatchesZoneFilter`, `tradeAllowedByZoneLock`, `tradesToInspectForBox` | Filters setups by timeframe, hour, side and zone key. |
 | `frontend/src/flagpro/overlay/useFlagProChartMount.tsx` | carry, show | `FlagProChartHud` | Passes the snapshot trades to the chart and shows a trade in the hover HUD. |
@@ -39,6 +39,5 @@
 
 ## Inconsistencies
 
-- Win and loss are decided in three ways: `applyTradeLedger` (`engine/tradeLedger.ts`) counts a closed trade as a win when `scaleOutAvgR > 0 || realizedR > 0` and a loss otherwise (breakeven counts as loss, no commission), while `computePortfolioSimulation` uses `classifyOutcome` on net money with a separate breakeven class (`dashboard/analyticsEngine.ts`); the ledger comment says "same rule as the dashboard" but the code differs.
 - `FlagProDashboardApp` builds `rawPool` from `allEvaluatedTrades` (all simulated, including trades hidden by chart filters) but the default (non run, non raw) `activeSetups` branch uses `snapshot.trades` only; the same snapshot gives two different pools depending on `scopeMode`.
 - The fallback node key `${tfTag} | ${conciseRole}` is written inline in `FlagProDashboardApp` `activeSetups` instead of calling `nodeTypeKeyOf` (see node-type-key).

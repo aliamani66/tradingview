@@ -1,6 +1,6 @@
 # expectancy — امید ریاضی، میانگین برد/باخت و نسبت‌های دیگر
 
-- Meaning: Average result per trade and related ratios. Dashboard: `avgTradeMoney = netProfit / closedTrades` and `avgTradeR = totalNetR / closedTrades` (break-even included in the count), plus `maxConsecWins`/`maxConsecLosses`. Backend paper backtest: `expectancy_r = winProb*avgWinR - lossProb*avgLossR`, `expectancy_money = net_profit / total`. Journal: also `expectancy_pips`, `avg_win_money`, `avg_loss_money`, `payoff_ratio`, `sharpe_ratio`.
+- Meaning: Average result per trade and related ratios. Dashboard: `avgTradeMoney = netProfit / closedTrades` and `avgTradeR = totalNetR / closedTrades` (break-even included in the count), plus `maxConsecWins`/`maxConsecLosses`. Backend paper backtest: `expectancy_r = winProb*avgWinR - lossProb*avgLossR`, `expectancy_money = net_profit / total`. Journal: also `expectancy_pips`, `avg_win_money`, `avg_loss_money`, `payoff_ratio`, `sharpe_ratio`; in both backend services break-even (pnl 0) is outside the loss list, so it does not dilute average loss or payoff.
 - Detect: `expectanc|avg_?(win|loss|trade)_?money|payoff|sharpe|streak`
 
 ## Flow
@@ -29,6 +29,4 @@ The three computations are independent.
 
 ## Inconsistencies
 
-- Win and loss sets differ: `backtest_service.py` and `journal_service.py` treat `pnl <= 0` as loss (break-even is a loss in `avg_loss_*`, probabilities and streaks), while `analyticsEngine.ts` `classifyOutcome` keeps R = 0 outside wins and losses.
-- Streaks: `analyticsEngine.ts` `computePortfolioSimulation` counts `maxConsecWins`/`maxConsecLosses` in entry order and a break-even trade does not reset the streak; `journal_service.py` counts in close-time order and any `net_pnl <= 0` resets the win streak.
 - Different units: dashboard has no `expectancy_r` (only `avgTradeR`); backend `expectancy_r` uses averages rounded to 2 decimals before multiplying, so it can differ slightly from `net R / trades`.

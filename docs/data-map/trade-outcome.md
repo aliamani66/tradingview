@@ -8,7 +8,7 @@
 `classifyOutcome(netMoney, effectiveR)` is defined once in `analyticsEngine.ts` and returns `TradeOutcome`.
 `computePortfolioSimulation` calls it per trade to drive wins, losses, the break-even count and the streaks; the aggregators `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns`, `buildChainAnalytics` and `buildAntiSlFilterAudit` call it per grouped trade.
 `analyzeBacktestRun`, `searchStrategies`, `buildTimeframeSummary`, `buildNodeTypeTable` and `buildMouthDpTable` call it to count wins and losses for win rate and profit factor; the label itself is not stored, only the counts.
-Not covered by this rule (own R-sign rules, see win-rate): `runFlagProPipeline`, `applyTradeLedger`, `runToSnapshot`, and the Python backend.
+Not covered by this rule (own R-sign rule via `summarizeTradeStats`, see win-rate): `runFlagProPipeline`, `applyTradeLedger`, `runToSnapshot`, and the Python backend.
 
 ## Files
 
@@ -21,5 +21,8 @@ Not covered by this rule (own R-sign rules, see win-rate): `runFlagProPipeline`,
 
 ## Inconsistencies
 
-- `engine/pipeline.ts:runFlagProPipeline`, `engine/tradeLedger.ts:applyTradeLedger` and `dashboard/dataSource.ts:runToSnapshot` do not use `classifyOutcome`; they classify by the sign of scaleOutAvgR / realizedR (no commission), so a trade with tiny positive R but negative netMoney after commission is a win in the snapshot stats and a loss in the dashboard.
 - `backend/backtest_service.py` and `backend/journal_service.py` use pnl above 0 as win and everything else as loss (no break-even class).
+
+## Known differences
+
+- `engine/tradeStatsSummary.ts:summarizeTradeStats` (used by `runFlagProPipeline`, `applyTradeLedger`, `runToSnapshot`) classifies by the sign of scaleOutAvgR, without commission, so a tiny win eaten by commission is a win in the snapshot stats and a loss in the dashboard; intentional: the chart side has no money settings.

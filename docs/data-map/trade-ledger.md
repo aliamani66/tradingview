@@ -16,12 +16,11 @@
 
 | File | Role | Where | Note |
 |---|---|---|---|
-| `frontend/src/flagpro/engine/tradeLedger.ts` | compute, define | `TradeLedger`, `createTradeLedger`, `tradeLedgerScopeKey`, `applyTradeLedger`, `LedgerEntry`, `frozenBoxes` | Defines the ledger, records trades and builds the frozen boxes and recomputed stats. |
+| `frontend/src/flagpro/engine/tradeLedger.ts` | compute, define | `TradeLedger`, `createTradeLedger`, `tradeLedgerScopeKey`, `applyTradeLedger`, `LedgerEntry`, `frozenBoxes` | Defines the ledger, records trades and builds the frozen boxes; stats are recomputed with `summarizeTradeStats` (closed trades only). |
 | `frontend/src/flagpro/overlay/flagProCanvasLayer.ts` | show | `isFrozenTradeBox` | Dims frozen boxes and prefixes their label. |
 | `frontend/src/flagpro/overlay/useFlagProChartMount.tsx` | carry, show | `tradeLedgerRef`, `applyTradeLedger`, `tradeLedgerScopeKey`, `FlagProChartHud` | Owns the ledger, applies it to every snapshot and explains frozen nodes in the HUD. |
 | `frontend/src/flagpro/types.ts` | define | `isFrozenTradeBox`, `FlagBoxItem` | Declares the frozen flag, removedAtMs and nodeRemovedAtMs fields. |
 
 ## Inconsistencies
 
-- `applyTradeLedger` computes wins, losses and netR with its own rule (`scaleOutAvgR > 0 || realizedR > 0` is a win, otherwise loss) while the dashboard classifies by net money with a breakeven class (`classifyOutcome` in `dashboard/analyticsEngine.ts`); the code comment says it is the same rule.
 - `tradeLedgerScopeKey` builds the key from all settings except the display-only list, so `zoneLock` is part of it: applying or clearing a zone lock changes the key and clears the ledger, which forgets trades that had already entered.

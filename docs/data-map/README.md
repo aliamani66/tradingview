@@ -72,7 +72,9 @@ Short chain from raw input to the screen.
 |---|---|---|---|
 | `frontend/src/...` | compute | `functionName` | what this file does with it |
 
-## Inconsistencies        <- optional: places that calculate the same number differently
+## Known differences      <- optional: differences the owner decided to keep. Intentional: do not fix.
+
+## Inconsistencies        <- optional: places that calculate the same number differently (not decided yet)
 ```
 
 Roles (comma-separate when a file has several):

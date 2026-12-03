@@ -34,7 +34,7 @@ The FlagPro chart snapshot (`stats` in `types.ts`) has no profit factor.
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show, use | `formatPf`, `profitFactor` | Formats, shows and sorts zone, timeframe and split PF. |
 | `frontend/src/flagpro/types.ts` | define | `SavedDashboardScenario`, `profitFactor` | Type of the scenario metricsSummary.profitFactor. |
 | `frontend/src/types/chart.ts` | define | `BacktestAnalytics`, `MyfxbookReportData`, `profit_factor` | API response types for the backend backtest, direction breakdown and journal per-symbol profit factor. |
-| `backend/backtest_service.py` | compute, use | `compute_and_export_backtest`, `profit_factor` | gross_profit / abs(gross_loss), wins are pnl_money above 0 and losses pnl_money <= 0, 99.99 if no loss; also direction breakdown; feeds the verdict (1.3 and 1.0 thresholds). |
+| `backend/backtest_service.py` | compute, use | `compute_and_export_backtest`, `profit_factor` | gross_profit / abs(gross_loss), wins are pnl_money above 0 and losses pnl_money below 0 (break-even is neither), 99.99 if no loss; also direction breakdown; feeds the verdict (1.3 and 1.0 thresholds). |
 | `backend/journal_service.py` | compute | `get_journal_analytics`, `profit_factor` | Overall and per-symbol gross win / gross loss from net_pnl, 2 decimals, 99.99 if no loss. |
 | `backend/models.py` | define | `BacktestAnalyticsResponse`, `profit_factor` | Pydantic response model with a profit_factor float. |
 

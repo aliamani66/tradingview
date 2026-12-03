@@ -15,16 +15,14 @@
 
 | File | Role | Where | Note |
 |---|---|---|---|
-| `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, use | `classifyRisk`, `OptimizerProfile`, `searchStrategies`, `extractTopStrategies`, `extractStrategyCategories`, `loadAnalyzerRules`, `saveAnalyzerRules`, `LS_ANALYZER_RULES_KEY`, `AnalyzerRulesConfig` | Gates candidates by the limits, sets riskClass on each profile, sorts profiles into risk tabs and loads and saves the limits. |
-| `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | compute, show | `riskThresholds`, `saveRiskThresholds`, `commitRiskDraft`, `RISK_CLASS_LABELS_FA` | Edits and saves the limits, reruns the search and shows the class label of a strategy. |
+| `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, use | `classifyRisk`, `OptimizerProfile`, `searchStrategies`, `extractTopStrategies`, `extractStrategyCategories`, `loadAnalyzerRules`, `saveAnalyzerRules`, `LS_ANALYZER_RULES_KEY`, `AnalyzerRulesConfig` | Gates candidates by the limits (`extractTopStrategies` takes optional limits, default `DEFAULT_RISK_THRESHOLDS`), sets riskClass on each profile, sorts profiles into risk tabs and loads and saves the limits. |
+| `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | compute, show | `riskThresholds`, `saveRiskThresholds`, `commitRiskDraft`, `RISK_CLASS_LABELS_FA` | Edits and saves the limits, tells the dashboard through `onRiskThresholdsChange`, reruns the search and shows the class label of a strategy. |
 | `frontend/src/flagpro/dashboard/DashboardKingsTab.tsx` | carry | `riskThresholds` | Passes the limits down to the node type table. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry, use | `riskThresholds`, `nodeTypeRows` | Loads the limits once from storage and passes them to the node type table and kings tab. |
+| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry, use | `riskThresholds`, `nodeTypeRows` | Holds the limits as state (loaded from storage once, updated when the analyzer view saves them), passes them to the auto-apply search, the node type table and the kings tab. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute | `buildNodeTypeTable`, `riskClass` | Computes a risk class for each zone row with classifyRisk and the zone drawdown. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show | `riskThresholds`, `RISK_BADGE_CLASS`, `RISK_CLASS_LABELS_FA` | Shows the risk badge of each row and recomputes rows when the limits change. |
 | `frontend/src/flagpro/dashboard/riskClasses.ts` | define, compute | `RiskClass`, `RiskThresholds`, `DEFAULT_RISK_THRESHOLDS`, `sanitizeRiskThresholds`, `commitRiskField`, `classifyRisk`, `RISK_CLASS_LABELS_FA` | Defines the type, defaults, clamping and the classification rule (limits inclusive). |
 
 ## Inconsistencies
 
-- `extractTopStrategies` (`dashboard/backtestAnalyzer.ts`) calls `searchStrategies` with `DEFAULT_RISK_THRESHOLDS`, so its profiles (used by the dashboard auto-apply in `FlagProDashboardApp`) ignore the limits the user saved, while `extractStrategyCategories` uses the saved `riskThresholds`.
-- `FlagProDashboardApp` reads `loadAnalyzerRules().risk` once (`useMemo` with empty deps), so limits edited later in `BacktestAnalyzerView` reach the node type table badges only after reload.
 - The drawdown fed to `classifyRisk` differs: the optimizer uses `maxEquityDdPct` from `computePortfolioSimulation` (equity drawdown), while `buildNodeTypeTable` computes a realized-money drawdown of the zone closed trades over `max(10, startingBalance)`.

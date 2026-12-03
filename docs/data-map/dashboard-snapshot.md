@@ -19,15 +19,11 @@
 | `frontend/src/flagpro/backtest/backtestApi.ts` | define, carry | `StoredRunSummary`, `StoredRun`, `mapRunSummary`, `listRuns`, `getRun` | API client and types for stored backtest runs (`/api/backtest/runs`). |
 | `frontend/src/flagpro/dashboard/BacktestPanel.tsx` | show, use | `storedRuns`, `StoredRunSummary` | Lists stored runs with select and delete buttons. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show, carry | `DashboardSource`, `storedRuns`, `describeRun`, `FlagProComputedSnapshot` | Source selector (live or a stored run) and header symbol/timeframe from the snapshot. |
-| `frontend/src/flagpro/dashboard/dataSource.ts` | define, compute | `DashboardSource`, `runToSnapshot`, `isBacktestSnapshot`, `describeRun` | Converts a `StoredRun` to a snapshot; stats there use `scaleOutAvgR` (win > 0, loss < 0, break-even separate). |
+| `frontend/src/flagpro/dashboard/dataSource.ts` | define, compute | `DashboardSource`, `runToSnapshot`, `isBacktestSnapshot`, `describeRun` | Converts a `StoredRun` to a snapshot; its stats come from `summarizeTradeStats` (same rule as the live chart). |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use, carry | `snapshot`, `dataSource`, `storedRuns`, `loadInitialDashboardSource`, `persistDashboardSource` | Holds the current snapshot, loads it from DB or run, persists the chosen source. |
-| `frontend/src/flagpro/engine/pipeline.ts` | compute | `runFlagProPipeline`, `emptyFlagProSnapshot`, `FlagProComputedSnapshot` | Creates the live snapshot; its stats count wins as `scaleOutAvgR > 0 or realizedR > 0` and `netR` as sum of `realizedR`. |
-| `frontend/src/flagpro/engine/tradeLedger.ts` | compute, carry | `applyTradeLedger`, `FlagProComputedSnapshot` | Rewrites the snapshot trades so entered trades survive recomputes. |
+| `frontend/src/flagpro/engine/pipeline.ts` | compute | `runFlagProPipeline`, `emptyFlagProSnapshot`, `FlagProComputedSnapshot` | Creates the live snapshot; its stats come from `summarizeTradeStats`. |
+| `frontend/src/flagpro/engine/tradeLedger.ts` | compute, carry | `applyTradeLedger`, `FlagProComputedSnapshot` | Rewrites the snapshot trades so entered trades survive recomputes and recomputes the stats with `summarizeTradeStats`. |
 | `frontend/src/flagpro/overlay/flagProCanvasLayer.ts` | show | `FlagProComputedSnapshot`, `snapshot` | Draws boxes, zigzag and RS lines of the pane snapshot on the chart. |
 | `frontend/src/flagpro/store/useFlagProStore.ts` | carry | `snapshotsByPane`, `setPaneSnapshot`, `FlagProComputedSnapshot` | In-memory store of the latest snapshot per chart pane. |
 | `frontend/src/flagpro/sync/flagProSyncBus.ts` | carry | `publishFlagProSnapshot`, `fetchFlagProSnapshotFromDb`, `FlagProComputedSnapshot` | Sends the compact snapshot to the dashboard tab, localStorage and the backend. |
 | `frontend/src/flagpro/types.ts` | define | `FlagProComputedSnapshot` | Shape of the snapshot (`trades`, `allEvaluatedTrades`, `stats`, `activeSettings`). |
-
-## Inconsistencies
-
-- `engine/pipeline.ts:runFlagProPipeline` counts `stats.wins` as `scaleOutAvgR > 0 || realizedR > 0`, `losses` as closed trades with both `<= 0` (break-even counts as a loss) and `netR` as the sum of `realizedR`; `dataSource.ts:runToSnapshot` counts wins by `scaleOutAvgR > 0`, break-even separately and `netR` as the sum of `scaleOutAvgR`, so the same trades give different `stats` in live and run mode (only `FlagProSidebarPanel` reads `stats`; the dashboard recomputes from trades).
