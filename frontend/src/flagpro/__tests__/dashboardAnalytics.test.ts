@@ -765,3 +765,34 @@ describe('D-04 — table pool with the active filter', () => {
     expect(sum).toBe(sim.kpis.totalTrades);
   });
 });
+
+describe('computePortfolioSimulation — collectTrades option', () => {
+  it('returns per-trade results in kpisOnly mode without building the curve', () => {
+    const base = 1_700_000_000_000;
+    const min = 60_000;
+    const setups = [
+      makeSyntheticSetup(1, base, base + 10 * min, 2, true),
+      makeSyntheticSetup(2, base + 20 * min, base + 30 * min, 0, true),
+      makeSyntheticSetup(3, base + 40 * min, base + 55 * min, 4, true),
+      makeSyntheticSetup(4, base + 50 * min, base + 70 * min, 0, true),
+      makeSyntheticSetup(5, base + 80 * min, base + 90 * min, 1, true),
+      makeSyntheticSetup(6, base + 100 * min, 0, 0, false),
+    ];
+    const a = computePortfolioSimulation(setups, BASE_CFG);
+    const b = computePortfolioSimulation(setups, BASE_CFG, {
+      kpisOnly: true,
+      collectTrades: true,
+    });
+    const c = computePortfolioSimulation(setups, BASE_CFG, { kpisOnly: true });
+    const pick = (r: typeof a) =>
+      r.evaluatedTrades.map((t) => [t.setup.id, t.netMoney, t.isClosed]);
+
+    expect(a.evaluatedTrades.length).toBe(6);
+    expect(b.kpis).toEqual(a.kpis);
+    expect(c.kpis).toEqual(a.kpis);
+    expect(b.curve).toEqual([]);
+    expect(pick(b)).toEqual(pick(a));
+    expect(b.evaluatedTrades).toEqual(a.evaluatedTrades);
+    expect(c.evaluatedTrades).toEqual([]);
+  });
+});

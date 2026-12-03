@@ -638,7 +638,7 @@ export function resolveEffectiveRForExitModel(
 export function computePortfolioSimulation(
   rawSetups: SimulatedTradeSetup[],
   cfg: DashboardMoneyConfig,
-  opts?: { kpisOnly?: boolean; alreadySorted?: boolean }
+  opts?: { kpisOnly?: boolean; alreadySorted?: boolean; collectTrades?: boolean }
 ): {
   kpis: PortfolioKpis;
   curve: EquityPoint[];
@@ -838,16 +838,8 @@ export function computePortfolioSimulation(
     sumConcurrent += concurrent;
     if (concurrent > maxConcurrent) maxConcurrent = concurrent;
 
-    if (!opts?.kpisOnly) {
-      // Curve balance is the realised balance ordered by exit time (no look-ahead).
-      const ddMoney = r2(Math.max(0, evHwm - evBal));
-      const ddPct = evHwm > 0 ? r1((ddMoney / evHwm) * 100) : 0;
-      const pointFloatingEq = r2(fEq);
-      const pointEquityHwm = r2(evHwm);
-      const pointEquityDdMoney = r2(eDd);
-      const pointEquityDdPct = r1(ePct);
+    if (!opts?.kpisOnly || opts?.collectTrades) {
       const pointMaeR = r2(Math.max(0, resolved.maeR));
-      maeRByTrade[i] = pointMaeR;
       const modeRes = s.slModes?.[resolvedMode];
       const rawHitTP = modeRes ? modeRes.hitTP : s.hitTP ?? 0;
       const mfeR = r2(Math.max(0, modeRes?.mfeR ?? s.mfeR ?? tpLevelToR(rawHitTP)));
@@ -869,25 +861,36 @@ export function computePortfolioSimulation(
       };
       evaluatedTrades.push(evTrade);
 
-      curve.push({
-        index: i + 1,
-        timestampMs: s.entryTimeMs,
-        balance: evBal,
-        hwm: evHwm,
-        ddMoney,
-        ddPct,
-        floatingEquity: pointFloatingEq,
-        equityHwm: pointEquityHwm,
-        equityDdMoney: pointEquityDdMoney,
-        equityDdPct: pointEquityDdPct,
-        tradeMaeMoney: curMaeMoney,
-        tradeMaeR: pointMaeR,
-        netMoney,
-        effectiveR: evTrade.effectiveR,
-        concurrentOpen: concurrent,
-        trade: evTrade,
-        event: 'entry',
-      });
+      if (!opts?.kpisOnly) {
+        // Curve balance is the realised balance ordered by exit time (no look-ahead).
+        const ddMoney = r2(Math.max(0, evHwm - evBal));
+        const ddPct = evHwm > 0 ? r1((ddMoney / evHwm) * 100) : 0;
+        const pointFloatingEq = r2(fEq);
+        const pointEquityHwm = r2(evHwm);
+        const pointEquityDdMoney = r2(eDd);
+        const pointEquityDdPct = r1(ePct);
+        maeRByTrade[i] = pointMaeR;
+
+        curve.push({
+          index: i + 1,
+          timestampMs: s.entryTimeMs,
+          balance: evBal,
+          hwm: evHwm,
+          ddMoney,
+          ddPct,
+          floatingEquity: pointFloatingEq,
+          equityHwm: pointEquityHwm,
+          equityDdMoney: pointEquityDdMoney,
+          equityDdPct: pointEquityDdPct,
+          tradeMaeMoney: curMaeMoney,
+          tradeMaeR: pointMaeR,
+          netMoney,
+          effectiveR: evTrade.effectiveR,
+          concurrentOpen: concurrent,
+          trade: evTrade,
+          event: 'entry',
+        });
+      }
     }
   }
 
