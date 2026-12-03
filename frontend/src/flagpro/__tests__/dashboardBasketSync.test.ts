@@ -4,9 +4,12 @@ import {
   buildJournalCsvRows,
   buildKingsZoneLock,
   buildScenarioSettingsPatch,
+  canPersistBasketForSymbol,
   extractDashboardBasketFromScenario,
   materializeZoneLockForChart,
+  persistBasketState,
   resolveActiveSetupPool,
+  resolveBasketHydrationOnSymbolChange,
   shouldAcceptSyncedSnapshot,
 } from '../dashboard/FlagProDashboardApp';
 import { formatJournalOutcomeText, resolveTradeDisplayTitle } from '../dashboard/DashboardMonitoringTabs';
@@ -386,5 +389,64 @@ describe('dashboardBasketSync helpers', () => {
     expect(
       resolveTradeDisplayTitle({ ...s, nodeName: 'M5 ▲ Origin(H4)', conciseRole: 'Origin(H4)-BU' })
     ).toBe('M5 ▲ Origin(H4)');
+  });
+
+  it('guards per-symbol basket persistence and hydrates saved basket on async symbol resolution', () => {
+    expect(canPersistBasketForSymbol('', '')).toBe(false);
+    expect(canPersistBasketForSymbol('XAUUSD', '')).toBe(false);
+    expect(canPersistBasketForSymbol('XAUUSD', 'EURUSD')).toBe(false);
+    expect(canPersistBasketForSymbol('XAUUSD', 'xauusd')).toBe(true);
+
+    const store = new Map<string, string>();
+    const origLs = (globalThis as { localStorage?: Storage }).localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        clear: () => store.clear(),
+      },
+    });
+    try {
+      const xauRule = {
+        id: 'r_xau',
+        label: 'XAU Strategy',
+        allowedTfs: ['M5'],
+        allowedHours: [10, 11],
+        side: 'BUY' as const,
+        selectedZoneKeys: ['M5 ▲ Origin(H4)'],
+        grouping: 'exact' as const,
+      };
+      persistBasketState(
+        { basketRules: [xauRule], zoneSources: {}, basketOverrideMode: 'per_rule' },
+        'XAUUSD'
+      );
+
+      // Opening dashboard without ?symbol= transitions '' -> 'XAUUSD' and must restore XAUUSD's saved basket
+      const hydrated = resolveBasketHydrationOnSymbolChange('XAUUSD', '');
+      expect(hydrated).not.toBeNull();
+      expect(hydrated!.nextOwnerSymbol).toBe('XAUUSD');
+      expect(hydrated!.basketRules).toHaveLength(1);
+      expect(hydrated!.basketRules[0].id).toBe('r_xau');
+      expect(hydrated!.tablesUseActiveFilter).toBe(true);
+      expect(hydrated!.analyzerFilter?.allowedTfs).toEqual(['M5']);
+
+      // Same-symbol live refresh does not re-hydrate over in-memory edits
+      expect(resolveBasketHydrationOnSymbolChange('xauusd', 'XAUUSD')).toBeNull();
+
+      // Switching to a run on EURUSD switches owner cleanly while leaving XAUUSD storage intact
+      const eurusd = resolveBasketHydrationOnSymbolChange('EURUSD', 'XAUUSD');
+      expect(eurusd).not.toBeNull();
+      expect(eurusd!.nextOwnerSymbol).toBe('EURUSD');
+      expect(eurusd!.basketRules).toEqual([]);
+      expect(JSON.parse(store.get('flagpro_dashboard_basket_v1_XAUUSD')!).basketRules).toHaveLength(1);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLs });
+    }
   });
 });

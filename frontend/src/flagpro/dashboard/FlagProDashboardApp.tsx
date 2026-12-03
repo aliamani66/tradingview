@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import {
   backtestApi,
@@ -105,9 +105,45 @@ function filterFromBasketRules(rules: ZoneFilterRule[]): AnalyzerDashboardFilter
   };
 }
 
+function normSymbolKey(symbol?: string): string {
+  return (symbol || '').trim().toUpperCase();
+}
+
 function basketStorageKey(symbol?: string): string {
-  const sym = (symbol || '').trim().toUpperCase();
+  const sym = normSymbolKey(symbol);
   return sym ? `${LS_DASHBOARD_BASKET_KEY}_${sym}` : LS_DASHBOARD_BASKET_KEY;
+}
+
+export function canPersistBasketForSymbol(
+  selectedSymbol: string,
+  basketOwnerSymbol: string
+): boolean {
+  const sel = normSymbolKey(selectedSymbol);
+  return sel.length > 0 && sel === normSymbolKey(basketOwnerSymbol);
+}
+
+export function resolveBasketHydrationOnSymbolChange(
+  nextSymbol: string,
+  currentOwnerSymbol: string
+): {
+  nextOwnerSymbol: string;
+  basketRules: ZoneFilterRule[];
+  zoneSources: Record<string, ZoneSourceTag[]>;
+  basketOverrideMode: BasketOverrideMode;
+  analyzerFilter: AnalyzerDashboardFilter | null;
+  tablesUseActiveFilter: boolean;
+} | null {
+  const nextNorm = normSymbolKey(nextSymbol);
+  if (!nextNorm || nextNorm === normSymbolKey(currentOwnerSymbol)) return null;
+  const symBasket = loadInitialBasketState(nextSymbol);
+  return {
+    nextOwnerSymbol: nextSymbol,
+    basketRules: symBasket.basketRules,
+    zoneSources: symBasket.zoneSources,
+    basketOverrideMode: symBasket.basketOverrideMode,
+    analyzerFilter: filterFromBasketRules(symBasket.basketRules),
+    tablesUseActiveFilter: symBasket.basketRules.length > 0,
+  };
 }
 
 function loadInitialBasketState(symbol?: string): {
@@ -136,7 +172,7 @@ function loadInitialBasketState(symbol?: string): {
   }
 }
 
-function persistBasketState(
+export function persistBasketState(
   state: {
     basketRules: ZoneFilterRule[];
     zoneSources: Record<string, ZoneSourceTag[]>;
@@ -496,6 +532,9 @@ export const FlagProDashboardApp: React.FC = () => {
     loadInitialDashboardSource
   );
   const initialBasket = useMemo(() => loadInitialBasketState(initialSymbol), []);
+  const [basketOwnerSymbol, setBasketOwnerSymbol] = useState<string>(initialSymbol);
+  const basketOwnerSymbolRef = useRef<string>(initialSymbol);
+  basketOwnerSymbolRef.current = basketOwnerSymbol;
   const selectedSymbolRef = useRef<string>(initialSymbol);
   selectedSymbolRef.current = selectedSymbol;
   const [minSample, setMinSample] = useState<number>(30);
@@ -520,8 +559,9 @@ export const FlagProDashboardApp: React.FC = () => {
   const [autoSmartPaused, setAutoSmartPaused] = useState<boolean>(false);
 
   useEffect(() => {
+    if (!canPersistBasketForSymbol(selectedSymbol, basketOwnerSymbol)) return;
     persistBasketState({ basketRules, zoneSources, basketOverrideMode }, selectedSymbol);
-  }, [basketRules, zoneSources, basketOverrideMode, selectedSymbol]);
+  }, [basketRules, zoneSources, basketOverrideMode, selectedSymbol, basketOwnerSymbol]);
 
   const setBasketRules = (next: ZoneFilterRule[]) => {
     if (next.length === 0 && basketRules.length > 0) {
@@ -649,6 +689,30 @@ export const FlagProDashboardApp: React.FC = () => {
     }
   };
 
+  const activateSymbol = useCallback((nextSym: string) => {
+    if (!nextSym) return;
+    const hydrated = resolveBasketHydrationOnSymbolChange(
+      nextSym,
+      basketOwnerSymbolRef.current
+    );
+    if (hydrated) {
+      basketOwnerSymbolRef.current = hydrated.nextOwnerSymbol;
+      setBasketOwnerSymbol(hydrated.nextOwnerSymbol);
+      setBasketRulesState(hydrated.basketRules);
+      setZoneSourcesState(hydrated.zoneSources);
+      setBasketOverrideModeState(hydrated.basketOverrideMode);
+      setAnalyzerFilter(hydrated.analyzerFilter);
+      setTablesUseActiveFilter(hydrated.tablesUseActiveFilter);
+      setAutoSmartPaused(false);
+      setPickedKingKeys([]);
+      setAnalyzerCategories(null);
+      setAnalyzerActiveCategory(null);
+      setAnalyzerSelectedStrategy(null);
+    }
+    selectedSymbolRef.current = nextSym;
+    setSelectedSymbol(nextSym);
+  }, []);
+
   const reloadFromDatabase = async (symOverride?: string) => {
     const targetSym = symOverride ?? selectedSymbol;
     const [syms, scenarios, runs] = await Promise.all([
@@ -665,7 +729,7 @@ export const FlagProDashboardApp: React.FC = () => {
       try {
         const run = await backtestApi.getRun(dataSource.runId);
         setSnapshot(runToSnapshot(run));
-        setSelectedSymbol(run.symbol);
+        activateSymbol(run.symbol);
         setScopeMode('raw_unfiltered');
         setSyncPulseAt(Date.now());
         return;
@@ -677,7 +741,7 @@ export const FlagProDashboardApp: React.FC = () => {
     const snap = await fetchFlagProSnapshotFromDb(targetSym || undefined);
     if (snap) {
       setSnapshot(snap);
-      if (!targetSym) setSelectedSymbol(snap.symbol);
+      if (!targetSym) activateSymbol(snap.symbol);
       setSyncPulseAt(Date.now());
     }
   };
@@ -693,7 +757,7 @@ export const FlagProDashboardApp: React.FC = () => {
         .getRun(dataSource.runId)
         .then((run) => {
           setSnapshot(runToSnapshot(run));
-          setSelectedSymbol(run.symbol);
+          activateSymbol(run.symbol);
           setSyncPulseAt(Date.now());
         })
         .catch(() => {
@@ -720,7 +784,7 @@ export const FlagProDashboardApp: React.FC = () => {
           return;
         }
         setSnapshot(msg.snapshot);
-        setSelectedSymbol(msg.snapshot.symbol);
+        activateSymbol(msg.snapshot.symbol);
         setSyncPulseAt(Date.now());
       }
     });
@@ -1176,16 +1240,7 @@ export const FlagProDashboardApp: React.FC = () => {
           storedSymbols={storedSymbols}
           selectedSymbol={selectedSymbol}
           onSelectSymbol={(nextSym) => {
-            if (nextSym !== selectedSymbol) {
-              setAutoSmartPaused(false);
-              const symBasket = loadInitialBasketState(nextSym);
-              setBasketRulesState(symBasket.basketRules);
-              setZoneSourcesState(symBasket.zoneSources);
-              setBasketOverrideModeState(symBasket.basketOverrideMode);
-              setAnalyzerFilter(filterFromBasketRules(symBasket.basketRules));
-              setTablesUseActiveFilter(symBasket.basketRules.length > 0);
-            }
-            setSelectedSymbol(nextSym);
+            activateSymbol(nextSym);
             void reloadFromDatabase(nextSym);
           }}
           isRunSource={isRunSource}
@@ -1251,6 +1306,7 @@ export const FlagProDashboardApp: React.FC = () => {
 
         {activeTab === 'analyzer' && (
           <BacktestAnalyzerView
+            key={selectedSymbol || 'default'}
             trades={rawLeaderboardSim.evaluatedTrades}
             rawSetups={rawAntiSlPool}
             moneyCfg={moneyCfg}
@@ -1337,7 +1393,7 @@ export const FlagProDashboardApp: React.FC = () => {
               setZoneSourcesState(hydratedSources);
               setAnalyzerFilter(hydrated.analyzerFilter);
               setTablesUseActiveFilter(hydrated.tablesUseActiveFilter);
-              if (hydrated.analyzerFilter) setAutoSmartPaused(false);
+              setAutoSmartPaused(!hydrated.analyzerFilter);
               notify(`سناریوی «${sc.name}» روی داشبورد و چارت اعمال شد.`);
             }}
             onDeleteScenario={async (id) => {
