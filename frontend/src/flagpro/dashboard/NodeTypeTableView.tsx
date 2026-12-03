@@ -9,6 +9,7 @@ import {
   NodeTypeRow,
   TypeSplitStats,
 } from './nodeTypeTable';
+import { RISK_CLASS_LABELS_FA, RiskThresholds } from './riskClasses';
 
 export interface NodeTypeTableViewProps {
   rows: NodeTypeRow[];
@@ -19,6 +20,8 @@ export interface NodeTypeTableViewProps {
   showSplits: boolean;
   currencySymbol?: string;
   slMode?: StopLossMode;
+  startingBalance: number;
+  riskThresholds: RiskThresholds;
 }
 
 type SortKey =
@@ -40,8 +43,18 @@ type SortKey =
   | 'avgMfeR'
   | 'maxMfeR'
   | 'bestExitShortLabel'
+  | 'profitableWeeksPct'
+  | 'worstWeekMoney'
   | 'first'
   | 'last';
+
+const RISK_BADGE_CLASS: Record<'low' | 'medium' | 'high', string> = {
+  low: 'fp-badge-profit',
+  medium: 'fp-badge-warn',
+  high: 'fp-badge-loss',
+};
+
+const RISK_BADGE_TITLE = 'افت این ناحیه به‌تنهایی، روی معامله‌های بسته';
 
 function formatWinRate(v: number | null): string {
   return v === null ? '—' : `${v.toFixed(1)}%`;
@@ -54,6 +67,32 @@ function formatPf(v: number | null): string {
 function formatAvgR(v: number | null): string {
   if (v === null) return '—';
   return `${v >= 0 ? '+' : ''}${v.toFixed(2)}R`;
+}
+
+function renderWeeklyCell(row: NodeTypeRow): React.ReactNode {
+  if (row.activeWeeks === 0) {
+    return <span className="text-slate-500">—</span>;
+  }
+  return (
+    <span className="text-slate-200">
+      {row.profitableWeeks.toLocaleString('fa-IR')} از {row.activeWeeks.toLocaleString('fa-IR')} (کل{' '}
+      {row.totalWeeks.toLocaleString('fa-IR')})
+    </span>
+  );
+}
+
+function renderWorstWeekCell(row: NodeTypeRow, currencySymbol: string): React.ReactNode {
+  if (row.activeWeeks === 0) {
+    return <span className="text-slate-500">—</span>;
+  }
+  const negative = row.worstWeekMoney < 0;
+  return (
+    <span className={`font-bold ${negative ? 'text-rose-400' : 'text-emerald-400'}`}>
+      {negative ? '−' : '+'}
+      {currencySymbol}
+      {Math.abs(row.worstWeekMoney).toFixed(2)}
+    </span>
+  );
 }
 
 function renderSplitCell(split: TypeSplitStats | null): React.ReactNode {
@@ -80,6 +119,8 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
   showSplits,
   currencySymbol = '$',
   slMode = 'atr_buffer',
+  startingBalance,
+  riskThresholds,
 }) => {
   const [grouping, setGrouping] = useState<NodeGroupingMode>('tf_role_family');
   const [tfFilter, setTfFilter] = useState<string>('ALL');
@@ -101,8 +142,10 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
       grouping,
       tfFilter,
       slMode,
+      startingBalance,
+      riskThresholds,
     });
-  }, [trades, rows, minSample, splitAtMs, grouping, tfFilter, slMode]);
+  }, [trades, rows, minSample, splitAtMs, grouping, tfFilter, slMode, startingBalance, riskThresholds]);
 
   const displayedRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -436,6 +479,18 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                 >
                   بهترین خروج{sortArrow('bestExitShortLabel')}
                 </th>
+                <th
+                  onClick={() => toggleSort('profitableWeeksPct')}
+                  className="text-center cursor-pointer hover:text-white"
+                >
+                  هفته‌های سودده{sortArrow('profitableWeeksPct')}
+                </th>
+                <th
+                  onClick={() => toggleSort('worstWeekMoney')}
+                  className="text-center cursor-pointer hover:text-white"
+                >
+                  بدترین هفته{sortArrow('worstWeekMoney')}
+                </th>
                 {showSplits && (
                   <>
                     <th
@@ -458,7 +513,7 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
               {displayedRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={showSplits ? 14 : 12}
+                    colSpan={showSplits ? 16 : 14}
                     className="p-6 text-center text-slate-500"
                   >
                     هیچ نوع گره‌ای با این فیلتر یافت نشد.
@@ -478,6 +533,14 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                         <bdi dir="ltr" className="fp-num text-[12px] text-slate-100">
                           {row.key}
                         </bdi>
+                        {row.riskClass && (
+                          <span
+                            title={RISK_BADGE_TITLE}
+                            className={`fp-badge ${RISK_BADGE_CLASS[row.riskClass]}`}
+                          >
+                            {RISK_CLASS_LABELS_FA[row.riskClass]}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td dir="ltr" className="text-center">
@@ -568,6 +631,12 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                       ) : (
                         <span className="text-slate-500">—</span>
                       )}
+                    </td>
+                    <td className="text-center fp-num text-[11px] whitespace-nowrap">
+                      {renderWeeklyCell(row)}
+                    </td>
+                    <td dir="ltr" className="text-center fp-num text-[11px] whitespace-nowrap">
+                      {renderWorstWeekCell(row, currencySymbol)}
                     </td>
                     {showSplits && (
                       <>

@@ -6,6 +6,7 @@ import { MouthDpRow } from './mouthDpTable';
 import { MouthDpTableView } from './MouthDpTableView';
 import { NodeTypeRow, splitTimeMs } from './nodeTypeTable';
 import { NodeTypeTableView } from './NodeTypeTableView';
+import { RiskThresholds } from './riskClasses';
 import { sortByKey, TableSortState } from './tableSort';
 
 export interface DashboardKingsTabProps {
@@ -18,6 +19,8 @@ export interface DashboardKingsTabProps {
   minSample: number;
   onChangeMinSample: (n: number) => void;
   slMode: StopLossMode;
+  startingBalance: number;
+  riskThresholds: RiskThresholds;
   kingsRows: PatternKingRow[];
   pickedKingKeys: string[];
   onPickKings: (keys: string[], switchToCustom: boolean) => void;
@@ -66,6 +69,8 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
   minSample,
   onChangeMinSample,
   slMode,
+  startingBalance,
+  riskThresholds,
   kingsRows,
   pickedKingKeys,
   onPickKings,
@@ -92,6 +97,8 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
           onMinSampleChange={onChangeMinSample}
           showSplits={hasSpan}
           slMode={slMode}
+          startingBalance={startingBalance}
+          riskThresholds={riskThresholds}
         />
         <MouthDpTableView rows={mouthDpRows} />
       </div>
