@@ -1,0 +1,25 @@
+# weekly-stats — آمار هفتگی
+
+- Meaning: Share of profitable weeks and the worst week, from closed trades only. A trade belongs to the UTC Monday-based week of its entry time; week money = sum of `netMoney`; `activeWeeks` = weeks with at least one closed trade; `profitableWeeks` = weeks with sum > 0; `worstWeekMoney` = lowest weekly sum (0 if no active week); `profitableWeeksPct` = profitableWeeks / activeWeeks (null if none). `totalWeeks` only comes from the time range.
+- Detect: `weekly_?stats|profitable_?weeks|worst_?week`
+
+## Flow
+
+- `computeWeeklyStats(trades, rangeFromMs, rangeToMs)` in `analyticsEngine.ts` is the only calculation; `weekStartMsUtc` gives the week key.
+- Node-type table: `buildNodeTypeTable` calls it with the zone closed trades and the range of all trades before the timeframe filter; the result is stored on `NodeTypeRow` and shown by `NodeTypeTableView`.
+- Optimizer: `searchStrategies` calls it on each candidate sim trades with the pool entry range; fields are copied to `OptimizerProfile`, used for risk class and for sorting (`worst_week`, profitable-weeks percent) and shown by `BacktestAnalyzerView`.
+- Calendar-week sums in `TradingAnalyticsModal` (journal) and `buildPeriodBreakdowns` `byWeek` are separate, not this number.
+
+## Files
+
+| File | Role | Where | Note |
+|---|---|---|---|
+| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computeWeeklyStats`, `WeeklyStats`, `weekStartMsUtc` | Sums closed-trade `netMoney` per entry week and derives the five fields; no trade filtering by range. |
+| `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | carry, use, define | `computeWeeklyStats`, `OptimizerProfile`, `searchStrategies`, `sortCategoryProfiles`, `pctDesc` | Calls it per optimizer candidate, copies results into `OptimizerProfile`, uses them for risk class and ranking. |
+| `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | show | `profitableWeeks`, `worstWeekMoney`, `worst_week` | Shows profitable weeks and worst week of a strategy and offers the worst-week sort. |
+| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | carry, use, define | `buildNodeTypeTable`, `NodeTypeRow`, `computeWeeklyStats`, `profitableWeeksPct` | Calls it per zone on its closed trades and stores the five fields on the row; weeks feed `classifyRisk`. |
+| `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show, use | `renderWorstWeekCell`, `zoneSortValue`, `profitableWeeksPct`, `worstWeekMoney` | Shows weekly columns and sorts them; zones with no active week sort last. |
+
+## Inconsistencies
+
+- `buildPeriodBreakdowns` (`byWeek`) in `analyticsEngine.ts` uses the same `weekStartMsUtc` week but includes open trades (0 money) in a week row, so a week with only open trades appears there and not in `computeWeeklyStats` active weeks.

@@ -58,6 +58,17 @@ Vitest hides `console.log`; to inspect values write them to a file or assert on 
 - **Win rate** = wins / (wins + losses); break-even (R = 0) and open trades are outside the denominator.
 - **Optimizer**: zones are chosen on the first 70% of time, last 30% is the stability check; small samples ranking high is intended by the owner.
 
+## Data map: where each number comes from (`docs/data-map/`)
+
+Before changing how a number or data item is calculated, stored or shown (win rate, profit,
+drawdown, R, lot / pip value, node boxes, trade list, candles, ...), read
+`docs/data-map/README.md` and then only the topic file you need (e.g. `win-rate.md`). Its table
+lists every file that computes, carries, uses or shows it; change them together.
+
+`src/flagpro/__tests__/dataMap.test.js` fails when the map and the code differ. When it does,
+fix the map as its message says (README, "Keeping it current") in the same commit as the code.
+`cd frontend; node scripts/dataMapCheck.mjs` prints the same list without running the suite.
+
 ## Authoritative documents (read the one you need, not all)
 
 - `docs/FLAGPRO_FEATURES_LOG.md` — the owner's fixed rules and every requested feature. Wins over code comments.
@@ -70,6 +81,7 @@ Vitest hides `console.log`; to inspect values write them to a file or assert on 
 ## Working rules
 
 - Test first: failing test in `__tests__/`, then the fix. Add or update the entry in `FLAGPRO_FEATURES_LOG.md`.
+- A new use of a mapped number or a changed formula: update `docs/data-map/` in the same commit.
 - Commit messages in English with the reason; one local commit per task; never push without being asked.
 - Do not judge logic from the locally stored data: this machine may serve synthetic candles, and
   `backend/data/flagpro_analytics.sqlite` holds old snapshots. Reason from the code and small hand-made test cases.

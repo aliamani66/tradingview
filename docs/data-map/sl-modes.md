@@ -1,0 +1,41 @@
+# sl-modes — چهار حالت استاپ‌لاس
+
+- Meaning: The four ways to place the stop (`StopLossMode`): `fixed_pips` (pattern extreme + fixed pip buffer), `atr_buffer` (pattern extreme + ATR x multiplier, default), `pure_atr` (entry +/- ATR x max(0.8, 2 x multiplier)), `box_percent` (pattern extreme + box height x percent). Every simulated trade is run in all four modes at once and stored in `slModes`.
+- Detect: `sl_?modes\b|stop_?loss_?mode`
+
+## Flow
+
+- `tradeStopLoss.calculateSetupStopLoss` returns the SL price for a mode (`overrideMode` or `settings.slMode`), then applies `slMinPips` / `slMaxPips` clamps.
+- `singleNodeSim.simulateSingleNodeTrade` loops over `STOP_LOSS_MODES_ORDER`, calls `simulateSingleModeLifecycle` for each mode and stores the results in `SimulatedTradeSetup.slModes`; the top-level setup fields (hitTP, risk, scaleOutAvgR, ...) copy the mode chosen on the chart (`settings.slMode`).
+- `tradeSimulator.advanceEnteredTrade` and `tradeLedger.withFreshOutcome` carry / refresh `slModes` as candles arrive; `dataSource.normalizeStoredTrade` loads them from stored backtest runs.
+- Dashboard: `slModeOverride` (state in `FlagProDashboardApp`, picked in `DashboardHeaderKpis`) is passed in `DashboardMoneyConfig` to `computePortfolioSimulation`, which reads `setup.slModes[mode]`; `buildFourSlModeBattle` and `extractTopStrategies` evaluate all four modes side by side.
+- Chart side: the sidebar select changes `settings.slMode`; the dashboard can push a mode to the chart with the sync bus message `apply_settings_to_chart`; `inspectTrade` uses `inspectSlMode` to draw the chosen mode.
+
+## Files
+
+| File | Role | Where | Note |
+|---|---|---|---|
+| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use, show | `computePortfolioSimulation`, `resolveEffectiveRForExitModel`, `buildFourSlModeBattle`, `setupMatchesAnyAntiSlFilter`, `slModeOverride` | Reads slModes[mode] for R, risk and exit data; falls back to atr_buffer; builds the four-mode battle table. |
+| `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use, show | `extractTopStrategies`, `SL_MODE_LABELS_FA`, `OptimizerProfile` | Optimizer loops over every SL mode and carries the winning mode in each profile; has Persian labels. |
+| `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, carry | `BacktestAnalyzerView`, `onChangeSlMode` | Applies the SL mode of a chosen optimizer profile to the dashboard. |
+| `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show, carry | `DashboardHeaderKpis`, `slModeOverride`, `onChangeSlMode` | Select box for the dashboard SL mode. |
+| `frontend/src/flagpro/dashboard/DashboardKingsTab.tsx` | carry | `DashboardKingsTab`, `slMode` | Passes the SL mode down to the node-type table. |
+| `frontend/src/flagpro/dashboard/DashboardOptimizationTabs.tsx` | show, carry | `DashboardOptimizationTabs`, `onApplySlModeToChart` | Shows the SL battle and a button that applies a mode to the chart. |
+| `frontend/src/flagpro/dashboard/dashboardTypes.ts` | define | `SL_BATTLE_COLORS` | Colour per SL mode for the battle charts. |
+| `frontend/src/flagpro/dashboard/dataSource.ts` | carry | `normalizeStoredTrade`, `slModes` | Keeps slModes of stored runs; undefined for old runs so the battle skips them. |
+| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry, use | `FlagProDashboardApp`, `slModeOverride`, `setSlModeOverride` | Holds the dashboard SL mode state (default atr_buffer), feeds money config, anti-SL filters, tables, inspect and push-to-chart. |
+| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `buildNodeTypeTable`, `slMode` | Reads hit TP and MFE of the chosen mode (default atr_buffer) for node-type rows. |
+| `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | carry | `NodeTypeTableView`, `slMode` | Passes the chosen SL mode into buildNodeTypeTable. |
+| `frontend/src/flagpro/engine/singleNodeSim.ts` | compute | `simulateSingleNodeTrade`, `simulateSingleModeLifecycle`, `slModesMap` | Simulates every SL mode and builds the slModes map; the active mode feeds the top-level setup fields. |
+| `frontend/src/flagpro/engine/tradeLedger.ts` | carry | `withFreshOutcome` | Replaces slModes of an unclosed recorded trade with the fresh ones. |
+| `frontend/src/flagpro/engine/tradeSimulator.ts` | carry, compute | `advanceEnteredTrade`, `slModes` | Re-simulates each stored mode from its saved SL price and rewrites slModes. |
+| `frontend/src/flagpro/engine/tradeStopLoss.ts` | compute | `calculateSetupStopLoss` | Implements the four stop placement formulas via the mode switch and overrideMode. |
+| `frontend/src/flagpro/overlay/inspectTrade.ts` | use, show | `buildInspectOverlay`, `inspectSlMode` | Draws SL, TP lines and exit of the chosen mode (default atr_buffer). |
+| `frontend/src/flagpro/sync/flagProSyncBus.ts` | carry | `FlagProBroadcastMessage`, `sendDashboardCommandToChart` | Optional slMode field in the inspect-trade command from dashboard to chart. |
+| `frontend/src/flagpro/types.ts` | define | `StopLossMode`, `STOP_LOSS_MODES_ORDER`, `SingleSlModeOutcome`, `SimulatedTradeSetup`, `FlagProSettings` | Defines the mode type and order, the per-mode outcome, the slModes record and the settings fields. |
+| `frontend/src/flagpro/ui/FlagProSidebarPanel.tsx` | show, carry | `FlagProSidebarPanel`, `StopLossMode` | Select that changes settings.slMode for the chart. |
+
+## Inconsistencies
+
+- Two independent selectors: the chart uses `settings.slMode` (top-level setup fields, sidebar trade list, `pipeline.ts` stats) while the dashboard uses `slModeOverride`; they are equal only by default (`atr_buffer`) or after `apply_settings_to_chart`, so chart numbers and dashboard numbers can describe different SL modes.
+- The fallback mode `atr_buffer` is hard-coded in `dashboard/analyticsEngine.ts` (`computePortfolioSimulation`), `dashboard/nodeTypeTable.ts` (`buildNodeTypeTable`), `overlay/inspectTrade.ts` (`buildInspectOverlay`) and `dashboard/FlagProDashboardApp.tsx`, not read from `settings.slMode`.
