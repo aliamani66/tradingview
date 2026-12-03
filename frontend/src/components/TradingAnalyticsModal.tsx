@@ -578,7 +578,7 @@ export const TradingAnalyticsModal: React.FC = () => {
                   {
                     label: 'Win Rate',
                     val: `${k.win_rate_pct ?? 0}%`,
-                    sub: `${k.win_count ?? 0}W / ${k.loss_count ?? 0}L (${k.total_trades ?? 0} trades)`,
+                    sub: `${k.win_count ?? 0}W / ${k.loss_count ?? 0}L${k.breakeven_count ? ` / ${k.breakeven_count}BE` : ''} (${k.total_trades ?? 0} trades)`,
                     pos: (k.win_rate_pct ?? 0) >= 50,
                   },
                   {

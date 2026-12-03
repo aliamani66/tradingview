@@ -20,6 +20,18 @@ def _fmt_utc(ts_ms: Any) -> str:
         return "-"
 
 
+def _count_outcomes(trades: List[Dict[str, Any]]) -> tuple:
+    """(wins, losses, breakeven) by the sign of pnl_money."""
+    wins = sum(1 for t in trades if t["pnl_money"] > 0)
+    losses = sum(1 for t in trades if t["pnl_money"] < 0)
+    return wins, losses, len(trades) - wins - losses
+
+
+def _win_rate(wins: int, losses: int, digits: int) -> float:
+    decided = wins + losses
+    return round((wins / decided) * 100.0, digits) if decided > 0 else 0.0
+
+
 def compute_and_export_backtest(req: BacktestSessionSyncRequest) -> Dict[str, Any]:
     os.makedirs(BACKTESTS_DIR, exist_ok=True)
     all_trades = [t.model_dump() for t in req.trades]
@@ -32,13 +44,16 @@ def compute_and_export_backtest(req: BacktestSessionSyncRequest) -> Dict[str, An
 
     total = len(closed)
     wins_list = [t for t in closed if t["pnl_money"] > 0]
-    losses_list = [t for t in closed if t["pnl_money"] <= 0]
+    losses_list = [t for t in closed if t["pnl_money"] < 0]
+    # Break-even (pnl exactly 0) is neither a win nor a loss: it stays out of the
+    # win-rate denominator, the loss list and the average loss.
+    breakeven = total - len(wins_list) - len(losses_list)
     wins = len(wins_list)
     losses = len(losses_list)
-    win_rate = round((wins / total) * 100.0, 2) if total > 0 else 0.0
+    win_rate = _win_rate(wins, losses, 2)
 
     gross_profit = round(sum(t["pnl_money"] for t in wins_list), 2)
-    gross_loss = round(sum(t["pnl_money"] for t in losses_list), 2)  # <= 0
+    gross_loss = round(sum(t["pnl_money"] for t in losses_list), 2)  # < 0
     net_profit = round(gross_profit + gross_loss, 2)
     final_balance = round(req.starting_balance + net_profit, 2)
     net_profit_pct = (
@@ -103,11 +118,12 @@ def compute_and_export_backtest(req: BacktestSessionSyncRequest) -> Dict[str, An
         s_trades = [t for t in closed if (t.get("trading_session") or "LONDON") == sess]
         if not s_trades:
             continue
-        s_wins = sum(1 for t in s_trades if t["pnl_money"] > 0)
+        s_wins, s_losses, s_be = _count_outcomes(s_trades)
         session_breakdown[sess] = {
             "trades": len(s_trades),
             "wins": s_wins,
-            "win_rate": round((s_wins / len(s_trades)) * 100.0, 1),
+            "breakeven": s_be,
+            "win_rate": _win_rate(s_wins, s_losses, 1),
             "net_r": round(sum(t["realized_r"] for t in s_trades), 2),
             "net_pnl": round(sum(t["pnl_money"] for t in s_trades), 2),
         }
@@ -118,13 +134,14 @@ def compute_and_export_backtest(req: BacktestSessionSyncRequest) -> Dict[str, An
         d_trades = [t for t in closed if t["side"] == d]
         if not d_trades:
             continue
-        d_wins = sum(1 for t in d_trades if t["pnl_money"] > 0)
+        d_wins, d_losses, d_be = _count_outcomes(d_trades)
         d_gp = sum(t["pnl_money"] for t in d_trades if t["pnl_money"] > 0)
-        d_gl = abs(sum(t["pnl_money"] for t in d_trades if t["pnl_money"] <= 0))
+        d_gl = abs(sum(t["pnl_money"] for t in d_trades if t["pnl_money"] < 0))
         direction_breakdown[d] = {
             "trades": len(d_trades),
             "wins": d_wins,
-            "win_rate": round((d_wins / len(d_trades)) * 100.0, 1),
+            "breakeven": d_be,
+            "win_rate": _win_rate(d_wins, d_losses, 1),
             "profit_factor": round(d_gp / d_gl, 2) if d_gl > 0 else (99.99 if d_gp > 0 else 0.0),
             "net_r": round(sum(t["realized_r"] for t in d_trades), 2),
             "net_pnl": round(sum(t["pnl_money"] for t in d_trades), 2),
@@ -137,11 +154,12 @@ def compute_and_export_backtest(req: BacktestSessionSyncRequest) -> Dict[str, An
         tag_groups.setdefault(tag, []).append(t)
     tag_breakdown: Dict[str, Dict[str, Any]] = {}
     for tag, group in tag_groups.items():
-        g_wins = sum(1 for t in group if t["pnl_money"] > 0)
+        g_wins, g_losses, g_be = _count_outcomes(group)
         tag_breakdown[tag] = {
             "trades": len(group),
             "wins": g_wins,
-            "win_rate": round((g_wins / len(group)) * 100.0, 1),
+            "breakeven": g_be,
+            "win_rate": _win_rate(g_wins, g_losses, 1),
             "net_r": round(sum(t["realized_r"] for t in group), 2),
             "net_pnl": round(sum(t["pnl_money"] for t in group), 2),
         }
@@ -193,6 +211,7 @@ def compute_and_export_backtest(req: BacktestSessionSyncRequest) -> Dict[str, An
         "total_trades": total,
         "wins": wins,
         "losses": losses,
+        "breakeven": breakeven,
         "win_rate": win_rate,
         "gross_profit": gross_profit,
         "gross_loss": gross_loss,
@@ -248,7 +267,7 @@ def compute_and_export_backtest(req: BacktestSessionSyncRequest) -> Dict[str, An
         "## 1. Core Performance Metrics",
         "| Metric | Value |",
         "| :--- | :--- |",
-        f"| Total Closed Trades | {total} ({wins} Wins / {losses} Losses) |",
+        f"| Total Closed Trades | {total} ({wins} Wins / {losses} Losses / {breakeven} Break-even) |",
         f"| Win Rate | {win_rate:.2f}% |",
         f"| Profit Factor | {profit_factor:.2f} |",
         f"| Expectancy | ${expectancy_money:+.2f} ({expectancy_r:+.3f}R per trade) |",

@@ -315,6 +315,18 @@ def _downsample_equity_curve(points: List[Dict[str, Any]], max_points: int = 300
     return sampled
 
 
+def _count_outcomes(trades: List[Dict[str, Any]]) -> tuple:
+    """(wins, losses, breakeven) by the sign of net_pnl."""
+    wins = sum(1 for t in trades if t["net_pnl"] > 0)
+    losses = sum(1 for t in trades if t["net_pnl"] < 0)
+    return wins, losses, len(trades) - wins - losses
+
+
+def _win_rate(wins: int, losses: int, digits: int) -> float:
+    decided = wins + losses
+    return round((wins / decided) * 100.0, digits) if decided > 0 else 0.0
+
+
 def get_journal_analytics(
     source: str = "mt5",
     days: int = 90,
@@ -344,10 +356,13 @@ def get_journal_analytics(
     chron = sorted(filtered, key=lambda x: x["close_time_ms"])
     total = len(chron)
     wins = [t for t in chron if t["net_pnl"] > 0]
-    losses = [t for t in chron if t["net_pnl"] <= 0]
+    # Break-even (net_pnl exactly 0) is neither a win nor a loss: it stays out of the
+    # win-rate denominator, avg loss, gross loss, payoff and the streaks.
+    losses = [t for t in chron if t["net_pnl"] < 0]
     win_count = len(wins)
     loss_count = len(losses)
-    win_rate = round((win_count / total) * 100.0, 2) if total > 0 else 0.0
+    breakeven_count = total - win_count - loss_count
+    win_rate = _win_rate(win_count, loss_count, 2)
 
     gross_profit = round(sum(t["net_pnl"] for t in wins), 2)
     gross_loss = round(sum(t["net_pnl"] for t in losses), 2)
@@ -361,8 +376,8 @@ def get_journal_analytics(
 
     longs = [t for t in chron if t["side"] == "BUY"]
     shorts = [t for t in chron if t["side"] == "SELL"]
-    long_wins = sum(1 for t in longs if t["net_pnl"] > 0)
-    short_wins = sum(1 for t in shorts if t["net_pnl"] > 0)
+    long_wins, long_losses, _ = _count_outcomes(longs)
+    short_wins, short_losses, _ = _count_outcomes(shorts)
 
     avg_win_money = round(gross_profit / win_count, 2) if win_count > 0 else 0.0
     avg_loss_money = round(gross_loss / loss_count, 2) if loss_count > 0 else 0.0
@@ -414,10 +429,11 @@ def get_journal_analytics(
             cur_cw += 1
             cur_cl = 0
             max_cw = max(max_cw, cur_cw)
-        else:
+        elif t["net_pnl"] < 0:
             cur_cl += 1
             cur_cw = 0
             max_cl = max(max_cl, cur_cl)
+        # net_pnl == 0: break-even neither extends nor breaks a streak
 
         equity_curve.append(
             {
@@ -445,13 +461,14 @@ def get_journal_analytics(
     by_symbol = []
     for sym, grp in sorted(sym_groups.items(), key=lambda kv: sum(x["net_pnl"] for x in kv[1]), reverse=True):
         gw = sum(x["net_pnl"] for x in grp if x["net_pnl"] > 0)
-        gl = abs(sum(x["net_pnl"] for x in grp if x["net_pnl"] <= 0))
-        wc = sum(1 for x in grp if x["net_pnl"] > 0)
+        gl = abs(sum(x["net_pnl"] for x in grp if x["net_pnl"] < 0))
+        wc, lc, bc = _count_outcomes(grp)
         by_symbol.append(
             {
                 "symbol": sym,
                 "trades": len(grp),
-                "win_rate": round((wc / len(grp)) * 100.0, 1),
+                "breakeven": bc,
+                "win_rate": _win_rate(wc, lc, 1),
                 "net_pnl": round(sum(x["net_pnl"] for x in grp), 2),
                 "net_pips": round(sum(x["pips"] for x in grp), 1),
                 "profit_factor": round(gw / gl, 2) if gl > 0 else (99.99 if gw > 0 else 0.0),
@@ -468,12 +485,13 @@ def get_journal_analytics(
     by_day_of_week = []
     for dname in day_names[:5]:
         grp = dow_groups.get(dname, [])
-        wc = sum(1 for x in grp if x["net_pnl"] > 0)
+        wc, lc, bc = _count_outcomes(grp)
         by_day_of_week.append(
             {
                 "day": dname,
                 "trades": len(grp),
-                "win_rate": round((wc / len(grp)) * 100.0, 1) if grp else 0.0,
+                "breakeven": bc,
+                "win_rate": _win_rate(wc, lc, 1),
                 "net_pnl": round(sum(x["net_pnl"] for x in grp), 2),
             }
         )
@@ -487,9 +505,8 @@ def get_journal_analytics(
         {
             "hour": h,
             "trades": len(hour_groups[h]),
-            "win_rate": round((sum(1 for x in hour_groups[h] if x["net_pnl"] > 0) / len(hour_groups[h])) * 100.0, 1)
-            if hour_groups[h]
-            else 0.0,
+            "breakeven": _count_outcomes(hour_groups[h])[2],
+            "win_rate": _win_rate(*_count_outcomes(hour_groups[h])[:2], 1),
             "net_pnl": round(sum(x["net_pnl"] for x in hour_groups[h]), 2),
         }
         for h in range(24)
@@ -503,12 +520,13 @@ def get_journal_analytics(
             gmap.setdefault(tag, []).append(t)
         res = []
         for tag, grp in sorted(gmap.items(), key=lambda kv: sum(x["net_pnl"] for x in kv[1]), reverse=True):
-            wc = sum(1 for x in grp if x["net_pnl"] > 0)
+            wc, lc, bc = _count_outcomes(grp)
             res.append(
                 {
                     "tag": tag,
                     "trades": len(grp),
-                    "win_rate": round((wc / len(grp)) * 100.0, 1),
+                    "breakeven": bc,
+                    "win_rate": _win_rate(wc, lc, 1),
                     "net_pnl": round(sum(x["net_pnl"] for x in grp), 2),
                 }
             )
@@ -527,8 +545,7 @@ def get_journal_analytics(
     all_dates = set(cal_groups.keys()) | set(daily_notes.keys())
     for dstr in sorted(all_dates):
         dtrades = cal_groups.get(dstr, [])
-        dwc = sum(1 for x in dtrades if x["net_pnl"] > 0)
-        dlc = len(dtrades) - dwc
+        dwc, dlc, dbc = _count_outcomes(dtrades)
         note_obj = daily_notes.get(dstr, {})
         calendar_days[dstr] = {
             "date": dstr,
@@ -537,7 +554,8 @@ def get_journal_analytics(
             "trade_count": len(dtrades),
             "win_count": dwc,
             "loss_count": dlc,
-            "win_rate": round((dwc / len(dtrades)) * 100.0, 1) if dtrades else 0.0,
+            "breakeven_count": dbc,
+            "win_rate": _win_rate(dwc, dlc, 1),
             "lots": round(sum(x["volume"] for x in dtrades), 2),
             "mood": note_obj.get("mood", "Neutral"),
             "daily_note": note_obj.get("summary_note", ""),
@@ -553,12 +571,13 @@ def get_journal_analytics(
         "total_trades": total,
         "win_count": win_count,
         "loss_count": loss_count,
+        "breakeven_count": breakeven_count,
         "win_rate_pct": win_rate,
         "long_trades": len(longs),
-        "long_win_rate_pct": round((long_wins / len(longs)) * 100.0, 1) if longs else 0.0,
+        "long_win_rate_pct": _win_rate(long_wins, long_losses, 1),
         "long_net_pnl": round(sum(t["net_pnl"] for t in longs), 2),
         "short_trades": len(shorts),
-        "short_win_rate_pct": round((short_wins / len(shorts)) * 100.0, 1) if shorts else 0.0,
+        "short_win_rate_pct": _win_rate(short_wins, short_losses, 1),
         "short_net_pnl": round(sum(t["net_pnl"] for t in shorts), 2),
         "avg_win_money": avg_win_money,
         "avg_loss_money": avg_loss_money,

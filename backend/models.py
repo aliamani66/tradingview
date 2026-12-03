@@ -360,6 +360,7 @@ class BacktestAnalyticsResponse(BaseModel):
     total_trades: int
     wins: int
     losses: int
+    breakeven: int = 0
     win_rate: float
     gross_profit: float
     gross_loss: float
@@ -432,6 +433,7 @@ class CalendarDaySummary(BaseModel):
     trade_count: int
     win_count: int
     loss_count: int
+    breakeven_count: int = 0
     win_rate: float
     lots: float
     mood: str = "Neutral"

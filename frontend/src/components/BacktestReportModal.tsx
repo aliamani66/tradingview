@@ -127,7 +127,7 @@ export const BacktestReportModal: React.FC = () => {
               {
                 label: 'Win Rate',
                 val: `${(a?.win_rate ?? 0).toFixed(1)}%`,
-                sub: `${a?.wins ?? 0}W / ${a?.losses ?? 0}L`,
+                sub: `${a?.wins ?? 0}W / ${a?.losses ?? 0}L${a?.breakeven ? ` / ${a.breakeven}BE` : ''}`,
                 pos: (a?.win_rate ?? 0) >= 50,
               },
               {

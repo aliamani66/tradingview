@@ -611,6 +611,7 @@ export interface BacktestAnalytics {
   total_trades: number;
   wins: number;
   losses: number;
+  breakeven: number;
   win_rate: number;
   gross_profit: number;
   gross_loss: number;
@@ -632,13 +633,14 @@ export interface BacktestAnalytics {
   }>;
   session_breakdown: Record<
     string,
-    { trades: number; wins: number; win_rate: number; net_r: number; net_pnl: number }
+    { trades: number; wins: number; breakeven: number; win_rate: number; net_r: number; net_pnl: number }
   >;
   direction_breakdown: Record<
     string,
     {
       trades: number;
       wins: number;
+      breakeven: number;
       win_rate: number;
       profit_factor: number;
       net_r: number;
@@ -647,7 +649,7 @@ export interface BacktestAnalytics {
   >;
   tag_breakdown: Record<
     string,
-    { trades: number; wins: number; win_rate: number; net_r: number; net_pnl: number }
+    { trades: number; wins: number; breakeven: number; win_rate: number; net_r: number; net_pnl: number }
   >;
   mfe_mae_diagnostics: {
     avg_mfe_pips_on_sl_trades: number;
@@ -692,6 +694,7 @@ export interface CalendarDayStat {
   trade_count: number;
   win_count: number;
   loss_count: number;
+  breakeven_count: number;
   win_rate: number;
   lots: number;
   mood: string;
@@ -719,6 +722,7 @@ export interface MyfxbookReportData {
   by_symbol: Array<{
     symbol: string;
     trades: number;
+    breakeven: number;
     win_rate: number;
     net_pnl: number;
     net_pips: number;
@@ -727,24 +731,28 @@ export interface MyfxbookReportData {
   by_day_of_week: Array<{
     day: string;
     trades: number;
+    breakeven: number;
     win_rate: number;
     net_pnl: number;
   }>;
   by_hour_utc: Array<{
     hour: number;
     trades: number;
+    breakeven: number;
     win_rate: number;
     net_pnl: number;
   }>;
   by_setup_tag: Array<{
     tag: string;
     trades: number;
+    breakeven: number;
     win_rate: number;
     net_pnl: number;
   }>;
   by_mistake_tag: Array<{
     tag: string;
     trades: number;
+    breakeven: number;
     win_rate: number;
     net_pnl: number;
   }>;
