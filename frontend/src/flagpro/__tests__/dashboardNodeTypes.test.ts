@@ -3,6 +3,7 @@ import {
   buildPatternKingsLeaderboard,
   EvaluatedMoneyTrade,
 } from '../dashboard/analyticsEngine';
+import { DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
 import {
   MARKET_SESSION_PRESETS,
   utcHourToIranLabel,
@@ -466,5 +467,91 @@ describe('dashboardNodeTypes — nodeTypeTable & leaderboard key', () => {
     expect(row.tp6Pct).toBe(25);
     expect(row.avgMfeR).toBe(5.2);
     expect(row.maxMfeR).toBe(11.2);
+  });
+});
+
+describe('dashboardNodeTypes — weekly fields, zone drawdown and risk class', () => {
+  const WEEK0 = Date.UTC(2024, 0, 1); // a Monday
+  const WEEK_MS = 7 * 24 * 3_600_000;
+  const inWeek = (w: number, hours = 10) => WEEK0 + (w - 1) * WEEK_MS + hours * 3_600_000;
+  const mk = (id: string, key: string, week: number, net: number, extra: Partial<TradeFixtureOpts> = {}) =>
+    makeEvalTrade({
+      id,
+      nodeTypeKey: key,
+      entryTimeMs: inWeek(week),
+      effectiveR: net > 0 ? 1 : -1,
+      netMoney: net,
+      ...extra,
+    });
+  const rowOf = (rows: ReturnType<typeof buildNodeTypeTable>, key: string) =>
+    rows.find((r) => r.key === key)!;
+
+  it('weekly fields per zone', () => {
+    const trades = [
+      mk('x1', 'X', 1, 4),
+      mk('x2', 'X', 1, 4),
+      mk('x3', 'X', 2, -4),
+      mk('x4', 'X', 4, 4),
+      mk('y1', 'Y', 6, 4, { tfTag: 'M15' }),
+    ];
+    const rows = buildNodeTypeTable(trades, { minSample: 30 });
+    const x = rowOf(rows, 'X');
+    expect([x.activeWeeks, x.profitableWeeks, x.totalWeeks, x.worstWeekMoney]).toEqual([3, 2, 6, -4]);
+    const y = rowOf(rows, 'Y');
+    expect([y.activeWeeks, y.totalWeeks]).toEqual([1, 6]);
+  });
+
+  it('zone drawdown', () => {
+    const seq = (key: string, nets: number[]) => nets.map((n, i) => mk(`${key}${i}`, key, i + 1, n));
+    const rows = buildNodeTypeTable(
+      [...seq('A', [4, -4, -4, 4, -4]), ...seq('B', [-4, -4, 4])],
+      { minSample: 30, startingBalance: 100 }
+    );
+    expect(rowOf(rows, 'A').zoneDdPct).toBe(8);
+    expect(rowOf(rows, 'B').zoneDdPct).toBe(8);
+  });
+
+  // 8 weeks, 6 wins and 2 losses (win rate 75), worst drop 4 -> 4% of 100
+  const lowRiskZone = () =>
+    [4, -4, 4, 4, -4, 4, 4, 4].map((n, i) => mk(`z${i}`, 'Z', i + 1, n));
+
+  it('risk class of a zone', () => {
+    const [low] = buildNodeTypeTable(lowRiskZone(), { minSample: 30, startingBalance: 100 });
+    expect([low.activeWeeks, low.winRate, low.zoneDdPct, low.riskClass]).toEqual([8, 75, 4, 'low']);
+    const [med] = buildNodeTypeTable(lowRiskZone(), {
+      minSample: 30,
+      startingBalance: 100,
+      riskThresholds: { ...DEFAULT_RISK_THRESHOLDS, lowMaxEquityDdPct: 3 },
+    });
+    expect(med.riskClass).toBe('medium');
+  });
+
+  it('no starting balance', () => {
+    const [row] = buildNodeTypeTable(lowRiskZone(), { minSample: 30 });
+    expect(row.zoneDdPct).toBeNull();
+    expect(row.riskClass).toBeNull();
+    expect(row.activeWeeks).toBe(8);
+    expect(row.profitableWeeks).toBe(6);
+  });
+
+  it('only open trades', () => {
+    const [row] = buildNodeTypeTable(
+      [mk('o1', 'O', 1, 4, { isOpen: true }), mk('o2', 'O', 2, -4, { isOpen: true })],
+      { minSample: 30, startingBalance: 100 }
+    );
+    expect(row.activeWeeks).toBe(0);
+    expect(row.profitableWeeksPct).toBeNull();
+    expect(row.zoneDdPct).toBeNull();
+    expect(row.riskClass).toBeNull();
+  });
+
+  it('total weeks ignore tfFilter', () => {
+    const trades = [
+      mk('x1', 'X', 1, 4, { tfTag: 'M5' }),
+      mk('y1', 'Y', 6, 4, { tfTag: 'M15' }),
+    ];
+    const rows = buildNodeTypeTable(trades, { minSample: 30, tfFilter: 'M5' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].totalWeeks).toBe(6);
   });
 });

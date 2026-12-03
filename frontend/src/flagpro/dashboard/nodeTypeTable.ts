@@ -5,7 +5,14 @@ import {
   classifyOutcome,
   ExitStrategyModel,
   resolveEffectiveRForExitModel,
+  computeWeeklyStats,
 } from './analyticsEngine';
+import {
+  RiskClass,
+  RiskThresholds,
+  DEFAULT_RISK_THRESHOLDS,
+  classifyRisk,
+} from './riskClasses';
 
 export const EXIT_MODEL_SHORT_LABELS: Record<ExitStrategyModel, string> = {
   scale_out_be: 'پلکانی ۶ پله',
@@ -62,6 +69,13 @@ export interface NodeTypeRow {
   maxMfeR: number | null;
   bestExitModel: ExitStrategyModel | null;
   bestExitShortLabel: string;
+  activeWeeks: number;
+  profitableWeeks: number;
+  totalWeeks: number;
+  worstWeekMoney: number;
+  profitableWeeksPct: number | null;
+  zoneDdPct: number | null;
+  riskClass: RiskClass | null;
 }
 
 interface SplitAccumulator {
@@ -91,6 +105,7 @@ interface NodeTypeAccumulator {
   sumMfeR: number;
   maxMfeR: number;
   exitSumR: Float64Array;
+  closedTrades: EvaluatedMoneyTrade[];
   first: SplitAccumulator;
   last: SplitAccumulator;
 }
@@ -254,6 +269,8 @@ export function buildNodeTypeTable(
     grouping?: NodeGroupingMode;
     tfFilter?: string;
     slMode?: StopLossMode;
+    startingBalance?: number;
+    riskThresholds?: RiskThresholds;
   }
 ): NodeTypeRow[] {
   const hasSplit = opts.splitAtMs !== undefined;
@@ -264,9 +281,15 @@ export function buildNodeTypeTable(
   const exitCount = EXIT_STRATEGY_MODELS.length;
   const map = new Map<string, NodeTypeAccumulator>();
 
+  // Weekly range covers all trades, before the timeframe filter.
+  let rangeFromMs = Infinity;
+  let rangeToMs = -Infinity;
+
   for (let i = 0; i < trades.length; i++) {
     const t = trades[i];
     const setup = t.setup as SimulatedTradeSetup & MaybeBacktestFields;
+    if (setup.entryTimeMs < rangeFromMs) rangeFromMs = setup.entryTimeMs;
+    if (setup.entryTimeMs > rangeToMs) rangeToMs = setup.entryTimeMs;
     if (tfFilter && setup.tfTag !== tfFilter) continue;
     const key = nodeGroupKeyOf(setup, grouping);
 
@@ -293,6 +316,7 @@ export function buildNodeTypeTable(
         exitSumR: new Float64Array(exitCount),
         first: createSplitAcc(),
         last: createSplitAcc(),
+        closedTrades: [],
       };
       map.set(key, acc);
     }
@@ -303,6 +327,7 @@ export function buildNodeTypeTable(
     }
 
     acc.total += 1;
+    acc.closedTrades.push(t);
     const outcome = classifyOutcome(t.netMoney, t.effectiveR);
     if (outcome === 'win') acc.wins += 1;
     else if (outcome === 'loss') acc.losses += 1;
@@ -379,6 +404,32 @@ export function buildNodeTypeTable(
       bestExitShortLabel = EXIT_MODEL_SHORT_LABELS[bestExitModel];
     }
 
+    const weekly = computeWeeklyStats(acc.closedTrades, rangeFromMs, rangeToMs);
+
+    let zoneDdPct: number | null = null;
+    if (opts.startingBalance !== undefined && acc.closedTrades.length > 0) {
+      const ordered = acc.closedTrades
+        .slice()
+        .sort((a, b) => a.setup.entryTimeMs - b.setup.entryTimeMs);
+      let run = 0;
+      let peak = 0;
+      let maxDrop = 0;
+      for (const ct of ordered) {
+        run += ct.netMoney;
+        if (run > peak) peak = run;
+        if (peak - run > maxDrop) maxDrop = peak - run;
+      }
+      const base = Math.max(10, opts.startingBalance || 100);
+      zoneDdPct = Number(((maxDrop / base) * 100).toFixed(1));
+    }
+    const riskClass: RiskClass | null =
+      zoneDdPct === null
+        ? null
+        : classifyRisk(
+            { winRate: winRate ?? 0, maxDdPct: zoneDdPct, activeWeeks: weekly.activeWeeks },
+            opts.riskThresholds ?? DEFAULT_RISK_THRESHOLDS
+          );
+
     rows.push({
       key,
       tfTag: acc.tfTag,
@@ -403,6 +454,13 @@ export function buildNodeTypeTable(
       maxMfeR: acc.total > 0 ? Number(acc.maxMfeR.toFixed(2)) : null,
       bestExitModel,
       bestExitShortLabel,
+      activeWeeks: weekly.activeWeeks,
+      profitableWeeks: weekly.profitableWeeks,
+      totalWeeks: weekly.totalWeeks,
+      worstWeekMoney: weekly.worstWeekMoney,
+      profitableWeeksPct: weekly.profitableWeeksPct,
+      zoneDdPct,
+      riskClass,
     });
   }
 
