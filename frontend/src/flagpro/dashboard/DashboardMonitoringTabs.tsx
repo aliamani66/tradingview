@@ -10,7 +10,7 @@ import {
   Shield,
   Sparkles,
 } from 'lucide-react';
-import { tpLevelToR } from '../types';
+import { SimulatedTradeSetup, tpLevelToR } from '../types';
 import { SL_MODE_SHORT_LABELS_FA } from '../ui/zoneLockSummary';
 import {
   AntiSlFilterId,
@@ -55,6 +55,20 @@ export interface DashboardMonitoringTabsProps {
   isRunSource: boolean;
   onFocusTrade: (item: EvaluatedMoneyTrade) => void;
   onInspectTrade: (item: EvaluatedMoneyTrade) => void;
+}
+
+export function resolveTradeDisplayTitle(setup: SimulatedTradeSetup): string {
+  return (
+    setup.nodeName ||
+    setup.passport?.shortChartTitle ||
+    setup.nodeTypeKey ||
+    setup.conciseRole
+  );
+}
+
+export function formatJournalOutcomeText(reasonText: string, rDisplay: number): string {
+  if (/\([+-]?\d+(?:\.\d+)?R\)/.test(reasonText)) return reasonText;
+  return `${reasonText} (${rDisplay >= 0 ? '+' : ''}${rDisplay}R)`;
 }
 
 /**
@@ -551,7 +565,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                 <td className="text-right space-y-0.5 max-w-[360px]">
                   <div className="flex flex-wrap items-center gap-1">
                     <span dir="ltr" className="font-bold text-white">
-                      {row.setup.passport?.shortChartTitle || row.setup.conciseRole}
+                      {resolveTradeDisplayTitle(row.setup)}
                     </span>
                     {row.matchedRuleLabel && (
                       <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 text-[10px] font-bold">
@@ -613,7 +627,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                         : 'text-sky-400'
                     }
                   >
-                    {row.resolvedExitReason || row.outcomeLabel} ({rDisplay >= 0 ? '+' : ''}{rDisplay}R)
+                    {formatJournalOutcomeText(row.resolvedExitReason || row.outcomeLabel, rDisplay)}
                   </span>
                 </td>
                 <td dir="ltr" className="text-center fp-num text-[11px] whitespace-nowrap">

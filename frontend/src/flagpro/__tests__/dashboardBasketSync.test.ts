@@ -9,6 +9,7 @@ import {
   resolveActiveSetupPool,
   shouldAcceptSyncedSnapshot,
 } from '../dashboard/FlagProDashboardApp';
+import { formatJournalOutcomeText, resolveTradeDisplayTitle } from '../dashboard/DashboardMonitoringTabs';
 import { buildBacktestSettings } from '../backtest/runSettings';
 import {
   buildPeriodBreakdowns,
@@ -373,5 +374,17 @@ describe('dashboardBasketSync helpers', () => {
     expect(shouldAcceptSyncedSnapshot('', 'EURUSD')).toBe(true);
     expect(shouldAcceptSyncedSnapshot('XAUUSD', 'XAUUSD')).toBe(true);
     expect(shouldAcceptSyncedSnapshot('XAUUSD', 'EURUSD')).toBe(false);
+  });
+
+  it('formatJournalOutcomeText prevents duplicate (+R) badges and resolveTradeDisplayTitle prioritizes nodeName', () => {
+    expect(formatJournalOutcomeText('TP3 ✓ (+3R)', 3)).toBe('TP3 ✓ (+3R)');
+    expect(formatJournalOutcomeText('SL (-1R)', -1)).toBe('SL (-1R)');
+    expect(formatJournalOutcomeText('Win_1:2', 2)).toBe('Win_1:2 (+2R)');
+    expect(formatJournalOutcomeText('Loss_SL', -1)).toBe('Loss_SL (-1R)');
+
+    const s = makeSetup('t1', 'M5', Date.UTC(2026, 5, 1, 9, 0));
+    expect(
+      resolveTradeDisplayTitle({ ...s, nodeName: 'M5 ▲ Origin(H4)', conciseRole: 'Origin(H4)-BU' })
+    ).toBe('M5 ▲ Origin(H4)');
   });
 });

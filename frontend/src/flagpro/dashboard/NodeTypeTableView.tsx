@@ -154,6 +154,7 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
       slMode,
       moneyCfg,
       riskThresholds,
+      evaluatedTrades: trades,
     });
   }, [trades, rows, minSample, splitAtMs, grouping, tfFilter, slMode, moneyCfg, riskThresholds]);
 

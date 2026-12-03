@@ -1459,9 +1459,9 @@ export const FlagProSidebarPanel: React.FC = () => {
                   }
                   className="w-full px-2 py-1 rounded bg-[#131722] border border-[#2a2e39] text-white outline-none"
                 >
-                  <option value="concise">کوتاه و تمیز (مثلاً M5 [Origin(H1)-BE])</option>
+                  <option value="concise">کوتاه (جداکننده / · مثلاً M5 ▼ Origin(H1)/DP(H4))</option>
                   <option value="full_chain">
-                    زنجیره کامل ساختار (مثلاً LS &gt; RS &gt; Swap1[RS])
+                    زنجیره کامل (جداکننده &gt; · مثلاً M5 ▲ Origin(H1) &gt; Swap1[Origin])
                   </option>
                 </select>
               </div>

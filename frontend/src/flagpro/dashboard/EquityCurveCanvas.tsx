@@ -437,7 +437,9 @@ export const EquityCurveCanvas: React.FC<EquityCurveCanvasProps> = ({
               <div className="flex justify-between text-slate-400">
                 <span>ساختار:</span>
                 <span dir="ltr" className="text-white font-semibold">
-                  {hoveredPoint.trade.setup.tfTag} {hoveredPoint.trade.setup.conciseRole}
+                  {hoveredPoint.trade.setup.nodeName ||
+                    hoveredPoint.trade.setup.nodeTypeKey ||
+                    `${hoveredPoint.trade.setup.tfTag} ${hoveredPoint.trade.setup.conciseRole}`}
                 </span>
               </div>
               <div className="flex justify-between text-slate-400">

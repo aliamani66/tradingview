@@ -24,6 +24,7 @@
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, show | `nodeTypeKeyOf`, `nodeGroupKeyOf`, `grouping` | Lets the user pick zones by key or group key and counts zones. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `nodeName` | Shows and sorts the journal node column by nodeTypeKey. |
 | `frontend/src/flagpro/dashboard/dataSource.ts` | carry | `normalizeStoredTrade` | Copies nodeTypeKey from a stored backtest record without a fallback. |
+| `frontend/src/flagpro/dashboard/EquityCurveCanvas.tsx` | show | `EquityCurveCanvas` | Displays nodeName or nodeTypeKey (fallback conciseRole) in the hover tooltip. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use | `activeSetups` | Filters trades by picked king keys using an inline copy of the key fallback. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute, define, use | `nodeTypeKeyOf`, `nodeGroupKeyOf`, `roleFamilyOf`, `NodeGroupingMode` | Defines the key reader, group keys and role family and builds the node type table from them. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | use, show | `grouping`, `NodeGroupingMode` | Switches grouping mode (default tf_role_family) and shows rows by key. |

@@ -371,6 +371,26 @@ export function pruneRulesOnZoneRemoval(
   return out;
 }
 
+export function isAnalyzerStateDefaultUnfiltered(p: {
+  basketRuleCount: number;
+  enabledTfCount: number;
+  allTfCount: number;
+  intradayTfCount: number;
+  excludeH4Plus: boolean;
+  enabledHourCount: number;
+  sideFilter: 'ALL' | 'BUY' | 'SELL';
+  selectedZoneCount: number;
+}): boolean {
+  const defaultTfCount = p.excludeH4Plus ? p.intradayTfCount : p.allTfCount;
+  return (
+    p.basketRuleCount === 0 &&
+    p.enabledTfCount === defaultTfCount &&
+    p.enabledHourCount === 24 &&
+    p.sideFilter === 'ALL' &&
+    p.selectedZoneCount === 0
+  );
+}
+
 export function deriveUnionFromRules(
   rules: ZoneFilterRule[]
 ): {
@@ -383,12 +403,15 @@ export function deriveUnionFromRules(
   const tfSet = new Set<string>();
   const hrSet = new Set<number>();
   const zoneSet = new Set<string>();
+  const hasAllZones = rules.some((r) => r.selectedZoneKeys.length === 0);
   let side: 'ALL' | 'BUY' | 'SELL' = rules[0].side;
   for (let i = 0; i < rules.length; i++) {
     const r = rules[i];
     for (const tf of r.allowedTfs) tfSet.add(tf);
     for (const h of r.allowedHours) hrSet.add(h);
-    for (const z of r.selectedZoneKeys) zoneSet.add(z);
+    if (!hasAllZones) {
+      for (const z of r.selectedZoneKeys) zoneSet.add(z);
+    }
     if (i > 0 && r.side !== side) side = 'ALL';
   }
   return {
@@ -648,12 +671,17 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   useEffect(() => {
     if (!onSyncFilter) return;
     if (autoSmartPaused && !activeFilter && !userTouchedRef.current) return;
-    const isDefaultUnfiltered =
-      basketRules.length === 0 &&
-      enabledTfs.size === ALL_TF_TAGS.length &&
-      enabledHours.size === 24 &&
-      sideFilter === 'ALL' &&
-      selectedZoneKeys.size === 0;
+    const intradayTfCount = ALL_TF_TAGS.filter((tf) => !MACRO_TF_TAGS.has(tf)).length;
+    const isDefaultUnfiltered = isAnalyzerStateDefaultUnfiltered({
+      basketRuleCount: basketRules.length,
+      enabledTfCount: enabledTfs.size,
+      allTfCount: ALL_TF_TAGS.length,
+      intradayTfCount,
+      excludeH4Plus,
+      enabledHourCount: enabledHours.size,
+      sideFilter,
+      selectedZoneCount: selectedZoneKeys.size,
+    });
     const nextPayload: AnalyzerDashboardFilter | null = isDefaultUnfiltered
       ? null
       : {
@@ -676,7 +704,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     if (lastSyncedSigRef.current === sig) return;
     lastSyncedSigRef.current = sig;
     onSyncFilter(nextPayload);
-  }, [enabledTfs, enabledHours, sideFilter, selectedZoneKeys, grouping, basketRules, onSyncFilter, autoSmartPaused]);
+  }, [enabledTfs, enabledHours, sideFilter, selectedZoneKeys, grouping, basketRules, onSyncFilter, autoSmartPaused, excludeH4Plus]);
 
   const datasetSig = useMemo(
     () => buildAnalyzerDatasetSig(effectiveRawSetups),
@@ -715,12 +743,17 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   );
 
   const activePreviewFilter = useMemo<AnalyzerDashboardFilter | null>(() => {
-    const isDefaultUnfiltered =
-      basketRules.length === 0 &&
-      enabledTfs.size === ALL_TF_TAGS.length &&
-      enabledHours.size === 24 &&
-      sideFilter === 'ALL' &&
-      selectedZoneKeys.size === 0;
+    const intradayTfCount = ALL_TF_TAGS.filter((tf) => !MACRO_TF_TAGS.has(tf)).length;
+    const isDefaultUnfiltered = isAnalyzerStateDefaultUnfiltered({
+      basketRuleCount: basketRules.length,
+      enabledTfCount: enabledTfs.size,
+      allTfCount: ALL_TF_TAGS.length,
+      intradayTfCount,
+      excludeH4Plus,
+      enabledHourCount: enabledHours.size,
+      sideFilter,
+      selectedZoneCount: selectedZoneKeys.size,
+    });
     if (isDefaultUnfiltered) return null;
     return {
       allowedTfs: Array.from(enabledTfs),
@@ -730,7 +763,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       grouping,
       ...(basketRules.length > 0 ? { rules: basketRules } : {}),
     };
-  }, [basketRules, enabledTfs, enabledHours, sideFilter, selectedZoneKeys, grouping]);
+  }, [basketRules, enabledTfs, enabledHours, sideFilter, selectedZoneKeys, grouping, excludeH4Plus]);
 
   // Live Equity Curves (Unfiltered vs Filtered) computed directly with unified per-rule SL/Exit
   const baseSim = useMemo(
@@ -896,7 +929,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       return next;
     });
     onNotify(
-      `${catLabel} با ساعت‌ها و جهت مستقل به سبد اضافه شد — ${nextRules.length} قانون (${merged.selectedZoneKeys.length} ناحیه)`
+      `${catLabel} با ساعت‌ها و جهت مستقل به سبد اضافه شد — ${nextRules.length} قانون (${merged.selectedZoneKeys.length === 0 ? 'همه نواحی' : `${merged.selectedZoneKeys.length} ناحیه`})`
     );
   };
 
@@ -1016,6 +1049,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   }, [autoRunSmart, datasetSig, categories === null]);
 
   const resetFilters = () => {
+    userTouchedRef.current = false;
     setEnabledTfs(
       new Set(
         excludeH4Plus ? ALL_TF_TAGS.filter((tf) => !MACRO_TF_TAGS.has(tf)) : ALL_TF_TAGS

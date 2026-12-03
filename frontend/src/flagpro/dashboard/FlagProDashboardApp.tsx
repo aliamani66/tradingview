@@ -49,12 +49,14 @@ import {
   setupMatchesAnyAntiSlFilter,
 } from './analyticsEngine';
 import {
-  extractTopStrategies,
+  extractStrategyCategories,
   loadAnalyzerRules,
+  pickDefaultCategory,
   StrategyCategories,
   StrategyCategoryId,
   StrategyRankSortBy,
 } from './backtestAnalyzer';
+import { profileSelectionKey } from './BacktestAnalyzerView';
 import {
   AnalyzerDashboardFilter,
   BacktestAnalyzerView,
@@ -521,7 +523,12 @@ export const FlagProDashboardApp: React.FC = () => {
     persistBasketState({ basketRules, zoneSources, basketOverrideMode }, selectedSymbol);
   }, [basketRules, zoneSources, basketOverrideMode, selectedSymbol]);
 
-  const setBasketRules = (next: ZoneFilterRule[]) => setBasketRulesState(next);
+  const setBasketRules = (next: ZoneFilterRule[]) => {
+    if (next.length === 0 && basketRules.length > 0) {
+      setAutoSmartPaused(true);
+    }
+    setBasketRulesState(next);
+  };
   const setZoneSources = (next: Record<string, ZoneSourceTag[]>) => setZoneSourcesState(next);
   const setBasketOverrideMode = (next: BasketOverrideMode) => setBasketOverrideModeState(next);
   const [enabledAntiSlFilters, setEnabledAntiSlFilters] = useState<Set<AntiSlFilterId>>(() => {
@@ -806,18 +813,32 @@ export const FlagProDashboardApp: React.FC = () => {
     const dsKey = `${dataSource.kind === 'run' ? dataSource.runId : snapshot?.symbol || ''}:${rawPool.length}:${enabledAntiSlFilters.size}`;
     if (lastAutoSmartKeyRef.current === dsKey) return;
     lastAutoSmartKeyRef.current = dsKey;
-    const profiles = extractTopStrategies({
+    const cats = extractStrategyCategories({
       rawSetups: rawAntiSlPool,
       moneyCfg,
       excludeH4AndAbove: rules.excludeH4Plus,
       minSample: rules.minSample,
-      topN: 20,
-      // The analyzer's floating-drawdown cap (maxEqDdCapPct) is only component state there, not saved in the rules.
+      maxEquityDdCapPct: analyzerMaxEqDdCapPct > 0 ? analyzerMaxEqDdCapPct : undefined,
       riskThresholds: rules.risk,
+      topNPerCategory: 20,
     });
+    const chosenCat =
+      analyzerActiveCategory && cats[analyzerActiveCategory].length > 0
+        ? analyzerActiveCategory
+        : pickDefaultCategory(cats);
+    const profiles = chosenCat ? cats[chosenCat] : [];
+    setAnalyzerCategories(cats);
+    setAnalyzerActiveCategory(chosenCat);
     // Profiles flagged accountWiped (floating drawdown 100%) are never applied automatically.
     const picked = profiles.find((p) => !p.accountWiped);
     if (picked) {
+      if (chosenCat) {
+        setAnalyzerSelectedStrategy({
+          category: chosenCat,
+          profileKey: profileSelectionKey(picked),
+          rank: picked.rank,
+        });
+      }
       const rule = buildRuleFromProfile(picked, `رتبه #${picked.rank}`);
       const nextFilter: AnalyzerDashboardFilter = {
         allowedTfs: rule.allowedTfs,
@@ -849,11 +870,25 @@ export const FlagProDashboardApp: React.FC = () => {
     autoSmartPaused,
     basketRules.length,
     analyzerFilter,
+    analyzerMaxEqDdCapPct,
+    analyzerActiveCategory,
   ]);
 
   const tablePoolTrades = tablesUseActiveFilter
     ? sim.evaluatedTrades
     : rawLeaderboardSim.evaluatedTrades;
+
+  const tableMoneyCfg = useMemo<DashboardMoneyConfig>(
+    () =>
+      tablesUseActiveFilter
+        ? {
+            ...moneyCfg,
+            zoneFilter: analyzerFilter,
+            usePerRuleModels: basketOverrideMode === 'per_rule',
+          }
+        : moneyCfg,
+    [tablesUseActiveFilter, moneyCfg, analyzerFilter, basketOverrideMode]
+  );
 
   const kingsRows = useMemo(
     () => buildPatternKingsLeaderboard(tablePoolTrades),
@@ -871,14 +906,8 @@ export const FlagProDashboardApp: React.FC = () => {
     return buildNodeTypeTable(tablePoolTrades, {
       minSample,
       splitAtMs: splitAt,
-      slMode: moneyCfg.slModeOverride,
-      moneyCfg: tablesUseActiveFilter
-        ? {
-            ...moneyCfg,
-            zoneFilter: analyzerFilter,
-            usePerRuleModels: basketOverrideMode === 'per_rule',
-          }
-        : moneyCfg,
+      slMode: tableMoneyCfg.slModeOverride,
+      moneyCfg: tableMoneyCfg,
       riskThresholds,
       evaluatedTrades: tablePoolTrades,
     });
@@ -887,11 +916,8 @@ export const FlagProDashboardApp: React.FC = () => {
     minSample,
     isRunSource,
     snapshot,
-    moneyCfg,
+    tableMoneyCfg,
     riskThresholds,
-    tablesUseActiveFilter,
-    analyzerFilter,
-    basketOverrideMode,
   ]);
 
   const mouthDpRows = useMemo(
@@ -1362,8 +1388,8 @@ export const FlagProDashboardApp: React.FC = () => {
             maxTimeMs={snapshot?.maxTimeMs}
             minSample={minSample}
             onChangeMinSample={setMinSample}
-            slMode={moneyCfg.slModeOverride ?? slModeOverride}
-            moneyCfg={moneyCfg}
+            slMode={tableMoneyCfg.slModeOverride ?? slModeOverride}
+            moneyCfg={tableMoneyCfg}
             riskThresholds={riskThresholds}
             kingsRows={kingsRows}
             pickedKingKeys={pickedKingKeys}

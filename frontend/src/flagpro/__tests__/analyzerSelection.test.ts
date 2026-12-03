@@ -4,6 +4,7 @@ import {
   buildRuleFromProfile,
   buildSelectionBasketSummary,
   deriveUnionFromRules,
+  isAnalyzerStateDefaultUnfiltered,
   mergeProfilesIntoSelection,
   mergeRuleIntoBasket,
   moveBasketRule,
@@ -297,5 +298,38 @@ describe('BacktestAnalyzerView selection stability', () => {
     const reordered = moveBasketRule(basket, basket[1].id, -1);
     expect(reordered[0].id).toBe(basket[1].id);
     expect(reordered[1].id).toBe(basket[0].id);
+  });
+
+  it('deriveUnionFromRules clears selectedZoneKeys when any rule covers all zones, and isAnalyzerStateDefaultUnfiltered respects excludeH4Plus', () => {
+    const rSpec = buildRuleFromProfile(mockProfile(1, { selectedZoneKeys: ['M5 ▲ Origin(H4)'] }), 'Spec');
+    const rAll = buildRuleFromProfile(mockProfile(2, { selectedZoneKeys: [] }), 'All');
+    const union = deriveUnionFromRules([rSpec, rAll]);
+    expect(union).not.toBeNull();
+    expect(union!.selectedZoneKeys).toEqual([]);
+
+    expect(
+      isAnalyzerStateDefaultUnfiltered({
+        basketRuleCount: 0,
+        enabledTfCount: 4,
+        allTfCount: 7,
+        intradayTfCount: 4,
+        excludeH4Plus: true,
+        enabledHourCount: 24,
+        sideFilter: 'ALL',
+        selectedZoneCount: 0,
+      })
+    ).toBe(true);
+    expect(
+      isAnalyzerStateDefaultUnfiltered({
+        basketRuleCount: 0,
+        enabledTfCount: 3,
+        allTfCount: 7,
+        intradayTfCount: 4,
+        excludeH4Plus: true,
+        enabledHourCount: 24,
+        sideFilter: 'ALL',
+        selectedZoneCount: 0,
+      })
+    ).toBe(false);
   });
 });
