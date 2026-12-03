@@ -1,6 +1,6 @@
 # drawdown — افت سرمایه (دراودان)
 
-- Meaning: Largest fall of the account from its running high-water mark, as money and as percent of that peak. FlagPro dashboard tracks two variants: balance drawdown on closed trades (`maxDdMoney`, `maxDdPct`) and floating equity drawdown that subtracts the open trades' MAE (`maxEquityDdMoney`, `maxEquityDdPct`). Python backtest and journal use closed-trade balance only (`max_drawdown_money`, `max_drawdown_pct`).
+- Meaning: Largest fall of the account from its running high-water mark, as money and as percent of that peak. FlagPro dashboard tracks two variants: balance drawdown on closed trades (`maxDdMoney`, `maxDdPct`) and floating equity drawdown that subtracts the open trades' MAE (`maxEquityDdMoney`, `maxEquityDdPct`); the risk class (analyzer profiles and node type zones alike) uses the floating one. Python backtest and journal use closed-trade balance only (`max_drawdown_money`, `max_drawdown_pct`).
 - Detect: `draw_?down|dd_?(money|pct)`
 
 ## Flow
@@ -9,7 +9,8 @@ Three independent worlds; none shares code or values with another.
 
 - FlagPro dashboard: `computePortfolioSimulation` (analyticsEngine.ts) walks setups by entry time, applies closes by exit time via a heap, keeps `evHwm` (peak realised balance) and `evBal`. Balance DD = `evHwm - evBal`; equity DD = `evHwm - (evBal - openMaeSum)`; pct = DD / `evHwm` * 100. Result goes to `PortfolioKpis` (max values, money r2, pct r1) and `EquityPoint` (per point `ddMoney`, `ddPct`, `equityDdMoney`, `equityDdPct`).
 - FlagPro consumers: header KPI card, optimizer tables, `EquityCurveCanvas` (drawdown band and hover), analyzer `searchStrategies` (cap filter by `maxEquityDdPct`, sort, risk class via `classifyRisk`), saved scenario `metricsSummary.maxDdPct`.
-- FlagPro side calculations that do NOT use the simulator: `buildPatternKingsLeaderboard` (`maxDd` money per pattern) and `buildNodeTypeTable` (`zoneDdPct`, percent of starting balance, feeds the zone risk badge).
+- FlagPro node type table: `buildNodeTypeTable` runs `computePortfolioSimulation` once per zone on that zone's setups (closed and open, ordered like the analyzer pool: entry time, then id) with the dashboard `moneyCfg` and the table's SL mode, and takes `kpis.maxEquityDdPct` as `zoneDdPct`; it feeds the zone risk badge, so the table and the analyzer give the same badge for the same zone.
+- FlagPro side calculation that does NOT use the simulator: `buildPatternKingsLeaderboard` (`maxDd` money per pattern).
 - Manual paper backtest: store posts trades to `/backtest/sync`; `compute_and_export_backtest` (backtest_service.py) walks closed trades by close time, peak starts at starting balance; result `max_drawdown_*` is shown by `BacktestReportModal`.
 - Broker journal: `get_journal_analytics` (journal_service.py) does the same walk over MT5 deals; `max_drawdown_*` plus per-point `drawdown_pct` go to `TradingAnalyticsModal`.
 
@@ -26,8 +27,8 @@ Three independent worlds; none shares code or values with another.
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `maxDdMoney`, `maxDdPct`, `maxEquityDdPct` | Hero card: balance DD money, balance DD percent and equity DD percent. |
 | `frontend/src/flagpro/dashboard/DashboardOptimizationTabs.tsx` | show, use | `maxEquityDdMoney`, `maxEquityDdPct`, `maxDdMoney`, `maxDdPct` | Tables show equity DD with balance DD beneath; stop-loss battle table shows balance DD and sorts by `maxDdPct`. |
 | `frontend/src/flagpro/dashboard/EquityCurveCanvas.tsx` | show, use | `showDrawdown`, `ddMoney`, `ddPct`, `equityDdMoney`, `equityDdPct` | Scales the Y axis by the largest DD, draws the drawdown bars and shows DD percent in the hover tooltip. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry | `showDrawdown`, `maxDdPct` | Holds the drawdown toggle state and copies the simulator `maxDdPct` into a saved scenario summary. |
-| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute, use | `zoneDdPct`, `buildNodeTypeTable` | Zone DD: running net money by entry time, max fall from running peak starting at 0, as percent of starting balance (not of peak); used for the risk badge. |
+| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry | `showDrawdown`, `maxDdPct` | Holds the drawdown toggle state and copies the simulator `maxDdPct` into a saved scenario summary; gives the node type table the same `moneyCfg` the simulator gets. |
+| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute, use | `zoneDdPct`, `buildNodeTypeTable`, `maxEquityDdPct` | Zone DD = `computePortfolioSimulation(zone setups, moneyCfg with the table SL mode).kpis.maxEquityDdPct` (floating, open trades included, percent of the running peak); null without `moneyCfg` or without a closed trade; used for the risk badge (100 or more counts as a wiped account). |
 | `frontend/src/flagpro/dashboard/riskClasses.ts` | define, use | `DEFAULT_RISK_THRESHOLDS`, `lowMaxEquityDdPct`, `medMaxEquityDdPct`, `classifyRisk` | Default limits 5 and 12 percent; `classifyRisk` compares a metrics `maxDdPct` against them. |
 | `frontend/src/flagpro/types.ts` | define, carry | `SavedDashboardScenario`, `maxDdPct` | Saved scenario summary stores the balance `maxDdPct` of the simulation. |
 | `frontend/src/types/chart.ts` | define | `BacktestAnalytics`, `MyfxbookReportData`, `max_drawdown_money`, `max_drawdown_pct`, `drawdown_pct` | API shapes: max DD money and pct for backtest, per-point `drawdown_pct` in the journal equity curve. |
@@ -38,6 +39,5 @@ Three independent worlds; none shares code or values with another.
 ## Inconsistencies
 
 - `backend/backtest_service.py` `compute_and_export_backtest` and `backend/journal_service.py` `get_journal_analytics`: `max_dd_pct` is the percent at the moment of the largest money drawdown, not the largest percent seen. `computePortfolioSimulation` tracks max money and max pct independently, so the two can differ for the same trades.
-- `nodeTypeTable.ts` `buildNodeTypeTable` (`zoneDdPct`): percent of the starting balance with a peak that starts at 0 and trades ordered by entry time. `computePortfolioSimulation` uses percent of the running peak balance with closes ordered by exit time. The same `classifyRisk` thresholds are applied to both.
 - `backtestAnalyzer.ts` `searchStrategies` passes `maxEquityDdPct` (floating-equity DD) to `classifyRisk`, while `SavedDashboardScenario.metricsSummary.maxDdPct` (FlagProDashboardApp.tsx) stores the balance DD `maxDdPct`; the field name is the same but the variant differs.
 - Rounding differs: simulator percent r1 and money r2, backend percent 2 decimals, `BacktestReportModal` re-formats with `toFixed(2)`, `TradingAnalyticsModal` prints the raw value.

@@ -24,7 +24,7 @@
 | `frontend/src/flagpro/dashboard/dashboardTypes.ts` | define | `SL_BATTLE_COLORS` | Colour per SL mode for the battle charts. |
 | `frontend/src/flagpro/dashboard/dataSource.ts` | carry | `normalizeStoredTrade`, `slModes` | Keeps slModes of stored runs; undefined for old runs so the battle skips them. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry, use | `FlagProDashboardApp`, `slModeOverride`, `setSlModeOverride` | Holds the dashboard SL mode state (default atr_buffer), feeds money config, anti-SL filters, tables, inspect and push-to-chart. |
-| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `buildNodeTypeTable`, `slMode` | Reads hit TP and MFE of the chosen mode (default atr_buffer) for node-type rows. |
+| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `buildNodeTypeTable`, `slMode` | Reads hit TP and MFE of the chosen mode (default atr_buffer) for node-type rows and runs the zone drawdown simulation with it as `slModeOverride`. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | carry | `NodeTypeTableView`, `slMode` | Passes the chosen SL mode into buildNodeTypeTable. |
 | `frontend/src/flagpro/engine/singleNodeSim.ts` | compute | `simulateSingleNodeTrade`, `simulateSingleModeLifecycle`, `slModesMap` | Simulates every SL mode and builds the slModes map; the active mode feeds the top-level setup fields. |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | carry | `withFreshOutcome` | Replaces slModes of an unclosed recorded trade with the fresh ones. |

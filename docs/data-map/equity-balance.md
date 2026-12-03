@@ -26,15 +26,13 @@ Four independent worlds; they share names only.
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | carry, show | `moneyCfg`, `maxEqDdCapPct`, `EquityCurveCanvas` | Passes starting balance into the analyzer and the curve, and the equity DD cap. |
 | `frontend/src/flagpro/dashboard/DashboardEquityTab.tsx` | carry, show | `DashboardEquityTab`, `startingBalance`, `curve` | Equity tab wrapper that gives the curve and starting balance to the canvas. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show, define | `startingBalance`, `onChangeStartingBalance`, `finalBalance`, `peakBalance` | Input for starting balance (min 10, fallback 100) and cards for final and peak balance. |
-| `frontend/src/flagpro/dashboard/DashboardKingsTab.tsx` | carry | `startingBalance` | Passes starting balance down to the curve component. |
 | `frontend/src/flagpro/dashboard/DashboardOptimizationTabs.tsx` | carry, show | `EquityPoint`, `startingBalance`, `maxEquityDdMoney` | Draws comparison curves and shows equity DD columns. |
 | `frontend/src/flagpro/dashboard/DashboardSidebar.tsx` | show | `equity` | Sidebar entry label for the equity tab. |
 | `frontend/src/flagpro/dashboard/dashboardTypes.ts` | define | `DashboardTabId` | Tab id string equity; not a number. |
 | `frontend/src/flagpro/dashboard/EquityCurveCanvas.tsx` | show | `EquityCurveCanvas`, `startingBalance`, `floatingEquity`, `balance`, `hwm` | Plots balance, high-water mark and floating equity; baseline at the starting balance. |
 | `frontend/src/flagpro/dashboard/equityDateAxis.ts` | show | `formatEquityDateTime`, `getEquityTimeSpan`, `buildEquityDateTicks` | Only the time axis of the equity chart; no money values. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | define, carry | `startingBalance`, `moneyCfg`, `DashboardEquityTab` | Owns the starting balance state (default 100) and distributes it to the simulator and tabs. |
-| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `startingBalance` | Uses starting balance (min 10) as the base of the zone DD percent. |
-| `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | carry | `startingBalance` | Passes starting balance into the zone table builder. |
+| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `buildNodeTypeTable`, `maxEquityDdPct` | Zone DD is the simulator's `maxEquityDdPct` for the zone's trades alone, run with the dashboard money config (its starting balance included). |
 | `frontend/src/flagpro/dashboard/riskClasses.ts` | use | `lowMaxEquityDdPct`, `medMaxEquityDdPct` | Thresholds on equity drawdown percent for the risk class; no balance values. |
 | `frontend/src/overlays/riskRewardOverlay.ts` | use | `startingBalance`, `rrAccountSize` | Default account size of the risk-reward box: paper starting balance during replay, else broker balance or 1000. |
 | `frontend/src/services/api.ts` | carry, define | `syncBacktestSession`, `starting_balance`, `current_balance` | Request shape and call that posts the paper account to the backend. |

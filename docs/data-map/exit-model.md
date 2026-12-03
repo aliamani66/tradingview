@@ -21,7 +21,7 @@
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show, carry | `DashboardHeaderKpis`, `onChangeExitModel` | Select box for the dashboard exit model. |
 | `frontend/src/flagpro/dashboard/DashboardOptimizationTabs.tsx` | show, carry | `DashboardOptimizationTabs`, `onSelectExitModel`, `ScaleOutRow` | Table of KPIs per exit model with a button to select one. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry | `FlagProDashboardApp`, `exitModel`, `setExitModel` | Holds the exit model state (default scale_out_be), passes it to the money config, inspect command and zone lock. |
-| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use, show | `EXIT_MODEL_SHORT_LABELS`, `bestExitModel`, `exitSumR`, `buildNodeTypeTable` | Sums R of every exit model per node type and keeps the best model and its short label. |
+| `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use, show | `EXIT_MODEL_SHORT_LABELS`, `bestExitModel`, `exitSumR`, `buildNodeTypeTable` | Sums R of every exit model per node type and keeps the best model and its short label; the zone drawdown is simulated with the dashboard exit model (`moneyCfg.exitModel`). |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show | `NodeTypeTableView`, `bestExitModel` | Shows the best exit model column of the node table. |
 | `frontend/src/flagpro/engine/zoneLock.ts` | carry | `normalizeZoneLock`, `buildZoneLockFromSelection` | Stores the exit model in the zone lock; comment says stored and shown only. |
 | `frontend/src/flagpro/overlay/inspectTrade.ts` | use, show | `buildInspectOverlay`, `inspectExitModel` | Picks exit price, time and label of the replayed trade from the chosen exit model. |
