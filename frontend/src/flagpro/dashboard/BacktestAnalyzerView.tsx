@@ -124,6 +124,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       minSample,
       autoRunSmart,
       preferredGoal,
+      risk: loadAnalyzerRules().risk,
     });
     setEnabledTfs((prev) => {
       const copy = new Set(prev);
@@ -143,6 +144,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       minSample: clean,
       autoRunSmart,
       preferredGoal,
+      risk: loadAnalyzerRules().risk,
     });
   };
 
@@ -153,6 +155,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       minSample,
       autoRunSmart: next,
       preferredGoal,
+      risk: loadAnalyzerRules().risk,
     });
   };
   const [enabledHours, setEnabledHours] = useState<Set<number>>(

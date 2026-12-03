@@ -27,6 +27,7 @@ import {
   TimeframeSummaryRow,
 } from './nodeTypeTable';
 import { buildMouthDpTable, MouthDpRow } from './mouthDpTable';
+import { RiskThresholds, sanitizeRiskThresholds } from './riskClasses';
 
 export type MarketSessionId =
   | 'all_24h'
@@ -1518,6 +1519,7 @@ export interface AnalyzerRulesConfig {
   minSample: number;
   autoRunSmart: boolean;
   preferredGoal: OptimizerGoal;
+  risk: RiskThresholds;
 }
 
 export function loadAnalyzerRules(): AnalyzerRulesConfig {
@@ -1530,6 +1532,7 @@ export function loadAnalyzerRules(): AnalyzerRulesConfig {
         minSample: Math.max(2, Number(parsed.minSample ?? 3) || 3),
         autoRunSmart: parsed.autoRunSmart !== false,
         preferredGoal: (parsed.preferredGoal as OptimizerGoal) || 'min_dd',
+        risk: sanitizeRiskThresholds(parsed.risk),
       };
     }
   } catch {}
@@ -1538,6 +1541,7 @@ export function loadAnalyzerRules(): AnalyzerRulesConfig {
     minSample: 3,
     autoRunSmart: true,
     preferredGoal: 'min_dd',
+    risk: sanitizeRiskThresholds(undefined),
   };
 }
 
