@@ -22,8 +22,8 @@ import {
 import { useChartStore } from '../../store/useChartStore';
 import { TRADE_FILTERS_ACTIVE } from '../engine/tradeFilters';
 import { buildFlagProTradesCsv } from '../engine/tradeSimulator';
-import { FlagProPresetId, useFlagProStore } from '../store/useFlagProStore';
-import { describeZoneLockFa } from './zoneLockSummary';
+import { useFlagProStore } from '../store/useFlagProStore';
+import { describeZoneLockFa, ZONE_LOCK_APPLY_MODE_LABELS_FA } from './zoneLockSummary';
 import { openFlagProDashboardTab } from '../sync/flagProSyncBus';
 import {
   ALL_ROLES_VISIBLE,
@@ -39,6 +39,7 @@ import {
   StopLossMode,
   TF_TOP_DOWN_ORDER,
   ZigZagCalcMode,
+  ZoneLockApplyMode,
 } from '../types';
 
 const NEXT_LINE_STYLE: Record<FlagLineStyle, FlagLineStyle> = {
@@ -87,7 +88,6 @@ export const FlagProSidebarPanel: React.FC = () => {
     updateTimeframeRoles,
     toggleBoxesVisible,
     resetToDefaults,
-    applyPreset,
     setFocusedBoxId,
   } = useFlagProStore();
 
@@ -269,25 +269,31 @@ export const FlagProSidebarPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* Quick Strategy Presets */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-          {(
-            [
-              { id: 'origin_5m_1m_ip_h1', label: 'Origin 5m/1m (IP H1)' },
-              { id: 'origin_15m_all_5m', label: 'Origin 15m + همه 5m' },
-              { id: 'default_intraday', label: 'میان‌روزی' },
-              { id: 'mt5_kings_sim', label: '👑 سلاطین' },
-            ] as Array<{ id: FlagProPresetId; label: string }>
-          ).map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => applyPreset(p.id)}
-              className="px-2 py-0.5 rounded bg-[#1e222d] hover:bg-[#2962ff]/20 hover:text-[#2962ff] border border-[#2a2e39] text-[10px] whitespace-nowrap transition-colors cursor-pointer"
-            >
-              {p.label}
-            </button>
-          ))}
+        {/* Zone lock apply mode (M-06): what applying or removing a zone lock does to earlier trades */}
+        <div className="space-y-1">
+          <div className="text-[9.5px] text-[#787b86]">
+            با اعمال یا برداشتن قفل نواحی، معامله‌های قبلی چارت:
+          </div>
+          <div className="grid grid-cols-2 gap-1">
+            {(['reset', 'keep'] as ZoneLockApplyMode[]).map((mode) => {
+              const active = settings.zoneLockApplyMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => updateSettings({ zoneLockApplyMode: mode })}
+                  className={`px-2 py-0.5 rounded border text-[10px] whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#2962ff]/20 text-[#2962ff] border-[#2962ff]/60 font-bold'
+                      : 'bg-[#1e222d] text-[#d1d4dc] border-[#2a2e39] hover:bg-[#2962ff]/10'
+                  }`}
+                >
+                  {ZONE_LOCK_APPLY_MODE_LABELS_FA[mode]}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -994,7 +1000,7 @@ export const FlagProSidebarPanel: React.FC = () => {
                     🔒 قفل نواحی فعال است
                   </div>
                   <div className="space-y-0.5 text-[10px] text-[#d1d4dc]">
-                    {describeZoneLockFa(settings.zoneLock).map((line) => (
+                    {describeZoneLockFa(settings.zoneLock, settings.zoneLockApplyMode).map((line) => (
                       <div key={line}>{line}</div>
                     ))}
                     <div className="text-[#787b86]">
@@ -1009,7 +1015,9 @@ export const FlagProSidebarPanel: React.FC = () => {
                     </div>
                   </div>
                   <div className="text-[9.5px] text-[#787b86]">
-                    فقط معامله‌های این نواحی روی چارت باز می‌شوند. بک‌تست همیشه همه نواحی را می‌زند.
+                    {settings.zoneLockApplyMode === 'keep'
+                      ? 'معامله‌های جدید فقط در این نواحی باز می‌شوند؛ معامله‌های قبلی می‌مانند. بک‌تست همیشه همه نواحی را می‌زند.'
+                      : 'فقط معامله‌های این نواحی روی چارت باز می‌شوند. بک‌تست همیشه همه نواحی را می‌زند.'}
                   </div>
                   <button
                     type="button"

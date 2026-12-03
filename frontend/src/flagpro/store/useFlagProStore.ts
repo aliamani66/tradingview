@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { BacktestTrade } from '../backtest/tradePass';
-import { normalizeZoneLock } from '../engine/zoneLock';
+import { normalizeZoneLock, normalizeZoneLockApplyMode } from '../engine/zoneLock';
 import {
   ALL_ROLES_VISIBLE,
   BoxRoleVisibility,
@@ -9,7 +9,6 @@ import {
   FlagProComputedSnapshot,
   FlagProSettings,
   FlagProTimeframe,
-  ONLY_ORIGIN_VISIBLE,
   SimulatedTradeSetup,
   TimeframeBoxSetting,
   ZigZagEngineConfig,
@@ -25,14 +24,6 @@ export interface HoveredFlagBoxState {
 const LS_FLAGPRO_KEY = 'pro_charts_flagpro_settings_v3';
 const LS_SWING3_MIGRATED_KEY = 'pro_charts_flagpro_mig_swing3_v1';
 const LS_ULTRACLEAN_MIGRATED_KEY = 'pro_charts_flagpro_mig_ultraclean_v1';
-
-export type FlagProPresetId =
-  | 'default_intraday'
-  | 'origin_15m_all_5m'
-  | 'origin_5m_1m_ip_h1'
-  | 'scalping_m1_m5'
-  | 'swing_h1_h4'
-  | 'mt5_kings_sim';
 
 function structuredCloneSettings(s: FlagProSettings): FlagProSettings {
   return JSON.parse(JSON.stringify(s));
@@ -71,6 +62,7 @@ export function mergeLoadedSettings(raw: any): FlagProSettings {
     },
     timeframes: mergedTimeframes,
     zoneLock: normalizeZoneLock(raw.zoneLock),
+    zoneLockApplyMode: normalizeZoneLockApplyMode(raw.zoneLockApplyMode),
   };
 }
 
@@ -154,7 +146,6 @@ interface FlagProStoreState {
   ) => void;
   toggleBoxesVisible: () => void;
   resetToDefaults: () => void;
-  applyPreset: (preset: FlagProPresetId) => void;
   setFocusedBoxId: (boxId: string | null) => void;
   setInspectedTrade: (trade: BacktestTrade | null) => void;
   setPaneHoveredBox: (paneId: string, hover: HoveredFlagBoxState | null) => void;
@@ -179,8 +170,10 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
     set({ settings: next });
   },
 
-  applyExternalSettingsPatch: (patch) => {
+  applyExternalSettingsPatch: (incoming) => {
     const cur = get().settings;
+    // The apply mode is the chart owner's choice in the FlagPro panel; a patch from the dashboard never sets it
+    const { zoneLockApplyMode: _ignored, ...patch } = incoming;
     const next = mergeLoadedSettings({
       ...cur,
       ...patch,
@@ -257,65 +250,6 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
     const fresh = structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
     persistSettings(fresh);
     set({ settings: fresh, focusedBoxId: null });
-  },
-
-  applyPreset: (preset) => {
-    const base = structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
-    if (preset === 'origin_15m_all_5m') {
-      // M15 shows ONLY Origin, M5 shows ALL box types, H4 is Independent Pivot
-      base.timeframes['4h'].useAsIndepPivot = true;
-      base.timeframes['4h'].showBoxes = false;
-      base.timeframes['15m'].showBoxes = true;
-      base.timeframes['15m'].visibleRoles = { ...ONLY_ORIGIN_VISIBLE };
-      base.timeframes['5m'].showBoxes = true;
-      base.timeframes['5m'].visibleRoles = { ...ALL_ROLES_VISIBLE };
-      base.timeframes['1m'].showBoxes = false;
-    } else if (preset === 'origin_5m_1m_ip_h1') {
-      // Exact user setup: 5m Origin & 1m Origin anchored strictly to 1h Independent Pivots!
-      base.historyDaysBack = 7;
-      base.timeframes['4h'].useAsIndepPivot = false;
-      base.timeframes['4h'].showBoxes = false;
-      base.timeframes['1h'].useAsIndepPivot = true;
-      base.timeframes['1h'].showBoxes = false;
-      base.timeframes['15m'].showBoxes = false;
-      base.timeframes['5m'].showBoxes = true;
-      base.timeframes['5m'].visibleRoles = { ...ONLY_ORIGIN_VISIBLE };
-      base.timeframes['5m'].originIpSource = '1h';
-      base.timeframes['1m'].showBoxes = true;
-      base.timeframes['1m'].visibleRoles = { ...ONLY_ORIGIN_VISIBLE };
-      base.timeframes['1m'].originIpSource = '1h';
-    } else if (preset === 'scalping_m1_m5') {
-      base.historyDaysBack = 5;
-      base.timeframes['4h'].useAsIndepPivot = false;
-      base.timeframes['1h'].useAsIndepPivot = true;
-      base.timeframes['15m'].useAsIndepPivot = true;
-      base.timeframes['15m'].showBoxes = false;
-      base.timeframes['5m'].showBoxes = true;
-      base.timeframes['1m'].showBoxes = true;
-    } else if (preset === 'swing_h1_h4') {
-      base.historyDaysBack = 60;
-      base.tradeMacroTFs = true;
-      base.timeframes['1W'].useAsIndepPivot = true;
-      base.timeframes['1D'].useAsIndepPivot = true;
-      base.timeframes['4h'].showBoxes = true;
-      base.timeframes['4h'].useAsIndepPivot = false;
-      base.timeframes['1h'].showBoxes = true;
-      base.timeframes['15m'].showBoxes = false;
-      base.timeframes['5m'].showBoxes = false;
-    } else if (preset === 'mt5_kings_sim') {
-      base.zigzag.mode = 'flagpro_swing';
-      base.zigzag.swingBars = 3;
-      base.enableTradeSimulation = true;
-      base.autoDrawTrades = true;
-      base.onlyTradeKings = true;
-      base.boxDisplayFilter = 'traded_only';
-      base.timeframes['4h'].useAsIndepPivot = true;
-      base.timeframes['15m'].showBoxes = true;
-      base.timeframes['5m'].showBoxes = true;
-      base.timeframes['1m'].showBoxes = true;
-    }
-    persistSettings(base);
-    set({ settings: base, focusedBoxId: null });
   },
 
   setFocusedBoxId: (boxId) => set({ focusedBoxId: boxId }),

@@ -13,7 +13,7 @@ import {
   tradeMatchesZoneFilter,
 } from '../engine/zoneLock';
 import { nodeGroupKeyOf } from '../dashboard/nodeTypeTable';
-import { useFlagProStore } from '../store/useFlagProStore';
+import { mergeLoadedSettings, useFlagProStore } from '../store/useFlagProStore';
 
 function setup(extra: Partial<SimulatedTradeSetup>): SimulatedTradeSetup {
   return {
@@ -196,6 +196,36 @@ describe('zoneLock in FlagPro settings', () => {
       zoneLock: 'garbage' as never,
     });
     expect(useFlagProStore.getState().settings.zoneLock).toBeNull();
+  });
+});
+
+describe('zoneLockApplyMode in FlagPro settings (M-06)', () => {
+  it('defaults to reset', () => {
+    expect(DEFAULT_FLAGPRO_SETTINGS.zoneLockApplyMode).toBe('reset');
+  });
+
+  it('old stored settings without the field, or with a bad value, load as reset', () => {
+    const { zoneLockApplyMode: _drop, ...old } = { ...DEFAULT_FLAGPRO_SETTINGS } as Record<string, unknown>;
+    expect(mergeLoadedSettings(old).zoneLockApplyMode).toBe('reset');
+    expect(mergeLoadedSettings({ ...old, zoneLockApplyMode: 'banana' }).zoneLockApplyMode).toBe('reset');
+    expect(mergeLoadedSettings({ ...old, zoneLockApplyMode: 'keep' }).zoneLockApplyMode).toBe('keep');
+  });
+
+  it('a settings patch from the dashboard never changes it', () => {
+    useFlagProStore.getState().updateSettings({ zoneLockApplyMode: 'keep' });
+    useFlagProStore.getState().applyExternalSettingsPatch({
+      zoneLock: VALID_LOCK,
+      slMode: 'pure_atr',
+      zoneLockApplyMode: 'reset',
+    });
+    let s = useFlagProStore.getState().settings;
+    expect(s.zoneLockApplyMode).toBe('keep');
+    expect(s.zoneLock).toEqual(VALID_LOCK);
+
+    useFlagProStore.getState().applyExternalSettingsPatch({ zoneLock: null });
+    s = useFlagProStore.getState().settings;
+    expect(s.zoneLockApplyMode).toBe('keep');
+    useFlagProStore.getState().updateSettings({ zoneLockApplyMode: 'reset' });
   });
 });
 

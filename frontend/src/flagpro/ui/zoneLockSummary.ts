@@ -1,4 +1,4 @@
-import { ZoneLockSettings } from '../types';
+import { ZoneLockApplyMode, ZoneLockSettings } from '../types';
 import { utcHourToIranLabel } from '../dashboard/backtestAnalyzer';
 import { EXIT_MODEL_SHORT_LABELS } from '../dashboard/nodeTypeTable';
 
@@ -36,8 +36,17 @@ function describeHoursFa(hoursUtc: number[]): string {
   return parts.join('، ');
 }
 
-/** Lines for the lock card, in order: zones, timeframes, hours (Iran time), side, exit model, source. */
-export function describeZoneLockFa(lock: ZoneLockSettings): string[] {
+/** Labels of the two zone-lock apply modes, as shown in the FlagPro panel (M-06). */
+export const ZONE_LOCK_APPLY_MODE_LABELS_FA: Record<ZoneLockApplyMode, string> = {
+  reset: 'پاک کردن قبلی‌ها',
+  keep: 'نگه داشتن قبلی‌ها',
+};
+
+/**
+ * Lines for the lock card, in order: zones, timeframes, hours (Iran time), side, exit model, source,
+ * and the apply mode when given.
+ */
+export function describeZoneLockFa(lock: ZoneLockSettings, applyMode?: ZoneLockApplyMode): string[] {
   const zoneLine =
     lock.selectedZoneKeys.length === 0
       ? 'همه نواحی'
@@ -48,5 +57,6 @@ export function describeZoneLockFa(lock: ZoneLockSettings): string[] {
   const exitLine = `خروج: ${EXIT_MODEL_SHORT_LABELS[lock.exitModel] ?? lock.exitModel}`;
   const lines = [zoneLine, tfLine, hoursLine, sideLine, exitLine];
   if (lock.sourceLabel !== undefined) lines.push(`منبع: ${lock.sourceLabel}`);
+  if (applyMode) lines.push(`معامله‌های قبلی: ${ZONE_LOCK_APPLY_MODE_LABELS_FA[applyMode]}`);
   return lines;
 }

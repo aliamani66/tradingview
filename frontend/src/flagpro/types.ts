@@ -608,7 +608,15 @@ export interface FlagProSettings {
   estimatedSpreadPips: number;
   minNetProfitRatioTP1: number;
   zoneLock: ZoneLockSettings | null;
+  /**
+   * What applying, changing or removing the zone lock does to trades that already entered (M-06):
+   * 'reset' clears them and rebuilds the list under the new lock; 'keep' keeps them and applies the lock
+   * to new trades only. Set in the FlagPro panel; a settings patch from the dashboard never changes it.
+   */
+  zoneLockApplyMode: ZoneLockApplyMode;
 }
+
+export type ZoneLockApplyMode = 'reset' | 'keep';
 
 export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   enabled: true,
@@ -788,6 +796,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   estimatedSpreadPips: 0.8,
   minNetProfitRatioTP1: 1.0,
   zoneLock: null,
+  zoneLockApplyMode: 'reset',
 };
 
 export interface FlagProComputedSnapshot {

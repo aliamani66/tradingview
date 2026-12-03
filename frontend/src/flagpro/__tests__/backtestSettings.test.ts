@@ -71,6 +71,11 @@ describe('backtest settings and labels_only mode', () => {
     expect(s.zoneLock).toBeNull();
   });
 
+  it('buildBacktestSettings does not carry the live-chart zone lock apply mode (M-06)', () => {
+    const s = buildBacktestSettings({ ...DEFAULT_FLAGPRO_SETTINGS, zoneLockApplyMode: 'keep' });
+    expect(s.zoneLockApplyMode).toBe('reset');
+  });
+
   it('labels_only gives the same names as full mode', () => {
     const full = runWith({ mode: 'full' });
     const labels = runWith({ mode: 'labels_only' });

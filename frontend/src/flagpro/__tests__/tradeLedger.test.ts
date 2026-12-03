@@ -287,6 +287,133 @@ describe('trade ledger', () => {
     expect(out.stats.netR).toBe(1.5);
   });
 
+  describe('zone lock apply mode (M-06)', () => {
+    // Only M5 zones are allowed; the M1 trades of these tests lie outside the lock
+    const lockM5 = {
+      allowedTfs: ['M5'],
+      allowedHours: Array.from({ length: 24 }, (_, i) => i),
+      side: 'ALL' as const,
+      selectedZoneKeys: [],
+      grouping: 'exact' as const,
+      exitModel: 'scale_out_be' as const,
+      appliedAtMs: 1,
+    };
+    const m5 = { tf: '5m', tfTag: 'M5' } as const;
+
+    const runWith = (
+      ledger: ReturnType<typeof createTradeLedger>,
+      snap: FlagProComputedSnapshot,
+      s: typeof settings,
+      exitCandles: Candle[] = flat(0, Math.round((snap.maxTimeMs - T) / MIN), 101.5)
+    ) =>
+      applyTradeLedger({
+        ledger, snapshot: snap, nowMs: snap.maxTimeMs, scopeKey: tradeLedgerScopeKey('XAUUSD', '1m', s, false),
+        exitCandles, settings: s, pointSize: 0.01, pipSize: 0.1,
+      });
+
+    /** What the pipeline returns while the lock is on: the lock drops outside trades from `trades` only */
+    const lockedSnapshot = (nowMs: number, boxes: FlagBoxItem[], evaluated: SimulatedTradeSetup[], lock: typeof lockM5 | null) => ({
+      ...snapshot(nowMs, boxes, evaluated),
+      trades: evaluated.filter((t) => !lock || lock.allowedTfs.includes(t.tfTag)),
+    });
+
+    // a: entered outside the zone before the lock; b: a new setup outside; c: a new setup inside
+    const a = () => trade('a');
+    const b = () => trade('b', { entryTimeMs: T + 6 * MIN, id: `tr_b_${T + 6 * MIN}` });
+    const c = () => trade('c', { ...m5, entryTimeMs: T + 6 * MIN + 1000, id: `tr_c_${T + 6 * MIN}` });
+    const boxes = () => [box('a'), box('b', { topPivotTimeMs: T + 3 * MIN }), box('c', { ...m5, topPivotTimeMs: T + 4 * MIN })];
+
+    it('defaults to reset', () => {
+      expect(settings.zoneLockApplyMode).toBe('reset');
+    });
+
+    it('keep: a trade entered before the lock stays; a new setup outside is not traded, one inside is', () => {
+      const keep = { ...settings, zoneLockApplyMode: 'keep' as const };
+      const ledger = createTradeLedger();
+      runWith(ledger, snapshot(T + 6 * MIN, [box('a')], [a()]), keep);
+
+      const locked = { ...keep, zoneLock: lockM5 };
+      const out = runWith(ledger, lockedSnapshot(T + 7 * MIN, boxes(), [a(), b(), c()], lockM5), locked);
+      expect(out.trades.map((t) => t.boxId).sort()).toEqual(['a', 'c']);
+
+      // The node of the kept trade disappears: its frozen box is still drawn beside it
+      const gone = runWith(ledger, lockedSnapshot(T + 8 * MIN, boxes().slice(1), [b(), c()], lockM5), locked);
+      const frozen = gone.visibleBoxes.find((x) => x.isFrozenTradeBox);
+      expect(frozen).toBeDefined();
+      expect(gone.trades.find((t) => t.entryTimeMs === T + 5 * MIN)?.boxId).toBe(frozen!.id);
+      expect(gone.trades.some((t) => t.boxId === 'b')).toBe(false);
+    });
+
+    it('keep: removing the lock keeps earlier trades; a setup the lock blocked stays untraded, new ones trade again', () => {
+      const keep = { ...settings, zoneLockApplyMode: 'keep' as const };
+      const ledger = createTradeLedger();
+      runWith(ledger, snapshot(T + 6 * MIN, [box('a')], [a()]), keep);
+      runWith(ledger, lockedSnapshot(T + 7 * MIN, boxes(), [a(), b(), c()], lockM5), { ...keep, zoneLock: lockM5 });
+
+      const d = trade('d', { entryTimeMs: T + 8 * MIN, id: `tr_d_${T + 8 * MIN}` });
+      const free = runWith(ledger, lockedSnapshot(T + 9 * MIN, [...boxes(), box('d', { topPivotTimeMs: T + 7 * MIN })], [a(), b(), c(), d], null), keep);
+      expect(free.trades.map((t) => t.boxId).sort()).toEqual(['a', 'c', 'd']);
+    });
+
+    it('reset: applying the lock clears earlier trades; only trades inside the zones remain (current behaviour)', () => {
+      const ledger = createTradeLedger();
+      runWith(ledger, snapshot(T + 6 * MIN, [box('a')], [a()]), settings);
+
+      const out = runWith(ledger, lockedSnapshot(T + 7 * MIN, boxes(), [a(), b(), c()], lockM5), { ...settings, zoneLock: lockM5 });
+      expect(out.trades.map((t) => t.boxId)).toEqual(['c']);
+    });
+
+    it('the mode itself does not change the scope key', () => {
+      const keep = { ...settings, zoneLockApplyMode: 'keep' as const };
+      expect(tradeLedgerScopeKey('XAUUSD', '1m', keep, false)).toBe(tradeLedgerScopeKey('XAUUSD', '1m', settings, false));
+      const lockedReset = { ...settings, zoneLock: lockM5 };
+      expect(tradeLedgerScopeKey('XAUUSD', '1m', { ...lockedReset, zoneLockApplyMode: 'keep' }, false)).toBe(
+        tradeLedgerScopeKey('XAUUSD', '1m', lockedReset, false)
+      );
+    });
+
+    it('switching the mode does not clear the ledger', () => {
+      const ledger = createTradeLedger();
+      runWith(ledger, snapshot(T + 6 * MIN, [box('a')], [a()]), settings);
+      // The node is gone; only the ledger still knows the trade
+      const out = runWith(ledger, snapshot(T + 7 * MIN, [], []), { ...settings, zoneLockApplyMode: 'keep' });
+      expect(out.trades).toHaveLength(1);
+    });
+
+    it('keep: the SL mode sent with the lock does not clear earlier trades; they keep the stop they entered with', () => {
+      const keep = { ...settings, zoneLockApplyMode: 'keep' as const };
+      expect(keep.slMode).toBe('atr_buffer');
+      const ledger = createTradeLedger();
+      runWith(ledger, snapshot(T + 6 * MIN, [box('a')], [a()]), keep);
+
+      // The dashboard applies the lock together with pure_atr; under pure_atr (SL 100.6) the same setup is already stopped out
+      const atrOpen = a().slModes.atr_buffer;
+      const pureLoss: SingleSlModeOutcome = {
+        ...atrOpen, mode: 'pure_atr', slPrice: 100.6, riskPrice: 0.4, riskPips: 4,
+        isClosed: true, exitTimeMs: T + 6 * MIN, exitPrice: 100.6, standardR: -1, scaleOutAvgR: -1, outcomeLabel: 'Loss_SL',
+      };
+      const freshA = trade('a', {
+        slPrice: 100.6, risk: 0.4, riskPips: 4, isClosed: true, exitTimeMs: T + 6 * MIN, realizedR: -1, scaleOutAvgR: -1,
+        slModes: { atr_buffer: atrOpen, pure_atr: pureLoss } as SimulatedTradeSetup['slModes'],
+      });
+      const applied = { ...keep, zoneLock: lockM5, slMode: 'pure_atr' as const };
+      expect(tradeLedgerScopeKey('XAUUSD', '1m', applied, false)).not.toBe(tradeLedgerScopeKey('XAUUSD', '1m', keep, false));
+
+      const out = runWith(ledger, lockedSnapshot(T + 7 * MIN, [box('a')], [freshA], lockM5), applied);
+      expect(out.trades).toHaveLength(1);
+      expect(out.trades[0].slPrice).toBe(100);
+      expect(out.trades[0].isClosed).toBe(false);
+      expect(out.trades[0].realizedR).toBe(0);
+    });
+
+    it('reset: the SL mode sent with the lock starts a new ledger as before', () => {
+      const ledger = createTradeLedger();
+      runWith(ledger, snapshot(T + 6 * MIN, [box('a')], [a()]), settings);
+      const out = runWith(ledger, snapshot(T + 7 * MIN, [], []), { ...settings, slMode: 'pure_atr' });
+      expect(out.trades).toHaveLength(0);
+    });
+  });
+
   it('display-only settings do not change the scope', () => {
     const a = tradeLedgerScopeKey('XAUUSD', '1m', settings, false);
     const b = tradeLedgerScopeKey('XAUUSD', '1m', { ...settings, autoDrawTrades: !settings.autoDrawTrades, boxFillOpacity: 0.5 }, false);

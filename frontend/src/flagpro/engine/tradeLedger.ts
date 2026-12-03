@@ -6,6 +6,8 @@ import {
   FlagProComputedSnapshot,
   FlagProSettings,
   SimulatedTradeSetup,
+  SingleSlModeOutcome,
+  STOP_LOSS_MODES_ORDER,
 } from '../types';
 import { stableBoxKey } from './nodeKey';
 import { advanceEnteredTrade } from './tradeSimulator';
@@ -27,6 +29,8 @@ interface LedgerEntry {
   active: boolean;
   /** Market time at which the node was first found missing; 0 while the node exists */
   removedAtMs: number;
+  /** The zone lock in force when the trade was first recorded did not allow it (used in 'keep' mode) */
+  lockBlocked: boolean;
 }
 
 export interface TradeLedger {
@@ -54,7 +58,25 @@ const DISPLAY_ONLY_SETTINGS: Array<keyof FlagProSettings> = [
   'enableProximityRadar',
 ];
 
-/** Everything the recorded trades depend on. A different key starts a new ledger. */
+/**
+ * Separates the trade scope from the lock part of a scope key. JSON never writes this character
+ * unescaped, so it cannot occur inside either part.
+ */
+export const LEDGER_LOCK_PART_SEPARATOR = '\u0001';
+
+/**
+ * Settings a zone-lock apply from the dashboard changes (it sends `slMode` with the lock). They form
+ * the lock part of the key: in 'reset' mode a change starts a new ledger, in 'keep' mode it does not.
+ */
+const LOCK_PART_SETTINGS = ['zoneLock', 'slMode'] as const;
+
+const scopePartOf = (key: string) => key.split(LEDGER_LOCK_PART_SEPARATOR)[0];
+
+/**
+ * Everything the recorded trades depend on. A different key starts a new ledger, except that in
+ * 'keep' mode a change of the lock part only (`zoneLock`, `slMode`) keeps it (see `applyTradeLedger`).
+ * `zoneLockApplyMode` itself is not part of the key, so switching the mode never clears the ledger.
+ */
 export function tradeLedgerScopeKey(
   symbol: string,
   chartTf: string,
@@ -63,13 +85,34 @@ export function tradeLedgerScopeKey(
 ): string {
   const relevant: Record<string, unknown> = { ...settings };
   for (const k of DISPLAY_ONLY_SETTINGS) delete relevant[k];
-  return `${symbol}|${chartTf}|${isReplay ? 'replay' : 'live'}|${JSON.stringify(relevant)}`;
+  delete relevant.zoneLockApplyMode;
+  const lockPart: Record<string, unknown> = {};
+  for (const k of LOCK_PART_SETTINGS) {
+    lockPart[k] = settings[k] ?? null;
+    delete relevant[k];
+  }
+  return `${symbol}|${chartTf}|${isReplay ? 'replay' : 'live'}|${JSON.stringify(relevant)}${LEDGER_LOCK_PART_SEPARATOR}${JSON.stringify(lockPart)}`;
 }
 
 const tradeKey = (t: SimulatedTradeSetup) =>
   `${t.tf}|${t.isBuy ? 'B' : 'S'}|${t.entryTimeMs}|${t.entryPrice}`;
 
 const boxKeyOf = (b: FlagBoxItem) => stableBoxKey(b);
+
+/**
+ * The fresh outcome of the stop the trade entered with, when the engine now uses another stop for it.
+ * In 'keep' mode the SL mode can change (it comes with a zone-lock apply) without a new ledger; the
+ * recorded trade keeps its own stop, so its outcome is read from the same SL track of the fresh trade.
+ */
+function ownStopOutcome(recorded: SimulatedTradeSetup, fresh: SimulatedTradeSetup): SingleSlModeOutcome | null {
+  if (fresh.slPrice === recorded.slPrice) return null;
+  for (const mode of STOP_LOSS_MODES_ORDER) {
+    const was = recorded.slModes?.[mode];
+    const now = fresh.slModes?.[mode];
+    if (was && now && was.slPrice === recorded.slPrice && now.slPrice === recorded.slPrice) return now;
+  }
+  return null;
+}
 
 /** Fresh outcome from the engine on top of the recorded trade: what was true at entry does not change. */
 function withFreshOutcome(recorded: SimulatedTradeSetup, fresh: SimulatedTradeSetup): SimulatedTradeSetup {
@@ -82,6 +125,27 @@ function withFreshOutcome(recorded: SimulatedTradeSetup, fresh: SimulatedTradeSe
   };
   // A closed trade stays closed
   if (recorded.isClosed) return base;
+  const own = ownStopOutcome(recorded, fresh);
+  if (own) {
+    const tpTimes = own.tpTimes ?? [];
+    return {
+      ...base,
+      slModes: fresh.slModes,
+      tp1TimeMs: tpTimes[0] ?? 0,
+      tp2TimeMs: tpTimes[1] ?? 0,
+      tp3TimeMs: tpTimes[2] ?? 0,
+      tp4TimeMs: tpTimes[3] ?? 0,
+      tp5TimeMs: tpTimes[4] ?? 0,
+      tp6TimeMs: tpTimes[5] ?? 0,
+      mfeR: own.mfeR ?? recorded.mfeR ?? 0,
+      mfeTimeMs: own.mfeTimeMs ?? recorded.mfeTimeMs ?? 0,
+      hitTP: own.hitTP,
+      isClosed: own.isClosed,
+      exitTimeMs: own.exitTimeMs,
+      realizedR: own.standardR,
+      scaleOutAvgR: own.scaleOutAvgR,
+    };
+  }
   return {
     ...base,
     slModes: fresh.slModes,
@@ -119,10 +183,13 @@ export function applyTradeLedger(params: {
 }): FlagProComputedSnapshot {
   const { ledger, snapshot, nowMs, scopeKey, exitCandles, settings, pointSize, pipSize } = params;
 
-  if (ledger.scopeKey !== scopeKey || nowMs < ledger.lastTimeMs) {
-    ledger.entries.clear();
-    ledger.scopeKey = scopeKey;
-  }
+  // 'keep': applying, changing or removing a zone lock (and the SL mode sent with it) keeps earlier trades
+  const keepOnLockChange = settings.zoneLockApplyMode === 'keep';
+  const sameScope =
+    ledger.scopeKey === scopeKey ||
+    (keepOnLockChange && scopePartOf(ledger.scopeKey) === scopePartOf(scopeKey));
+  if (!sameScope || nowMs < ledger.lastTimeMs) ledger.entries.clear();
+  ledger.scopeKey = scopeKey;
   ledger.lastTimeMs = nowMs;
 
   const boxById = new Map(snapshot.boxes.map((b) => [b.id, b]));
@@ -142,6 +209,7 @@ export function applyTradeLedger(params: {
         boxKey: box ? boxKeyOf(box) : '',
         active: activeIds.has(fresh.id),
         removedAtMs: 0,
+        lockBlocked: !tradeAllowedByZoneLock(fresh, settings.zoneLock),
       });
       continue;
     }
@@ -187,16 +255,21 @@ export function applyTradeLedger(params: {
     };
     entry.trade = { ...entry.trade, boxId: frozen.id, nodeRemovedAtMs: entry.removedAtMs };
     // Once the trade has closed the frozen node is no longer drawn; the trade stays in the stats
-    if (entry.active && !entry.trade.isClosed) frozenBoxes.push(frozen);
+    if (entry.active && !(keepOnLockChange && entry.lockBlocked) && !entry.trade.isClosed) frozenBoxes.push(frozen);
   }
 
   const all = Array.from(ledger.entries.values()).sort(
     (a, b) => a.trade.entryTimeMs - b.trade.entryTimeMs
   );
   const allEvaluatedTrades = all.map((e) => e.trade);
-  // A recorded trade keeps the node name it had at entry, so re-check the lock on what is shown
+  // 'reset': the current lock decides (a recorded trade keeps the node name it had at entry, so re-check it).
+  // 'keep': the lock in force when the trade was first recorded decided, so earlier trades stay.
   const trades = all
-    .filter((e) => e.active && tradeAllowedByZoneLock(e.trade, settings.zoneLock))
+    .filter(
+      (e) =>
+        e.active &&
+        (keepOnLockChange ? !e.lockBlocked : tradeAllowedByZoneLock(e.trade, settings.zoneLock))
+    )
     .map((e) => e.trade);
 
   // One shared rule (M-01 / M-02): only closed trades are a win or a loss, open ones are outside win rate and net R

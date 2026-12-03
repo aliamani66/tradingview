@@ -1,6 +1,7 @@
 import {
   SimulatedTradeSetup,
   ZoneFilterFields,
+  ZoneLockApplyMode,
   ZoneLockSettings,
 } from '../types';
 import {
@@ -92,6 +93,11 @@ export function normalizeZoneLock(raw: unknown): ZoneLockSettings | null {
     appliedAtMs: r.appliedAtMs,
     ...(typeof r.sourceLabel === 'string' ? { sourceLabel: r.sourceLabel } : {}),
   };
+}
+
+// Stored settings from before M-06 have no mode; anything but 'keep' means today's behaviour.
+export function normalizeZoneLockApplyMode(raw: unknown): ZoneLockApplyMode {
+  return raw === 'keep' ? 'keep' : 'reset';
 }
 
 // Null when the selection would block every trade (no timeframe or no hour ticked).

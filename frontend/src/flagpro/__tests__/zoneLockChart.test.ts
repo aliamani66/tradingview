@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runFlagProPipeline } from '../engine/pipeline';
-import { tradeLedgerScopeKey } from '../engine/tradeLedger';
+import { LEDGER_LOCK_PART_SEPARATOR, tradeLedgerScopeKey } from '../engine/tradeLedger';
 import { tradeMatchesZoneFilter } from '../engine/zoneLock';
 import { nodeTypeKeyOf } from '../dashboard/nodeTypeTable';
 import { buildBacktestSettings } from '../backtest/runSettings';
@@ -115,5 +115,16 @@ describe('zone lock on the live chart', () => {
     const keyB = tradeLedgerScopeKey('XAUUSD', '5m', { ...d, zoneLock: lockB }, false);
     expect(keyA).not.toBe(keyNone);
     expect(keyA).not.toBe(keyB);
+  });
+
+  it('keep mode: the lock changes only the lock part of the key, the trade scope stays (M-06)', () => {
+    const keep = { ...d, zoneLockApplyMode: 'keep' as const };
+    const keyA = tradeLedgerScopeKey('XAUUSD', '5m', { ...keep, zoneLock: makeLock({ appliedAtMs: 1 }) }, false);
+    const keyNone = tradeLedgerScopeKey('XAUUSD', '5m', { ...keep, zoneLock: null }, false);
+    const scope = (k: string) => k.split(LEDGER_LOCK_PART_SEPARATOR)[0];
+    expect(scope(keyA)).toBe(scope(keyNone));
+    // Any other trade setting still changes the trade scope
+    const keyOther = tradeLedgerScopeKey('XAUUSD', '5m', { ...keep, limitExpirationBars: 30 }, false);
+    expect(scope(keyOther)).not.toBe(scope(keyNone));
   });
 });

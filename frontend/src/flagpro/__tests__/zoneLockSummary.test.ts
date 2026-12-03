@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ZoneLockSettings } from '../types';
-import { describeZoneLockFa } from '../ui/zoneLockSummary';
+import { describeZoneLockFa, ZONE_LOCK_APPLY_MODE_LABELS_FA } from '../ui/zoneLockSummary';
 import { utcHourToIranLabel } from '../dashboard/backtestAnalyzer';
 import { EXIT_MODEL_SHORT_LABELS } from '../dashboard/nodeTypeTable';
 
@@ -64,5 +64,13 @@ describe('describeZoneLockFa', () => {
 
     const withoutSource = describeZoneLockFa(lockWith({ sourceLabel: undefined }));
     expect(withoutSource).toHaveLength(5);
+  });
+
+  it('states the apply mode on the last line when given (M-06)', () => {
+    expect(ZONE_LOCK_APPLY_MODE_LABELS_FA).toEqual({ reset: 'پاک کردن قبلی‌ها', keep: 'نگه داشتن قبلی‌ها' });
+    const keep = describeZoneLockFa(lockWith({}), 'keep');
+    expect(keep).toHaveLength(7);
+    expect(keep[6]).toBe('معامله‌های قبلی: نگه داشتن قبلی‌ها');
+    expect(describeZoneLockFa(lockWith({}), 'reset')[6]).toBe('معامله‌های قبلی: پاک کردن قبلی‌ها');
   });
 });

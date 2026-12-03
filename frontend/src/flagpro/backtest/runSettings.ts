@@ -22,7 +22,8 @@ export interface BacktestRunSpec {
 /**
  * Deep copy of `base` with every display/selection switch set so the walk sees all timeframes and roles.
  * Structural settings (zigzag, IP/mouth/origin source, role toggles, overlap, extension, SL, filters) are untouched.
- * The zone lock is live-chart only, so it is cleared here and the analyzer always sees every zone.
+ * The zone lock is live-chart only, so it is cleared here and the analyzer always sees every zone;
+ * its apply mode is set back to the default for the same reason.
  */
 export function buildBacktestSettings(base: FlagProSettings): FlagProSettings {
   const s = structuredClone(base);
@@ -44,5 +45,7 @@ export function buildBacktestSettings(base: FlagProSettings): FlagProSettings {
   s.showIndepPivotSourceNodes = false;
   s.enableTradeSimulation = true;
   s.zoneLock = null;
+  // Live-chart trade-ledger choice; fixed so a stored run never depends on it
+  s.zoneLockApplyMode = 'reset';
   return s;
 }
