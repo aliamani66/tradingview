@@ -949,7 +949,9 @@ export const ANTI_SL_FILTER_DEFS: Array<{
     id: 'pure_flag',
     title: '🚩 فیلتر فلگ‌های ساده بدون تلاقی (Flag-BU / Flag-BE)',
     matches: (setup) =>
-      isPureNoiseFlag(canonicalizeRoleForFilter(setup.roleTag || '')),
+      setup.identity
+        ? setup.identity.roles.length === 0
+        : isPureNoiseFlag(canonicalizeRoleForFilter(setup.roleTag || '')),
   },
   {
     id: 'friction',

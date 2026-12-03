@@ -158,12 +158,15 @@ function simulateSlTrack(p: {
       }
     }
 
-    // A stop moved by a TP on this candle is also checked on it: the order of events inside the
-    // candle is unknown, so assume the pessimistic one (consistent with SL before TP).
+    // A stop moved by a TP on this candle is checked when the candle opened past/at the
+    // new stop (ambiguous intra-bar order -> pessimistic) or closed back through it.
     if (hitTP < TP_COUNT && trailingSl !== slBeforeTps) {
-      const hitMovedStop = isBuy
-        ? bar.low <= trailingSl
-        : bar.high + sp >= trailingSl;
+      const movedStopPlausible = isBuy
+        ? bar.open >= trailingSl || bar.close <= trailingSl
+        : bar.open <= trailingSl || bar.close + sp >= trailingSl;
+      const hitMovedStop =
+        movedStopPlausible &&
+        (isBuy ? bar.low <= trailingSl : bar.high + sp >= trailingSl);
       if (hitMovedStop) {
         closed = true;
         stoppedOut = true;
@@ -473,8 +476,6 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
 
     if (departedBar < 0) {
       if (k > bEndIdx) {
-        if (isBuy && c.low <= activeSlPrice) break;
-        if (!isBuy && c.high + barSpread >= activeSlPrice) break;
         if (
           c.timestamp > confirmTimeMs &&
           (isBuy ? c.low < box.bottom : c.high > box.top)
@@ -506,8 +507,8 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
         break;
       }
 
-      if (isBuy && (c.low <= activeSlPrice || c.low < box.bottom)) break;
-      if (!isBuy && (c.high + barSpread >= activeSlPrice || c.high > box.top)) break;
+      if (isBuy && c.low < box.bottom) break;
+      if (!isBuy && c.high > box.top) break;
 
       const maxLimitMs =
         entrySeries[departedBar].timestamp +

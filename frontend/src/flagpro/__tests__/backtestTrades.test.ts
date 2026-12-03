@@ -525,6 +525,41 @@ describe('tradePass simulateTimelineTrades', () => {
         expect(fourHoursLater.slModes[mode].riskPips).toBe(atFormation.slModes[mode].riskPips);
       }
     });
+
+    it('mid-bucket formation ignores incomplete forming HTF candle when computing ATR', () => {
+      const m1 = volatilityShiftSeries();
+      // Shift formation 2 minutes inside the 5m bucket (FORM_IDX + 2) while calm regime ends at FORM_IDX + 5
+      for (let i = FORM_IDX; i < FORM_IDX + 5; i++) {
+        m1[i] = { ...m1[i], open: 2008, high: 2009, low: 2007, close: 2008 };
+      }
+      const boundaryBox = makeBox({
+        t1Ms: BASE_TS + (FORM_IDX - 20) * M1_MS,
+        t2Ms: BASE_TS + (FORM_IDX + 20) * M1_MS,
+        formationTimeMs: BASE_TS + FORM_IDX * M1_MS,
+        confirmationTimeMs: BASE_TS + (FORM_IDX + 5) * M1_MS,
+      });
+      const midBucketBox = makeBox({
+        t1Ms: BASE_TS + (FORM_IDX - 20) * M1_MS,
+        t2Ms: BASE_TS + (FORM_IDX + 20) * M1_MS,
+        formationTimeMs: BASE_TS + (FORM_IDX + 2) * M1_MS,
+        confirmationTimeMs: BASE_TS + (FORM_IDX + 5) * M1_MS,
+      });
+      // Replace the two minutes inside the current 5m bucket with near-zero range (0.1 instead of 2.0)
+      m1[FORM_IDX] = { ...m1[FORM_IDX], open: 2008, high: 2008.05, low: 2007.95, close: 2008 };
+      m1[FORM_IDX + 1] = { ...m1[FORM_IDX + 1], open: 2008, high: 2008.05, low: 2007.95, close: 2008 };
+
+      const atBoundary = simulateTimelineTrades({
+        timelines: [{ key: '5m|b|1', tf: '5m', intervals: [makeInterval(boundaryBox, BASE_TS + LATE_IDX * M1_MS, null)] }],
+        m1,
+        spec: makeSpec({ toMs: BASE_TS + 420 * M1_MS }),
+      })[0];
+      const atMidBucket = simulateTimelineTrades({
+        timelines: [{ key: '5m|m|1', tf: '5m', intervals: [makeInterval(midBucketBox, BASE_TS + LATE_IDX * M1_MS, null)] }],
+        m1,
+        spec: makeSpec({ toMs: BASE_TS + 420 * M1_MS }),
+      })[0];
+      expect(atMidBucket.slModes.atr_buffer.riskPips).toBeCloseTo(atBoundary.slModes.atr_buffer.riskPips, 6);
+    });
   });
 
   it('stops entry scan causally when opposite box edge breaks before fill even if mitigationTimeMs is 0', () => {

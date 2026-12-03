@@ -29,13 +29,15 @@ export function doesBoxPassRoleFilter(
   const hasRS = box.isBOFlag;
   const hasSwap = box.isSwap;
   const hasDP = Boolean(box.dpLinks?.length);
-  const isPlainFlag = !hasOrigin && !hasLS && !hasRS && !hasSwap && !hasDP;
+  const hasMouth = Boolean(box.mouthLinks?.length);
+  const isPlainFlag = !hasOrigin && !hasLS && !hasRS && !hasSwap && !hasDP && !hasMouth;
 
   if (hasOrigin && roles.origin) return true;
   if (hasLS && roles.ls) return true;
   if (hasRS && roles.rs) return true;
   if (hasSwap && roles.swap) return true;
   if (hasDP && roles.dp) return true;
+  if (hasMouth) return true;
   if (isPlainFlag && roles.flag) return true;
   return false;
 }
@@ -198,10 +200,11 @@ export function processOriginAndLSBoxes(params: {
         let maxPreTime = -1;
         for (const cand of tfBoxes) {
           if (cand.isBullish !== isHigh) continue;
-          if (cand.t1Ms >= pivotTimeMs) continue;
-          if (prevPivotTimeMs > 0 && cand.t1Ms <= prevPivotTimeMs) continue;
-          if (cand.t1Ms > maxPreTime) {
-            maxPreTime = cand.t1Ms;
+          const candStartMs = cand.shapeStartMs ?? cand.t1Ms;
+          if (candStartMs >= pivotTimeMs) continue;
+          if (prevPivotTimeMs > 0 && candStartMs <= prevPivotTimeMs) continue;
+          if (candStartMs > maxPreTime) {
+            maxPreTime = candStartMs;
             lastPreBox = cand;
           }
         }
@@ -228,11 +231,12 @@ export function processOriginAndLSBoxes(params: {
           if (isHigh && cand.isBullish) continue;
           if (!isHigh && !cand.isBullish) continue;
           if (cand.isOInner) continue;
-          if (cand.t1Ms < pivotTimeMs - 60_000) continue;
-          if (nextPivotTimeMs > 0 && cand.t1Ms >= nextPivotTimeMs) continue;
+          const candStartMs = cand.shapeStartMs ?? cand.t1Ms;
+          if (candStartMs < pivotTimeMs - 60_000) continue;
+          if (nextPivotTimeMs > 0 && candStartMs >= nextPivotTimeMs) continue;
 
-          if (cand.t1Ms < minPostTime) {
-            minPostTime = cand.t1Ms;
+          if (candStartMs < minPostTime) {
+            minPostTime = candStartMs;
             firstPostBox = cand;
           }
         }
@@ -331,33 +335,47 @@ export function processRSLinesAndTags(params: {
       });
     }
 
-    if (settings.enableRS && didBreak && breakIdx < refCandles.length - 1) {
+    if (settings.enableRS && didBreak && breakIdx <= refCandles.length - 1) {
       const wantRsBull = !targetIsHigh;
       let matchedIdx = -1;
 
-      for (let ob = 0; ob < boxes.length; ob++) {
-        const cand = boxes[ob];
-        if (cand.isBullish !== wantRsBull) continue;
-        if (cand.t1Ms >= startTimeMs - 60_000) {
-          if (endTimeMs >= cand.t1Ms && endTimeMs <= cand.t2Ms) {
-            if (linePrice >= cand.bottom && linePrice <= cand.top) {
-              matchedIdx = ob;
-              break;
+      const findOverlapIdx = (sameTfOnly: boolean) => {
+        for (let ob = 0; ob < boxes.length; ob++) {
+          const cand = boxes[ob];
+          if (sameTfOnly && cand.tf !== box.tf) continue;
+          if (cand.isBullish !== wantRsBull) continue;
+          if (cand.t1Ms >= startTimeMs - 60_000) {
+            if (endTimeMs >= cand.t1Ms && endTimeMs <= cand.t2Ms) {
+              if (linePrice >= cand.bottom && linePrice <= cand.top) {
+                return ob;
+              }
             }
           }
         }
-      }
+        return -1;
+      };
+
+      matchedIdx = findOverlapIdx(true);
+      if (matchedIdx < 0) matchedIdx = findOverlapIdx(false);
 
       if (matchedIdx < 0) {
-        let minNextTime = Number.POSITIVE_INFINITY;
-        for (let ob = 0; ob < boxes.length; ob++) {
-          const cand = boxes[ob];
-          if (cand.isBullish !== wantRsBull) continue;
-          if (cand.t1Ms >= endTimeMs && cand.t1Ms < minNextTime) {
-            minNextTime = cand.t1Ms;
-            matchedIdx = ob;
+        const findNextIdx = (sameTfOnly: boolean) => {
+          let bestIdx = -1;
+          let minNextTime = Number.POSITIVE_INFINITY;
+          for (let ob = 0; ob < boxes.length; ob++) {
+            const cand = boxes[ob];
+            if (sameTfOnly && cand.tf !== box.tf) continue;
+            if (cand.isBullish !== wantRsBull) continue;
+            const candStartMs = cand.shapeStartMs ?? cand.t1Ms;
+            if (candStartMs >= endTimeMs && candStartMs < minNextTime) {
+              minNextTime = candStartMs;
+              bestIdx = ob;
+            }
           }
-        }
+          return bestIdx;
+        };
+        matchedIdx = findNextIdx(true);
+        if (matchedIdx < 0) matchedIdx = findNextIdx(false);
       }
 
       if (matchedIdx >= 0) {
@@ -484,8 +502,22 @@ export function finalizeBoxLabelsAndStyles(
       }
     }
 
-    // DP (not part of the legacy role tags): own colour unless Origin or Swap already styles the node
-    if (settings.enableDP && box.dpLinks && box.dpLinks.length > 0 && !isOI && !isSwap) {
+    // DP and Mouth role tags + DP own colour unless Origin or Swap already styles the node
+    const hasDp = settings.enableDP && !!box.dpLinks && box.dpLinks.length > 0;
+    const hasMouth = !!box.mouthLinks && box.mouthLinks.length > 0;
+    if (hasDp) {
+      const dpDir = box.dpLinks![0].breakDir === 'up' ? '-BU' : '-BE';
+      const dpRole = `DP${dpDir}`;
+      if (!fullRole) fullRole = dpRole;
+      if (!shortRole) shortRole = dpRole;
+    }
+    if (hasMouth) {
+      const mDir = box.mouthLinks![0].breakDir === 'up' ? '-BU' : '-BE';
+      const mRole = `Mouth${mDir}`;
+      if (!fullRole) fullRole = mRole;
+      if (!shortRole) shortRole = mRole;
+    }
+    if (hasDp && !isOI && !isSwap) {
       drawColor = resolveTradeDirection(box, settings) ? settings.dpBullColor : settings.dpBearColor;
       drawWidth = 2;
       drawStyle = 'dash_dot';

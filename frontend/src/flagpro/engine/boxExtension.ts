@@ -287,12 +287,16 @@ export function applyForwardExtensionAndSwaps(params: {
     let srcRole = 'Flag';
     if (srcBox.rsTags.includes('Origin') || srcBox.rsTags.includes('OInner')) {
       srcRole = 'Origin';
+    } else if (settings.enableDP && srcBox.dpLinks && srcBox.dpLinks.length > 0) {
+      srcRole = 'DP';
     } else if (srcBox.rsTags.includes('RS')) {
       srcRole = 'RS';
     } else if (srcBox.rsTags.includes('LS')) {
       srcRole = 'LS';
     } else if (srcBox.isSwap) {
       srcRole = 'Swap';
+    } else if (srcBox.mouthLinks && srcBox.mouthLinks.length > 0) {
+      srcRole = 'Mouth';
     }
 
     const wantSwapBull = !rec.isBull;
@@ -320,11 +324,13 @@ export function applyForwardExtensionAndSwaps(params: {
 
     if (matchedIdx >= 0) {
       const target = boxes[matchedIdx];
-      target.isSwap = true;
-      target.isSwapBull = !rec.isBull;
-      target.swapSourceRole = srcRole;
-      target.swapParentBoxId = srcBox.id;
-      target.swapBreakTimeMs = rec.breakTimeMs;
+      if (!target.isSwap) {
+        target.isSwap = true;
+        target.isSwapBull = !rec.isBull;
+        target.swapSourceRole = srcRole;
+        target.swapParentBoxId = srcBox.id;
+        target.swapBreakTimeMs = rec.breakTimeMs;
+      }
       const sTag = `S-${srcRole}`;
       if (!target.rsTags.includes(sTag)) {
         target.rsTags.push(sTag);

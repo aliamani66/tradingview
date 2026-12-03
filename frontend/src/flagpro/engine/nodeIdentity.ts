@@ -17,7 +17,7 @@ export interface NodeIdentity {
   originRefTfTag: string;
   dpRefTfTag: string;
   mouthParentTfTag: string;
-  swapSourceRole: '' | 'LS' | 'Origin' | 'RS' | 'Swap' | 'Flag';
+  swapSourceRole: '' | 'LS' | 'Origin' | 'RS' | 'Swap' | 'DP' | 'Mouth' | 'Flag';
   swapGeneration: number; // 0 when unknown
   isBullish: boolean; // traded direction
 }
@@ -38,7 +38,9 @@ function refTag(tag: string, ownTfTag: string): string {
 
 function normalizeSwapSource(role: string): NodeIdentity['swapSourceRole'] {
   if (role === 'Origin' || role === 'OInner') return 'Origin';
-  if (role === 'LS' || role === 'RS' || role === 'Swap') return role;
+  if (role === 'LS' || role === 'RS' || role === 'Swap' || role === 'DP' || role === 'Mouth') {
+    return role;
+  }
   return role === 'Flag' ? 'Flag' : '';
 }
 

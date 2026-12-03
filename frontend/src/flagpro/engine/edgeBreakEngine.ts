@@ -41,12 +41,16 @@ function collectSeries(chartCandles: Candle[], chartTf: string, mtfCandles: MtfC
 }
 
 /** Finest series not coarser than `maxSec` whose first candle is at or before `fromMs`. */
-function pickSeries(series: CandleSeries[], maxSec: number, fromMs: number): Candle[] | null {
+function pickSeriesEntry(series: CandleSeries[], maxSec: number, fromMs: number): CandleSeries | null {
   for (const s of series) {
     if (s.sec > maxSec) break;
-    if (s.candles[0].timestamp <= fromMs) return s.candles;
+    if (s.candles[0].timestamp <= fromMs) return s;
   }
   return null;
+}
+
+function pickSeries(series: CandleSeries[], maxSec: number, fromMs: number): Candle[] | null {
+  return pickSeriesEntry(series, maxSec, fromMs)?.candles ?? null;
 }
 
 /** Timeframes whose confirmed nodes are event parents: `useAsIndepPivot`, or named as an `originIpSource`. */
@@ -84,20 +88,30 @@ export function computeEdgeBreakEvents(params: {
   const series = collectSeries(chartCandles, chartTf, mtfCandles);
   if (series.length === 0) return [];
 
+  const chartSec = getTimeframeSeconds(chartTf);
+  const chartStartMs =
+    chartCandles.length > 0 ? chartCandles[0].timestamp : Number.POSITIVE_INFINITY;
+
   const events: EdgeBreakEvent[] = [];
   for (const box of boxes) {
     if (!parentTfs.has(box.tf)) continue;
     const parentSec = FLAGPRO_TF_SECONDS[box.tf];
 
-    const searchCandles = pickSeries(series, parentSec, box.formationTimeMs);
-    if (!searchCandles) continue;
+    const picked = pickSeriesEntry(series, parentSec, box.formationTimeMs);
+    if (!picked) continue;
+    const searchCandles = picked.candles;
 
-    // 1. First break of the parent node's mouth edge strictly after the formation candle:
+    // 1. First break of the parent node's mouth edge strictly after the formation/confirmation candle:
     //    bullish node -> upper edge (`top`), bearish node -> lower edge (`bottom`).
     const isTop = box.isBullish;
     const edge: 'top' | 'bottom' = isTop ? 'top' : 'bottom';
+    const sourceSec =
+      box.formationTimeMs < chartStartMs || chartSec > parentSec ? parentSec : chartSec;
+    const formCloseOffsetMs =
+      box.confirmationTimeMs > 0 && picked.sec < sourceSec ? sourceSec * 1000 : 0;
+    const afterMs = box.formationTimeMs + formCloseOffsetMs;
     let breakIdx = -1;
-    const startIdx = findBarIndexMs(searchCandles, box.formationTimeMs) + 1;
+    const startIdx = findBarIndexMs(searchCandles, afterMs) + 1;
     for (let k = startIdx; k < searchCandles.length; k++) {
       const c = searchCandles[k];
       if (isTop ? c.high > box.top : c.low < box.bottom) {

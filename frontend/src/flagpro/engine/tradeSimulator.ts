@@ -92,7 +92,20 @@ export function advanceEnteredTrade(params: {
 
   const safePip = pipSize > 0 ? pipSize : pointSize * 10;
   const fallbackSpread = Math.max(0, settings.estimatedSpreadPips * safePip);
-  const exitStartIdx = Math.max(0, findBarIndexMs(exitSeries, trade.entryTimeMs) + 1);
+  const entryIdx = findBarIndexMs(exitSeries, trade.entryTimeMs);
+  const exitStartIdx = Math.max(0, entryIdx + 1);
+  const entryBar =
+    entryIdx >= 0 && exitSeries[entryIdx].timestamp === trade.entryTimeMs
+      ? exitSeries[entryIdx]
+      : undefined;
+  const entryBarSpread = entryBar
+    ? entryBar.spread && entryBar.spread > 0
+      ? entryBar.spread * pointSize
+      : fallbackSpread
+    : trade.spreadPips !== undefined
+      ? trade.spreadPips * safePip
+      : fallbackSpread;
+  const activeSlMode = trade.appliedSlMode ?? settings.slMode;
 
   const slModes = { ...trade.slModes };
   let tpTimes: number[] | null = null;
@@ -101,6 +114,22 @@ export function advanceEnteredTrade(params: {
   for (const mode of STOP_LOSS_MODES_ORDER) {
     const prev = trade.slModes[mode];
     if (!prev) continue;
+    const isTargetActive = mode === activeSlMode || (!active && prev.slPrice === trade.slPrice);
+    if (prev.isClosed) {
+      slModes[mode] = prev;
+      if (isTargetActive) {
+        active = prev;
+        tpTimes = prev.tpTimes ?? [
+          trade.tp1TimeMs,
+          trade.tp2TimeMs,
+          trade.tp3TimeMs,
+          trade.tp4TimeMs ?? 0,
+          trade.tp5TimeMs ?? 0,
+          trade.tp6TimeMs ?? 0,
+        ];
+      }
+      continue;
+    }
     const sim = simulateSingleModeLifecycle({
       mode,
       isBuy: trade.isBuy,
@@ -112,10 +141,17 @@ export function advanceEnteredTrade(params: {
       exitStartIdx,
       pointSize,
       fallbackSpread,
+      entryBar,
+      entryBarSpread,
+      entryTimeMs: trade.entryTimeMs,
     });
-    slModes[mode] = sim.outcome;
-    if (prev.slPrice === trade.slPrice && (!active || mode === settings.slMode)) {
-      active = sim.outcome;
+    const outcome =
+      !entryBar && (prev.maeR ?? 0) > (sim.outcome.maeR ?? 0)
+        ? { ...sim.outcome, maeR: prev.maeR ?? 0, maeTimeMs: prev.maeTimeMs }
+        : sim.outcome;
+    slModes[mode] = outcome;
+    if (isTargetActive) {
+      active = outcome;
       tpTimes = sim.tpTimes;
     }
   }

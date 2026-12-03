@@ -271,7 +271,11 @@ export function selectSmartVisibleBoxes(params: {
       return b.hasTradeEntered;
     }
     if (settings.boxDisplayFilter === 'setups_only') {
-      return b.rsTags.length > 0;
+      return (
+        b.rsTags.length > 0 ||
+        (settings.enableDP && !!b.dpLinks && b.dpLinks.length > 0) ||
+        (!!b.mouthLinks && b.mouthLinks.length > 0)
+      );
     }
     return true;
   });

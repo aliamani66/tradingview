@@ -63,7 +63,10 @@ function buildCausalAtrSeries(
   asOfMs: number,
   atrPeriod: number,
 ): Candle[] {
-  const endExclusive = countClosedM1By(m1, asOfMs);
+  const closedBucketEndMs = bucketStartMs(asOfMs, tf, alignment);
+  const closedBucketsEnd = countClosedM1By(m1, closedBucketEndMs);
+  const endExclusive =
+    closedBucketsEnd > 0 ? closedBucketsEnd : countClosedM1By(m1, asOfMs);
   if (endExclusive <= 0) return [];
   const tfMs = FLAGPRO_TF_SECONDS[tf] * 1000;
   const lookbackBars = Math.max(30, atrPeriod + 16);

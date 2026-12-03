@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Candle } from '../../types/chart';
 import { simulateSingleModeLifecycle, simulateSingleNodeTrade } from '../engine/singleNodeSim';
+import { advanceEnteredTrade } from '../engine/tradeSimulator';
 import {
   DEFAULT_FLAGPRO_SETTINGS,
   FlagBoxItem,
@@ -536,7 +537,30 @@ describe('singleNodeSim shared trade logic', () => {
     expect(trailRes.outcome.scaleOutHitTP).toBe(5);
     expect(trailRes.outcome.scaleOutClosed).toBe(true);
     expect(trailRes.outcome.scaleOutAvgR).toBe(2.8);
+    expect(trailRes.outcome.scaleOutExitTimeMs).toBe(baseTs + 2 * step);
     expect(trailRes.outcome.mfeR).toBe(6.4);
+
+    // Zero-wick green breakout marubozu hitting TP1 & TP2 must NOT falsely stop at TP1 on the same candle
+    const marubozuSeries: Candle[] = [
+      { timestamp: baseTs, open: 2010, high: 2010, low: 2010, close: 2010, volume: 100 },
+      { timestamp: baseTs + step, open: 2010, high: 2021, low: 2010, close: 2021, volume: 100 },
+      { timestamp: baseTs + 2 * step, open: 2021, high: 2061, low: 2021, close: 2060, volume: 100 },
+    ];
+    const marubozuRes = simulateSingleModeLifecycle({
+      mode: 'atr_buffer',
+      isBuy: true,
+      entryPrice: 2010,
+      slPrice: 2005,
+      risk: 5,
+      riskPips: 50,
+      exitSeries: marubozuSeries,
+      exitStartIdx: 1,
+      pointSize: 0.01,
+      fallbackSpread: 0,
+      spreadPriceOverride: 0,
+    });
+    expect(marubozuRes.outcome.scaleOutHitTP).toBe(6);
+    expect(marubozuRes.outcome.scaleOutAvgR).toBe(3.4);
   });
 
   describe('S-06: fixed track maeR is 1 whenever the stop is hit', () => {
@@ -815,5 +839,114 @@ describe('singleNodeSim shared trade logic', () => {
       expect(trade!.hitTP).toBe(0);
       expect(trade!.isClosed).toBe(false);
     });
+  });
+
+  it('pure_atr SL inside box bounds does not kill other SL modes before departure', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000; // 5m
+    const box = makeSimpleBox(); // top=2010, bottom=2005, confirms at i=3
+    // Tiny ATR (~1) -> pure_atr SL ~ 2009 (inside [2005, 2010]), while atr_buffer SL ~ 2004.5
+    const series: Candle[] = [
+      { timestamp: baseTs, open: 2008, high: 2009, low: 2008, close: 2008.5, volume: 100 },
+      { timestamp: baseTs + step, open: 2008.5, high: 2009.5, low: 2008.5, close: 2009, volume: 100 },
+      { timestamp: baseTs + 2 * step, open: 2009, high: 2009.5, low: 2008.5, close: 2009, volume: 100 },
+      { timestamp: baseTs + 3 * step, open: 2009, high: 2009.5, low: 2008.5, close: 2009, volume: 100 },
+      // Before departing (high < 2010.75): dips to 2007 (above box.bottom=2005, below pure_atr=2009!)
+      { timestamp: baseTs + 4 * step, open: 2009, high: 2010.2, low: 2007, close: 2009.5, volume: 100 },
+      // Departs above 2010.75
+      { timestamp: baseTs + 5 * step, open: 2010, high: 2015, low: 2009.5, close: 2014, volume: 100 },
+      // Pullback touches entry=2010, holds above box.bottom=2005
+      { timestamp: baseTs + 6 * step, open: 2014, high: 2014, low: 2009.8, close: 2013, volume: 100 },
+      // Rally hits TP1+ under atr_buffer
+      { timestamp: baseTs + 7 * step, open: 2013, high: 2025, low: 2012, close: 2024, volume: 100 },
+    ];
+    const common = {
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: series,
+      exitSeries: series,
+      atrSeries: series,
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      spreadPriceOverride: 0,
+    };
+    const asPureAtr = simulateSingleNodeTrade({
+      ...common,
+      settings: { ...DEFAULT_FLAGPRO_SETTINGS, slMode: 'pure_atr' },
+    });
+    const asAtrBuffer = simulateSingleNodeTrade({
+      ...common,
+      settings: { ...DEFAULT_FLAGPRO_SETTINGS, slMode: 'atr_buffer' },
+    });
+    expect(asAtrBuffer).not.toBeNull();
+    expect(asPureAtr).not.toBeNull();
+    expect(asPureAtr!.entryTimeMs).toBe(asAtrBuffer!.entryTimeMs);
+    expect(asPureAtr!.slModes.atr_buffer.hitTP).toBe(asAtrBuffer!.slModes.atr_buffer.hitTP);
+  });
+
+  it('advanceEnteredTrade keeps entry-closed modes closed, preserves entry MAE, and honors appliedSlMode', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    const box = makeSimpleBox(); // top=2010, bottom=2005
+    // Initial 6 bars: bar 4 departs, bar 5 enters at 2010 and dips to 2008 -> stops pure_atr (~2009) at entry, while atr_buffer (2004.5) stays open with maeR > 0
+    const initialSeries: Candle[] = [
+      { timestamp: baseTs, open: 2008, high: 2009, low: 2008, close: 2008.5, volume: 100 },
+      { timestamp: baseTs + step, open: 2008.5, high: 2009.5, low: 2008.5, close: 2009, volume: 100 },
+      { timestamp: baseTs + 2 * step, open: 2009, high: 2009.5, low: 2008.5, close: 2009, volume: 100 },
+      { timestamp: baseTs + 3 * step, open: 2009, high: 2009.5, low: 2008.5, close: 2009, volume: 100 },
+      { timestamp: baseTs + 4 * step, open: 2010, high: 2015, low: 2009.5, close: 2014, volume: 100 },
+      { timestamp: baseTs + 5 * step, open: 2014, high: 2014, low: 2008, close: 2012, volume: 100 },
+    ];
+    const initial = simulateSingleNodeTrade({
+      box,
+      isBuy: true,
+      originAnchorPrice: 0,
+      entrySeries: initialSeries,
+      exitSeries: initialSeries,
+      atrSeries: initialSeries,
+      settings: { ...DEFAULT_FLAGPRO_SETTINGS, slMode: 'fixed_pips', slFixedPips: 50 },
+      pointSize: 0.01,
+      pipSize: 0.1,
+      digits: 2,
+      spreadPriceOverride: 0,
+    })!;
+    expect(initial).not.toBeNull();
+    expect(initial.slModes.pure_atr.isClosed).toBe(true);
+    expect(initial.slModes.pure_atr.standardR).toBe(-1);
+    expect(initial.slModes.fixed_pips.isClosed).toBe(false);
+    const entryMae = initial.slModes.fixed_pips.maeR ?? 0;
+    expect(entryMae).toBeGreaterThan(0);
+
+    const lockedTrade: SimulatedTradeSetup = {
+      ...initial,
+      appliedSlMode: 'fixed_pips',
+      appliedExitModel: 'fixed_2r',
+      slPrice: initial.slModes.fixed_pips.slPrice,
+      riskPips: initial.slModes.fixed_pips.riskPips,
+    };
+
+    // Extend series with clean rally to +2R (2030) without touching 2009 again
+    const extendedSeries: Candle[] = [
+      ...initialSeries,
+      { timestamp: baseTs + 6 * step, open: 2012, high: 2032, low: 2011, close: 2031, volume: 100 },
+    ];
+    const advanced = advanceEnteredTrade({
+      trade: lockedTrade,
+      exitSeries: extendedSeries,
+      // UI settings moved to atr_buffer, while trade itself is locked to fixed_pips
+      settings: { ...DEFAULT_FLAGPRO_SETTINGS, slMode: 'atr_buffer', slFixedPips: 50 },
+      pointSize: 0.01,
+      pipSize: 0.1,
+    });
+
+    // Already-closed pure_atr MUST remain closed at -1R (not resurrected into a winner)
+    expect(advanced.slModes.pure_atr.isClosed).toBe(true);
+    expect(advanced.slModes.pure_atr.standardR).toBe(-1);
+    // Open mode MUST preserve MAE accumulated on entry bar
+    expect(advanced.slModes.fixed_pips.maeR).toBeCloseTo(entryMae, 3);
+    // Output must follow lockedTrade.appliedSlMode ('fixed_pips'), NOT UI settings.slMode ('atr_buffer')
+    expect(advanced.slPrice).toBe(lockedTrade.slPrice);
   });
 });

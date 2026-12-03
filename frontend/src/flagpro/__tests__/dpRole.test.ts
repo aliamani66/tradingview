@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Candle } from '../../types/chart';
 import { assignDpLinks, computeEdgeBreakEvents } from '../engine/edgeBreakEngine';
 import { doesBoxPassRoleFilter } from '../engine/flagNamingEngine';
+import { selectSmartVisibleBoxes } from '../engine/smartProximityEngine';
 import { mergeLoadedSettings } from '../store/useFlagProStore';
 import { buildOriginScenario, runScenarioAt, scenarioSettings } from './fixtures/originScenario';
 import {
@@ -148,6 +149,31 @@ describe('DP role on the spec 6.1 scenario', () => {
     });
     expect(doesBoxPassRoleFilter(box, { ...NO_ROLES, dp: true })).toBe(true);
     expect(doesBoxPassRoleFilter(box, { ...NO_ROLES, flag: true })).toBe(false);
+  });
+
+  it('Mouth box passes role filter when flag is off, and DP/Mouth stay visible under setups_only', () => {
+    const dpBox = makeBox({
+      id: 'dp_s', tf: '5m', tfTag: 'M5', passesRoleFilter: true, t1Ms: 1_700_000_000_000,
+      dpLinks: [{ parentBoxId: 'p', parentTf: '4h', parentTfTag: 'H4', edge: 'top', edgePrice: 1, breakDir: 'up', breakTimeMs: 1 }],
+    });
+    const mouthBox = makeBox({
+      id: 'mouth_s', tf: '5m', tfTag: 'M5', passesRoleFilter: true, t1Ms: 1_700_000_300_000,
+      mouthLinks: [{ parentBoxId: 'p', parentTf: '4h', parentTfTag: 'H4', edge: 'top', edgePrice: 1, breakDir: 'up', breakTimeMs: 1 }],
+    });
+    expect(doesBoxPassRoleFilter(mouthBox, { ...NO_ROLES })).toBe(true);
+
+    const visible = selectSmartVisibleBoxes({
+      activeBoxes: [dpBox, mouthBox],
+      chartCandles: candlesFrom(1_700_000_000_000, 300_000, [
+        [102, 100], [103, 100], [104, 101], [103, 100],
+      ]),
+      chartTf: '5',
+      settings: { ...DEFAULT_FLAGPRO_SETTINGS, smartDisplayMode: false, boxDisplayFilter: 'setups_only' },
+      pointSize: 0.01,
+      pipSize: 0.1,
+      limitStartTimeMs: 0,
+    });
+    expect(visible.visibleBoxes.map((b) => b.id).sort()).toEqual(['dp_s', 'mouth_s']);
   });
 });
 
@@ -296,5 +322,41 @@ describe('assignDpLinks candidate rules', () => {
     assignDpLinks({ events: [upBreak], boxes: [valid, early], settings });
     expect(early.dpLinks).toBeUndefined();
     expect(valid.dpLinks).toHaveLength(1);
+  });
+
+  it('does not peek inside an unclosed coarser chart formation candle when 1m is finer', () => {
+    const H15 = 900_000;
+    const MIN = 60_000;
+    // Chart is 15m; 1m data also present covering the same period.
+    // Parent 4h box forms on 15m bar 0 (T..T+15m) and confirms at T + 15m.
+    // Minute T + 3m dips up above box.top BEFORE confirmation / 15m bar close; true break is at T + 16m.
+    const m15 = candlesFrom(T, H15, [[108, 100], [112, 102], [114, 105]]);
+    const m1Arr: Array<[number, number]> = [];
+    for (let i = 0; i < 30; i++) {
+      if (i === 3) m1Arr.push([111, 103]); // premature intra-bar spike inside unclosed 15m bar 0!
+      else if (i === 16) m1Arr.push([112, 104]); // first post-confirmation break
+      else m1Arr.push([108, 102]);
+    }
+    const m1 = candlesFrom(T, MIN, m1Arr);
+    const parent = makeBox({
+      id: 'p_15m_src',
+      tf: '4h',
+      isBullish: true,
+      top: 110,
+      bottom: 100,
+      topPivotTimeMs: T,
+      bottomPivotTimeMs: T,
+      formationTimeMs: T,
+      confirmationTimeMs: T + H15,
+    });
+    const events = computeEdgeBreakEvents({
+      boxes: [parent],
+      chartCandles: m15,
+      chartTf: '15',
+      mtfCandles: { '15m': m15, '1m': m1 },
+      settings,
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0].breakTimeMs).toBeGreaterThanOrEqual(T + H15);
   });
 });

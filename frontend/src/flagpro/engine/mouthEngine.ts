@@ -8,6 +8,7 @@ import {
   TF_TOP_DOWN_ORDER,
 } from '../types';
 import type { EdgeBreakEvent } from './edgeBreakEngine';
+import { doesBoxPassRoleFilter } from './flagNamingEngine';
 import { buildNodeIdentity, formatNodeName, resolveTradeDirection } from './nodeIdentity';
 
 /**
@@ -120,6 +121,15 @@ export function assignMouthLinks(params: {
       showRefTf: settings.showOriginSourceTag,
       separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
     });
+    const mDir = b.mouthLinks?.[0]?.breakDir === 'up' ? '-BU' : '-BE';
+    const mRole = `Mouth${mDir}`;
+    if (!b.conciseRoleTag || b.conciseRoleTag === 'Flag-BU' || b.conciseRoleTag === 'Flag-BE') {
+      b.conciseRoleTag = mRole;
+    }
+    if (!b.fullChainRoleTag || b.fullChainRoleTag === 'Flag-BU' || b.fullChainRoleTag === 'Flag-BE') {
+      b.fullChainRoleTag = mRole;
+    }
+    b.passesRoleFilter = doesBoxPassRoleFilter(b, settings.timeframes[b.tf]?.visibleRoles);
   }
   return mouths;
 }

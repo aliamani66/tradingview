@@ -4,7 +4,14 @@ import {
   formatNodeName,
   resolveTradeDirection,
 } from '../engine/nodeIdentity';
-import { finalizeBoxLabelsAndStyles } from '../engine/flagNamingEngine';
+import {
+  finalizeBoxLabelsAndStyles,
+  processOriginAndLSBoxes,
+  processRSLinesAndTags,
+} from '../engine/flagNamingEngine';
+import { applyForwardExtensionAndSwaps } from '../engine/boxExtension';
+import { ANTI_SL_FILTER_DEFS } from '../dashboard/analyticsEngine';
+import type { Candle } from '../../types/chart';
 import {
   DEFAULT_FLAGPRO_SETTINGS,
   EdgeBreakLink,
@@ -360,5 +367,144 @@ describe('passport direction follows the traded direction', () => {
     expect(fp[0].isBullish).toBe(false);
     expect(fp[0].aligned).toBe(true);
     expect(child.passport!.mtfAlignment).toBe('aligned');
+  });
+
+  it('DP and Mouth boxes get DP/Mouth roleTags, survive pure_flag filter, and form Swap1[DP]/Swap1[Mouth]', () => {
+    const dpBox = makeBox({ id: 'dp_only', tfTag: 'M5', isBullish: true, dpLinks: [link('H4', 'up')] });
+    const mouthBox = makeBox({ id: 'mouth_only', tfTag: 'M1', isBullish: false, mouthLinks: [link('H4', 'down')] });
+    finalizeBoxLabelsAndStyles([dpBox, mouthBox], DEFAULT_FLAGPRO_SETTINGS);
+
+    expect(dpBox.conciseRoleTag).toBe('DP-BU');
+    expect(mouthBox.conciseRoleTag).toBe('Mouth-BE');
+
+    const pureFlagDef = ANTI_SL_FILTER_DEFS.find((d) => d.id === 'pure_flag')!;
+    expect(pureFlagDef.matches({ roleTag: dpBox.conciseRoleTag, identity: dpBox.identity } as never)).toBe(false);
+    expect(pureFlagDef.matches({ roleTag: mouthBox.conciseRoleTag, identity: mouthBox.identity } as never)).toBe(false);
+    expect(pureFlagDef.matches({ roleTag: 'Flag-BU', identity: buildNodeIdentity(makeBox({ id: 'plain' }), DEFAULT_FLAGPRO_SETTINGS) } as never)).toBe(true);
+
+    const T0 = 1_700_000_000_000;
+    const m5Series: Candle[] = Array.from({ length: 12 }, (_, i) => ({
+      timestamp: T0 + i * 300_000,
+      open: i < 5 ? 102 : 95,
+      high: i < 5 ? 105 : 99,
+      low: i < 5 ? 100 : 94,
+      close: i < 5 ? 103 : 96,
+      volume: 100,
+    }));
+    const srcDp = makeBox({
+      id: 'src_dp', tf: '5m', tfTag: 'M5', isBullish: true,
+      top: 105, bottom: 100, t1Ms: T0, t2Ms: T0 + 10 * 300_000,
+      formationTimeMs: T0 + 300_000, confirmationTimeMs: T0 + 2 * 300_000,
+      dpLinks: [link('H4', 'up')],
+    });
+    const targetSw = makeBox({
+      id: 'sw_dp', tf: '5m', tfTag: 'M5', isBullish: false,
+      top: 104, bottom: 98, t1Ms: T0 + 4 * 300_000, t2Ms: T0 + 10 * 300_000,
+      formationTimeMs: T0 + 5 * 300_000, confirmationTimeMs: T0 + 6 * 300_000,
+    });
+    applyForwardExtensionAndSwaps({
+      boxes: [srcDp, targetSw],
+      chartCandles: m5Series,
+      chartTf: '5',
+      mtfCandles: { '5m': m5Series },
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      pipSize: 0.1,
+    });
+    expect(targetSw.isSwap).toBe(true);
+    expect(targetSw.swapSourceRole).toBe('DP');
+    expect(formatNodeName(buildNodeIdentity(targetSw, DEFAULT_FLAGPRO_SETTINGS, 1))).toBe('M5 ▼ Swap1[DP]');
+  });
+
+  it('Origin matches via shapeStartMs after backward extension, and RS matches same-TF & final bar break', () => {
+    const T0 = 1_700_000_000_000;
+    const MIN = 60_000;
+    const h1IpTime = T0 + 10 * MIN;
+    const extendedOrigin = makeBox({
+      id: 'ext_origin',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: true,
+      t1Ms: T0 + 2 * MIN, // extended backward BEFORE IP!
+      shapeStartMs: T0 + 12 * MIN, // actual shape started AFTER IP!
+      t2Ms: T0 + 20 * MIN,
+      formationTimeMs: T0 + 15 * MIN,
+      confirmationTimeMs: T0 + 16 * MIN,
+    });
+    const settings = {
+      ...DEFAULT_FLAGPRO_SETTINGS,
+      timeframes: {
+        ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
+        '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], showBoxes: true, originIpSource: '1h' as const },
+        '1h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1h'], useAsIndepPivot: true },
+      },
+    };
+    processOriginAndLSBoxes({
+      boxes: [extendedOrigin],
+      indepPivots: [{
+        id: 'ip_h1',
+        timestampMs: h1IpTime,
+        price: 1990,
+        isHigh: false,
+        hasIP: true,
+        fromBoxEdgeLock: false,
+        sourceTfs: ['1h'],
+        tfTags: ['H1'],
+        color: '#ffffff',
+      }],
+      settings,
+    });
+    expect(extendedOrigin.isOInner).toBe(true);
+    expect(extendedOrigin.originSourceTfTag).toBe('H1');
+
+    // RS matching: final candle break & same-TF preference over earlier cross-TF box
+    const m5Series: Candle[] = [
+      { timestamp: T0, open: 100, high: 101, low: 99, close: 100, volume: 100 },
+      { timestamp: T0 + 5 * MIN, open: 100, high: 101, low: 99, close: 100, volume: 100 },
+      { timestamp: T0 + 10 * MIN, open: 100, high: 103, low: 99, close: 102, volume: 100 },
+      { timestamp: T0 + 15 * MIN, open: 102, high: 105, low: 101, close: 104, volume: 100 }, // last bar breaks 104!
+    ];
+    const lsBox = makeBox({
+      id: 'ls_m5',
+      tf: '5m',
+      tfTag: 'M5',
+      isPreIP: true,
+      isLSBull: false,
+      targetIPIsHigh: false,
+      targetIPTimeMs: T0,
+      lsAnchorIpPrice: 104,
+      isBullish: false,
+      top: 104,
+      bottom: 98,
+      t1Ms: T0,
+      t2Ms: T0 + 15 * MIN,
+    });
+    const crossH1 = makeBox({
+      id: 'cand_h1',
+      tf: '1h',
+      tfTag: 'H1',
+      isBullish: true,
+      t1Ms: T0,
+      t2Ms: T0 + 60 * MIN,
+      bottom: 103,
+      top: 105,
+    });
+    const sameM5 = makeBox({
+      id: 'cand_m5',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: true,
+      t1Ms: T0 + 5 * MIN,
+      t2Ms: T0 + 25 * MIN,
+      bottom: 103,
+      top: 105,
+    });
+    processRSLinesAndTags({
+      boxes: [lsBox, crossH1, sameM5],
+      chartCandles: m5Series,
+      mtfCandles: { '5m': m5Series },
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+    });
+    expect(sameM5.isBOFlag).toBe(true);
+    expect(crossH1.isBOFlag).toBe(false);
   });
 });
