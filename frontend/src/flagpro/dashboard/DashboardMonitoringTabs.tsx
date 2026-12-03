@@ -117,6 +117,11 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                   <td className="font-bold text-white">{w.label}</td>
                   <td dir="ltr" className="text-center fp-num">
                     {w.trades}
+                    {w.openTrades > 0 && (
+                      <span className="text-amber-300 text-[10px] font-normal" title="معاملات باز؛ در تعداد و نسبت‌ها شمرده نمی‌شوند">
+                        {' '}+{w.openTrades} باز
+                      </span>
+                    )}
                   </td>
                   <td dir="ltr" className="text-center fp-num text-slate-300">
                     {w.wins}W / {w.losses}L

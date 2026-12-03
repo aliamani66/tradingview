@@ -204,6 +204,11 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
                   </td>
                   <td dir="ltr" className="text-center fp-num font-semibold">
                     {r.trades}
+                    {r.openTrades > 0 && (
+                      <span className="text-amber-300 text-[10px] font-normal" title="معاملات باز؛ در تعداد و نسبت‌ها شمرده نمی‌شوند">
+                        {' '}+{r.openTrades} باز
+                      </span>
+                    )}
                   </td>
                   <td dir="ltr" className="text-center fp-num font-bold text-emerald-400">
                     {r.winRate}%

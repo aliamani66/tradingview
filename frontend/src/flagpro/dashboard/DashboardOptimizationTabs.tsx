@@ -275,6 +275,11 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
                     <td className="font-semibold text-white">{r.label}</td>
                     <td dir="ltr" className="text-center fp-num">
                       {r.trades}
+                      {r.openTrades > 0 && (
+                        <span className="text-amber-300 text-[10px] font-normal" title="معاملات باز؛ در تعداد و نسبت‌ها شمرده نمی‌شوند">
+                          {' '}+{r.openTrades} باز
+                        </span>
+                      )}
                     </td>
                     <td dir="ltr" className="text-center fp-num text-emerald-400 font-bold">
                       {r.winRate}%

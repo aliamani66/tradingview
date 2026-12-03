@@ -13,7 +13,7 @@ import {
   TP_COUNT,
   tpLevelToR,
 } from '../types';
-import { nodeTypeKeyOf } from './nodeTypeTable';
+import { isTradeStillOpen, nodeTypeKeyOf } from './nodeTypeTable';
 
 class MinNumberHeap {
   private data: number[] = [];
@@ -411,7 +411,9 @@ export interface PatternKingRow {
   tfTag: string;
   conciseRole: string;
   fullRoleSample: string;
+  /** Closed trades only; still-open trades are in `openTrades`. */
   trades: number;
+  openTrades: number;
   wins: number;
   losses: number;
   winRate: number;
@@ -443,7 +445,9 @@ export interface FilterAuditRow {
 export interface PeriodBreakdownRow {
   periodKey: string;
   label: string;
+  /** Closed trades only; still-open trades are in `openTrades`. */
   trades: number;
+  openTrades: number;
   wins: number;
   losses: number;
   winRate: number;
@@ -998,7 +1002,14 @@ export function buildPatternKingsLeaderboard(
     let peak = 0;
     let maxDd = 0;
 
+    let openTrades = 0;
+    let total = 0;
     for (const it of grp.items) {
+      if (isTradeStillOpen(it)) {
+        openTrades++;
+        continue;
+      }
+      total++;
       const oc = classifyOutcome(it.netMoney, it.effectiveR);
       if (oc === 'win') wins++;
       else if (oc === 'loss') losses++;
@@ -1021,7 +1032,6 @@ export function buildPatternKingsLeaderboard(
       if (peak - eq > maxDd) maxDd = peak - eq;
     }
 
-    const total = grp.items.length;
     const closed = wins + losses;
     const winRate = closed > 0 ? Number(((wins / closed) * 100).toFixed(1)) : 0;
     const pf = gl > 0 ? Number((gp / gl).toFixed(2)) : gp > 0 ? 99.9 : 0;
@@ -1041,6 +1051,7 @@ export function buildPatternKingsLeaderboard(
       conciseRole: grp.conciseRole,
       fullRoleSample: grp.fullRoleSample,
       trades: total,
+      openTrades,
       wins,
       losses,
       winRate,
@@ -1252,7 +1263,14 @@ export function buildPeriodBreakdowns(evaluatedTrades: EvaluatedMoneyTrade[]): {
       let netMoney = 0;
       let gp = 0;
       let gl = 0;
+      let total = 0;
+      let openTrades = 0;
       for (const it of grp.list) {
+        if (isTradeStillOpen(it)) {
+          openTrades++;
+          continue;
+        }
+        total++;
         const oc = classifyOutcome(it.netMoney, it.effectiveR);
         if (oc === 'win') wins++;
         else if (oc === 'loss') losses++;
@@ -1265,7 +1283,8 @@ export function buildPeriodBreakdowns(evaluatedTrades: EvaluatedMoneyTrade[]): {
       out.push({
         periodKey,
         label: grp.label,
-        trades: grp.list.length,
+        trades: total,
+        openTrades,
         wins,
         losses,
         winRate: closed > 0 ? Number(((wins / closed) * 100).toFixed(1)) : 0,
@@ -1390,7 +1409,14 @@ export function buildChainAnalytics(evaluatedTrades: EvaluatedMoneyTrade[]): {
       let netMoney = 0;
       let gp = 0;
       let gl = 0;
+      let total = 0;
+      let openTrades = 0;
       for (const it of grp.list) {
+        if (isTradeStillOpen(it)) {
+          openTrades++;
+          continue;
+        }
+        total++;
         const oc = classifyOutcome(it.netMoney, it.effectiveR);
         if (oc === 'win') wins++;
         else if (oc === 'loss') losses++;
@@ -1403,7 +1429,8 @@ export function buildChainAnalytics(evaluatedTrades: EvaluatedMoneyTrade[]): {
       out.push({
         periodKey,
         label: grp.label,
-        trades: grp.list.length,
+        trades: total,
+        openTrades,
         wins,
         losses,
         winRate: closed > 0 ? Number(((wins / closed) * 100).toFixed(1)) : 0,

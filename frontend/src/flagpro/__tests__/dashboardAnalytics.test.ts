@@ -796,3 +796,81 @@ describe('computePortfolioSimulation — collectTrades option', () => {
     expect(c.evaluatedTrades).toEqual([]);
   });
 });
+
+describe('M-03 — breakdown tables keep open trades out of the trade count', () => {
+  const t0 = 1_700_000_000_000;
+  const evaluate = (setups: SimulatedTradeSetup[]) =>
+    computePortfolioSimulation(setups, BASE_CFG).evaluatedTrades;
+
+  it('pattern kings: 2 closed + 1 open -> trades 2, openTrades 1; open trade adds no money/R/TP/MFE', () => {
+    const closedOnly = evaluate([
+      makeSyntheticSetup(1, t0, t0 + 1_000, 3, true),
+      makeSyntheticSetup(2, t0 + 10_000, t0 + 11_000, 3, true),
+    ]);
+    const withOpen = evaluate([
+      makeSyntheticSetup(1, t0, t0 + 1_000, 3, true),
+      makeSyntheticSetup(2, t0 + 10_000, t0 + 11_000, 3, true),
+      makeSyntheticSetup(3, t0 + 20_000, 0, 0, false),
+    ]);
+    const base = buildPatternKingsLeaderboard(closedOnly)[0];
+    const row = buildPatternKingsLeaderboard(withOpen)[0];
+    expect(row.trades).toBe(2);
+    expect(row.openTrades).toBe(1);
+    expect(row.verdict).toBe('king');
+    expect({ ...row, openTrades: 0 }).toEqual({ ...base, openTrades: 0 });
+  });
+
+  it('pattern kings: 1 closed win + 1 open is no longer a king', () => {
+    const rows = buildPatternKingsLeaderboard(
+      evaluate([
+        makeSyntheticSetup(1, t0, t0 + 1_000, 3, true),
+        makeSyntheticSetup(2, t0 + 10_000, 0, 0, false),
+      ])
+    );
+    expect(rows[0].trades).toBe(1);
+    expect(rows[0].openTrades).toBe(1);
+    expect(rows[0].verdict).not.toBe('king');
+  });
+
+  it('pattern kings: a group with only open trades keeps its row with trades 0', () => {
+    const rows = buildPatternKingsLeaderboard(
+      evaluate([makeSyntheticSetup(1, t0, 0, 0, false)])
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].trades).toBe(0);
+    expect(rows[0].openTrades).toBe(1);
+    expect(rows[0].netMoney).toBe(0);
+    expect(rows[0].avgMfeR).toBe(0);
+  });
+
+  it('period breakdowns: 2 closed + 1 open -> trades 2, openTrades 1', () => {
+    const p = buildPeriodBreakdowns(
+      evaluate([
+        makeSyntheticSetup(1, t0, t0 + 1_000, 3, true),
+        makeSyntheticSetup(2, t0 + 10_000, t0 + 11_000, 0, true),
+        makeSyntheticSetup(3, t0 + 20_000, 0, 0, false),
+      ])
+    );
+    expect(p.byTimeframe).toHaveLength(1);
+    expect(p.byTimeframe[0].trades).toBe(2);
+    expect(p.byTimeframe[0].openTrades).toBe(1);
+    expect(p.byTimeframe[0].wins).toBe(1);
+    expect(p.byTimeframe[0].losses).toBe(1);
+    expect(p.byWeek[0].trades).toBe(2);
+    expect(p.byWeek[0].openTrades).toBe(1);
+  });
+
+  it('chain analytics: 2 closed + 1 open -> trades 2, openTrades 1', () => {
+    const c = buildChainAnalytics(
+      evaluate([
+        makeSyntheticSetup(1, t0, t0 + 1_000, 3, true),
+        makeSyntheticSetup(2, t0 + 10_000, t0 + 11_000, 0, true),
+        makeSyntheticSetup(3, t0 + 20_000, 0, 0, false),
+      ])
+    );
+    expect(c.byFractalAlignment[0].trades).toBe(2);
+    expect(c.byFractalAlignment[0].openTrades).toBe(1);
+    expect(c.byFractalChain[0].trades).toBe(2);
+    expect(c.byFractalChain[0].openTrades).toBe(1);
+  });
+});
