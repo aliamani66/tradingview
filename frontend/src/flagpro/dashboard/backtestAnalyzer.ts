@@ -1267,8 +1267,12 @@ function searchStrategies(
               const wantLowRisk =
                 wr >= riskThresholds.lowMinWinRate &&
                 tryInsertTop(byLowRisk, quotas.byLowRisk, retRatio, (c) => c.retRatio, false);
+              // byMedRisk is a band (medMin <= wr < lowMin), not "wr >= medMin": both lists are ordered the same way,
+              // so a plain gate would only repeat the byLowRisk rows and strategies between the two limits would
+              // rarely reach stage 2 (owner decision, 2026-12-03).
               const wantMedRisk =
                 wr >= riskThresholds.medMinWinRate &&
+                wr < riskThresholds.lowMinWinRate &&
                 tryInsertTop(byMedRisk, quotas.byMedRisk, retRatio, (c) => c.retRatio, false);
 
               if (!wantScore && !wantProfit && !wantPf && !wantWr && !wantLowGl && !wantLowRisk && !wantMedRisk) {

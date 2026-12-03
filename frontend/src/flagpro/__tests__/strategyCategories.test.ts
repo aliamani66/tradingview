@@ -239,6 +239,40 @@ describe('extractStrategyCategories', () => {
     expect(debug.stage2Candidates!.length).toBeLessThanOrEqual(105);
   });
 
+  it('byMedRisk is a band: 50 <= win rate < 60, and shares no candidate with byLowRisk', () => {
+    // Zone C: 9 trades a week, win, loss, win, loss, ... (5 of 9 = 55.6% win rate), 1R wins against 1R losses keep it profitable on the fixed exit, but earn less than the steady zone.
+    const setups = steadyAndLumpy();
+    const cOutcomes = [1, 0, 1, 0, 1, 0, 1, 0, 1];
+    for (let w = 0; w < 8; w++) {
+      cOutcomes.forEach((hit, i) => {
+        const day = i % 7;
+        const entry = WEEK1_MS + (w * 7 + day) * DAY_MS + 8 * 3_600_000 + Math.floor(i / 7) * 3_600_000;
+        setups.push(
+          makeSetup({
+            id: `c_${w}_${i}`,
+            tfTag: 'M1',
+            nodeTypeKey: 'M1 Band BU',
+            entryTimeMs: entry,
+            slModes: allModes(entry, hit, true),
+          })
+        );
+      });
+    }
+    const debug: OptimizerDebug = {};
+    run(setups, { debug });
+    const med = debug.stage1Lists!.byMedRisk!;
+    const low = debug.stage1Lists!.byLowRisk!;
+    expect(med.length).toBeGreaterThan(0);
+    for (const c of med) {
+      expect(c.winRate).toBeGreaterThanOrEqual(50);
+      expect(c.winRate).toBeLessThan(60);
+    }
+    const id = (c: (typeof med)[number]) =>
+      [c.slMode, c.exitModel, c.sessionId, c.side, c.allowedTfs.join(','), c.selectedZoneKeys.join(',')].join('|');
+    const lowIds = new Set(low.map(id));
+    for (const c of med) expect(lowIds.has(id(c))).toBe(false);
+  });
+
   it('limits move rows between categories', () => {
     const c = run(steadyAndLumpy(), {
       riskThresholds: { ...DEFAULT_RISK_THRESHOLDS, lowMinWinRate: 99, medMinWinRate: 99 },
