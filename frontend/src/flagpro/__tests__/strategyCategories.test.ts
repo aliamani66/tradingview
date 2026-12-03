@@ -1,0 +1,278 @@
+import { describe, expect, it } from 'vitest';
+import { DashboardMoneyConfig } from '../dashboard/analyticsEngine';
+import {
+  extractStrategyCategories,
+  extractTopStrategies,
+  OptimizerDebug,
+  OptimizerProfile,
+} from '../dashboard/backtestAnalyzer';
+import { DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
+import {
+  SimulatedTradeSetup,
+  SingleSlModeOutcome,
+  STOP_LOSS_MODES_ORDER,
+  StopLossMode,
+} from '../types';
+
+function makeSlMode(
+  mode: StopLossMode,
+  hitTP: number,
+  isClosed: boolean,
+  exitTimeMs: number,
+  riskPips = 10,
+  maeR = 0.2,
+  overrides: Partial<SingleSlModeOutcome> = {}
+): SingleSlModeOutcome {
+  const scaleOutAvgR =
+    hitTP >= 4 ? 2.5 : hitTP === 3 ? 2.0 : hitTP === 2 ? 1.25 : hitTP === 1 ? 0.25 : isClosed ? -1 : 0;
+  return {
+    mode,
+    slPrice: 1990,
+    riskPrice: riskPips * 0.1,
+    riskPips,
+    hitTP,
+    isClosed,
+    exitTimeMs,
+    exitPrice: hitTP > 0 ? 2010 : 1990,
+    standardR: isClosed && hitTP < 4 ? -1 : hitTP === 4 ? 4 : 0,
+    scaleOutHitTP: hitTP,
+    scaleOutAvgR,
+    outcomeLabel: hitTP > 0 ? `Win_1:${hitTP}` : isClosed ? 'Loss_SL' : 'Open_Trade',
+    maeR,
+    scaleOutClosed: isClosed,
+    scaleOutExitTimeMs: exitTimeMs,
+    scaleOutMaeR: maeR,
+    beOnlyHitTP: hitTP,
+    beOnlyClosed: isClosed,
+    beOnlyExitTimeMs: exitTimeMs,
+    beOnlyMaeR: maeR,
+    tpTimes: [
+      hitTP >= 1 ? exitTimeMs : 0,
+      hitTP >= 2 ? exitTimeMs : 0,
+      hitTP >= 3 ? exitTimeMs : 0,
+      hitTP >= 4 ? exitTimeMs : 0,
+    ],
+    maeBeforeTp: [0, 0, 0, 0],
+    stoppedOut: isClosed && hitTP < 4,
+    ...overrides,
+  };
+}
+
+function makeSetup(opts: {
+  id: string;
+  tfTag?: 'M1' | 'M5' | 'M15' | 'H1' | 'H4';
+  nodeTypeKey?: string;
+  isBuy?: boolean;
+  entryTimeMs: number;
+  slModes: Record<StopLossMode, SingleSlModeOutcome>;
+}): SimulatedTradeSetup {
+  const tfMap = { M1: '1m', M5: '5m', M15: '15m', H1: '1h', H4: '4h' } as const;
+  const tfTag = opts.tfTag ?? 'M5';
+  const tf = tfMap[tfTag];
+  const active = opts.slModes.atr_buffer;
+  return {
+    id: opts.id,
+    boxId: `box_${opts.id}`,
+    boxName: `Box ${opts.id}`,
+    roleTag: 'Origin-BU',
+    conciseRole: 'Origin-BU',
+    originSourceTfTag: 'H4',
+    tf,
+    tfTag,
+    isBuy: opts.isBuy ?? true,
+    boxStartTimeMs: opts.entryTimeMs - 600_000,
+    confirmTimeMs: opts.entryTimeMs - 300_000,
+    entryTimeMs: opts.entryTimeMs,
+    waitBarsToEntry: 1,
+    entryPrice: 2000,
+    slPrice: active.slPrice,
+    risk: active.riskPrice,
+    riskPips: active.riskPips,
+    spreadPips: 1,
+    tp1: 2010,
+    tp2: 2020,
+    tp3: 2030,
+    tp4: 2040,
+    tp1TimeMs: active.tpTimes?.[0] ?? 0,
+    tp2TimeMs: active.tpTimes?.[1] ?? 0,
+    tp3TimeMs: active.tpTimes?.[2] ?? 0,
+    tp4TimeMs: active.tpTimes?.[3] ?? 0,
+    hitTP: active.hitTP,
+    isClosed: active.isClosed,
+    exitTimeMs: active.exitTimeMs,
+    realizedR: active.standardR,
+    scaleOutAvgR: active.scaleOutAvgR,
+    smartScore: 80,
+    isGoldenKing: false,
+    rejectedByChartFilter: null,
+    passesRoleFilter: true,
+    nodeTypeKey: opts.nodeTypeKey ?? `${tfTag} Origin(H4) BU`,
+    slModes: opts.slModes,
+    color: '#38bdf8',
+  };
+}
+
+const BASE_MONEY_CFG: DashboardMoneyConfig = {
+  startingBalance: 100,
+  lotSize: 0.04,
+  pipValuePerStdLot: 10,
+  commissionPerLot: 0,
+  exitModel: 'scale_out_be',
+  slModeOverride: 'atr_buffer',
+};
+
+
+const WEEK1_MS = Date.UTC(2026, 0, 5); // a Monday
+const DAY_MS = 86_400_000;
+
+function allModes(
+  entry: number,
+  hitTP: number,
+  isClosed: boolean
+): Record<StopLossMode, SingleSlModeOutcome> {
+  const out = {} as Record<StopLossMode, SingleSlModeOutcome>;
+  for (const m of STOP_LOSS_MODES_ORDER) out[m] = makeSlMode(m, hitTP, isClosed, entry + 300_000);
+  return out;
+}
+
+function tradeAt(
+  id: string,
+  week: number,
+  dayOfWeek: number,
+  hitTP: number,
+  zone: 'A' | 'B',
+  minute = 0
+): SimulatedTradeSetup {
+  const entry = WEEK1_MS + (week * 7 + dayOfWeek) * DAY_MS + 13 * 3_600_000 + minute * 60_000;
+  return makeSetup({
+    id,
+    tfTag: zone === 'A' ? 'M5' : 'M15',
+    nodeTypeKey: zone === 'A' ? 'M5 Origin(H4) BU' : 'M15 Origin(H4) BU',
+    entryTimeMs: entry,
+    slModes: allModes(entry, hitTP, true),
+  });
+}
+
+/** Zone A: steady (win, win, loss, win every week). Zone B: lumpy (loss, loss, big win every week). */
+function steadyAndLumpy(): SimulatedTradeSetup[] {
+  const out: SimulatedTradeSetup[] = [];
+  const aOutcomes = [1, 1, 0, 1];
+  const bOutcomes = [0, 0, 4];
+  for (let w = 0; w < 8; w++) {
+    aOutcomes.forEach((hit, d) => out.push(tradeAt(`a_${w}_${d}`, w, d, hit, 'A')));
+    bOutcomes.forEach((hit, d) => out.push(tradeAt(`b_${w}_${d}`, w, d, hit, 'B', 30)));
+  }
+  return out;
+}
+
+const BASE_PARAMS = {
+  moneyCfg: BASE_MONEY_CFG,
+  excludeH4AndAbove: true,
+  minSample: 3,
+  riskThresholds: DEFAULT_RISK_THRESHOLDS,
+};
+
+function run(setups: SimulatedTradeSetup[], extra: Record<string, unknown> = {}) {
+  return extractStrategyCategories({ ...BASE_PARAMS, rawSetups: setups, ...extra });
+}
+
+describe('extractStrategyCategories', () => {
+  it('is deterministic', () => {
+    const s = steadyAndLumpy();
+    expect(run(s)).toEqual(run(s));
+  });
+
+  it('every row obeys its category', () => {
+    const c = run(steadyAndLumpy());
+    for (const p of c.low) {
+      expect(p.winRate).toBeGreaterThanOrEqual(60);
+      expect(p.maxEquityDdPct).toBeLessThanOrEqual(5);
+      expect(p.activeWeeks).toBeGreaterThanOrEqual(3);
+      expect(p.riskClass).toBe('low');
+    }
+    for (const p of c.medium) expect(p.riskClass).toBe('medium');
+    for (const p of c.high) expect(p.riskClass).toBe('high');
+  });
+
+  it('the steady zone is found as low risk', () => {
+    const c = run(steadyAndLumpy());
+    expect(c.low.length).toBeGreaterThan(0);
+    for (const p of c.low) expect(p.selectedZoneKeys).toEqual(['M5 Origin(H4) BU']);
+  });
+
+  it('weekly fields are filled', () => {
+    const c = run(steadyAndLumpy());
+    expect(c.low[0].totalWeeks).toBe(8);
+    expect(c.low[0].activeWeeks).toBe(8);
+    expect(c.low[0].profitableWeeks).toBe(8);
+    expect(c.low[0].profitableWeeksPct).toBe(100);
+    expect(c.low[0].worstWeekMoney).toBeGreaterThan(0);
+    expect(c.totalWeeks).toBe(8);
+  });
+
+  it('most profitable is ordered by money only', () => {
+    const c = run(steadyAndLumpy());
+    expect(c.topProfit.length).toBeGreaterThan(0);
+    for (let i = 1; i < c.topProfit.length; i++) {
+      expect(c.topProfit[i - 1].netProfit).toBeGreaterThanOrEqual(c.topProfit[i].netProfit);
+    }
+    for (const list of [c.low, c.medium, c.high]) {
+      for (const p of list) expect(c.topProfit[0].netProfit).toBeGreaterThanOrEqual(p.netProfit);
+    }
+  });
+
+  it('ranks restart per list', () => {
+    const c = run(steadyAndLumpy());
+    for (const list of [c.low, c.medium, c.high, c.topProfit]) {
+      expect(list.map((p: OptimizerProfile) => p.rank)).toEqual(list.map((_, i) => i + 1));
+    }
+  });
+
+  it('quota lists exist and stage 2 is not heavier', () => {
+    const debug: OptimizerDebug = {};
+    run(steadyAndLumpy(), { debug });
+    expect(debug.stage1Lists?.byLowRisk?.length).toBeGreaterThan(0);
+    for (const c of debug.stage1Lists!.byLowRisk!) expect(c.winRate).toBeGreaterThanOrEqual(60);
+    expect(debug.stage2Candidates!.length).toBeLessThanOrEqual(105);
+  });
+
+  it('limits move rows between categories', () => {
+    const c = run(steadyAndLumpy(), {
+      riskThresholds: { ...DEFAULT_RISK_THRESHOLDS, lowMinWinRate: 99, medMinWinRate: 99 },
+    });
+    expect(c.low).toEqual([]);
+    expect(c.medium).toEqual([]);
+    expect(c.high.length).toBeGreaterThan(0);
+  });
+
+  it('one active week is high risk', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    for (let d = 0; d < 6; d++) setups.push(tradeAt(`w1_${d}`, 0, d, 2, 'A'));
+    const c = run(setups);
+    expect(c.low).toEqual([]);
+    expect(c.medium).toEqual([]);
+    expect(c.high.length).toBeGreaterThan(0);
+    for (const p of c.high) {
+      expect(p.activeWeeks).toBe(1);
+      expect(p.totalWeeks).toBe(1);
+    }
+  });
+
+  it('empty input', () => {
+    expect(run([])).toEqual({ low: [], medium: [], high: [], topProfit: [], totalWeeks: 0 });
+  });
+
+  it('extractTopStrategies also fills the new fields', () => {
+    const list = extractTopStrategies({
+      rawSetups: steadyAndLumpy(),
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+    });
+    expect(list.length).toBeGreaterThan(0);
+    for (const p of list) {
+      expect(p.riskClass).toBeDefined();
+      expect(p.totalWeeks).toBe(8);
+    }
+  });
+});
