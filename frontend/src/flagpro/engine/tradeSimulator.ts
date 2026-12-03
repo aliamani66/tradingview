@@ -12,6 +12,7 @@ import {
 } from '../types';
 import { resolveTradeDirection } from './nodeIdentity';
 import { findBarIndexMs } from './pivotTimeMapper';
+import { tradeAllowedByZoneLock } from './zoneLock';
 import {
   simulateSingleModeLifecycle,
   simulateSingleNodeTrade,
@@ -233,7 +234,8 @@ export function simulateFlagProTrades(params: {
         hasMouth ||
         box.hasReaction ||
         Boolean(box.reactedByIps?.length)) &&
-      !tradeItem.rejectedByChartFilter
+      !tradeItem.rejectedByChartFilter &&
+      tradeAllowedByZoneLock(tradeItem, settings.zoneLock)
     ) {
       box.hasTradeEntered = true;
       activeTrades.push(tradeItem);
