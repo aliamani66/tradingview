@@ -3,7 +3,8 @@ import { runFlagProPipeline } from '../engine/pipeline';
 import { tradeLedgerScopeKey } from '../engine/tradeLedger';
 import { tradeMatchesZoneFilter } from '../engine/zoneLock';
 import { nodeTypeKeyOf } from '../dashboard/nodeTypeTable';
-import { DEFAULT_FLAGPRO_SETTINGS, ZoneLockSettings } from '../types';
+import { buildBacktestSettings } from '../backtest/runSettings';
+import { DEFAULT_FLAGPRO_SETTINGS, FlagProSettings, ZoneLockSettings } from '../types';
 import { makeSyntheticTrendWithFlags } from './fixtures/legacyPipelines';
 
 const d = DEFAULT_FLAGPRO_SETTINGS;
@@ -23,7 +24,10 @@ function makeLock(over: Partial<ZoneLockSettings>): ZoneLockSettings {
 }
 
 // The origin fixture yields no entered trade, so this uses the synthetic gold M15 run that does.
-function run(zoneLock: ZoneLockSettings | null) {
+function run(
+  zoneLock: ZoneLockSettings | null,
+  prepare: (s: FlagProSettings) => FlagProSettings = (s) => s
+) {
   const goldM15 = makeSyntheticTrendWithFlags(1_700_000_000_000, 900_000, [
     { target: 1975, bars: 10 },
     { target: 2030, bars: 14 },
@@ -37,7 +41,7 @@ function run(zoneLock: ZoneLockSettings | null) {
     chartTf: '15m',
     chartCandles: goldM15,
     mtfCandles: { '15m': goldM15 },
-    settings: {
+    settings: prepare({
       ...d,
       historyDaysBack: 0,
       zoneLock,
@@ -48,7 +52,7 @@ function run(zoneLock: ZoneLockSettings | null) {
         '15m': { ...d.timeframes['15m'], showBoxes: true },
         '5m': { ...d.timeframes['5m'], showBoxes: false },
       },
-    },
+    }),
     pointSize: 0.01,
     digits: 2,
   });
@@ -80,6 +84,15 @@ describe('zone lock on the live chart', () => {
     expect(snap.trades.length).toBeGreaterThan(0);
     expect(snap.trades.every((x) => tradeMatchesZoneFilter(x, lock))).toBe(true);
     expect(snap.trades.map((x) => x.id)).toContain(t.id);
+  });
+
+  it('backtest settings ignore the lock: same trades with a block-everything lock', () => {
+    const lock = makeLock({ allowedTfs: ['W1'] });
+    const free = run(null, buildBacktestSettings);
+    const locked = run(lock, buildBacktestSettings);
+    expect(free.trades.length).toBeGreaterThan(0);
+    expect(locked.trades.length).toBe(free.trades.length);
+    expect(locked.allEvaluatedTrades.length).toBe(free.allEvaluatedTrades.length);
   });
 
   it('ledger scope key changes with the lock', () => {

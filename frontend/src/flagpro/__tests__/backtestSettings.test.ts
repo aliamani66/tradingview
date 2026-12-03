@@ -15,14 +15,13 @@ const BLOCK_ALL_LOCK: ZoneLockSettings = {
   appliedAtMs: 1,
 };
 
-function runWith(extra: { mode?: 'full' | 'labels_only' }, zoneLock: ZoneLockSettings | null = null) {
+function runWith(extra: { mode?: 'full' | 'labels_only' }) {
   const s = buildOriginScenario({ mouthAtBreak: true });
   const c1 = s.candles1m.filter((c) => c.timestamp < s.tEnd);
   const m5 = resampleCandles(c1, '5m');
   const d = DEFAULT_FLAGPRO_SETTINGS;
   const base = {
     ...d,
-    zoneLock,
     timeframes: {
       ...d.timeframes,
       '4h': { ...d.timeframes['4h'], useAsIndepPivot: true },
@@ -67,13 +66,9 @@ describe('backtest settings and labels_only mode', () => {
     expect(base.timeframes['1m'].showBoxes).toBe(false); // input not mutated
   });
 
-  it('buildBacktestSettings drops the zone lock, so backtest output ignores it', () => {
+  it('buildBacktestSettings drops the zone lock', () => {
     const s = buildBacktestSettings({ ...DEFAULT_FLAGPRO_SETTINGS, zoneLock: BLOCK_ALL_LOCK });
     expect(s.zoneLock).toBeNull();
-    const free = runWith({});
-    const locked = runWith({}, BLOCK_ALL_LOCK);
-    expect(locked.allEvaluatedTrades.length).toBe(free.allEvaluatedTrades.length);
-    expect(locked.trades.length).toBe(free.trades.length);
   });
 
   it('labels_only gives the same names as full mode', () => {
