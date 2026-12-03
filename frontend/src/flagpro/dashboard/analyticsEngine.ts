@@ -1338,7 +1338,7 @@ export function computeWeeklyStats(
     const wk = weekStartMsUtc(t.setup.entryTimeMs);
     weekSums.set(wk, (weekSums.get(wk) ?? 0) + t.netMoney);
   }
-  const sums = [...weekSums.values()];
+  const sums = [...weekSums.values()].map((s) => Number(s.toFixed(2)));
   const activeWeeks = sums.length;
   const profitableWeeks = sums.filter((s) => s > 0).length;
   const totalWeeks =

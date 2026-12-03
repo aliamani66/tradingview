@@ -80,6 +80,14 @@ describe('computeWeeklyStats', () => {
     expect(stats.profitableWeeks).toBe(0);
   });
 
+  it('does not mark a net-zero week as profitable because of float residue', () => {
+    const trades = [trade(WEEK1 + 1000, 0.1), trade(WEEK1 + 2000, 0.2), trade(WEEK1 + 3000, -0.3)];
+    const stats = computeWeeklyStats(trades, WEEK1, WEEK1);
+    expect(stats.activeWeeks).toBe(1);
+    expect(stats.profitableWeeks).toBe(0);
+    expect(stats.worstWeekMoney).toBe(0);
+  });
+
   it('returns empty stats when there are no trades', () => {
     expect(computeWeeklyStats([], WEEK1, WEEK1 + 2 * WEEK_MS)).toEqual({
       activeWeeks: 0,
