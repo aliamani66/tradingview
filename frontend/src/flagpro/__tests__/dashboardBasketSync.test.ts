@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDashboardJournalCsv,
   buildJournalCsvRows,
+  buildKingsZoneLock,
   buildScenarioSettingsPatch,
   extractDashboardBasketFromScenario,
+  materializeZoneLockForChart,
   resolveActiveSetupPool,
+  shouldAcceptSyncedSnapshot,
 } from '../dashboard/FlagProDashboardApp';
+import { buildBacktestSettings } from '../backtest/runSettings';
 import {
   buildPeriodBreakdowns,
   computePortfolioSimulation,
@@ -293,5 +297,81 @@ describe('dashboardBasketSync helpers', () => {
     expect(weeklyStats.activeWeeks).toBe(2);
     expect(weeklyStats.profitableWeeks).toBe(2);
     expect(weeklyStats.profitableWeeksPct).toBe(100);
+  });
+
+  it('materializeZoneLockForChart syncs global_override onto rules for chart execution while per_rule preserves rule models', () => {
+    const rawLock = buildKingsZoneLock(['M5 ▲ Origin(H4)'], 'fixed_2r', 1000)!;
+    const withRulesLock = {
+      ...rawLock,
+      rules: [
+        {
+          id: 'r1',
+          allowedTfs: ['M5'],
+          allowedHours: [8],
+          side: 'ALL' as const,
+          selectedZoneKeys: ['M5 ▲ Origin(H4)'],
+          grouping: 'exact' as const,
+          slMode: 'fixed_pips' as const,
+          exitModel: 'fixed_1r' as const,
+        },
+      ],
+    };
+
+    const perRule = materializeZoneLockForChart(withRulesLock, 'per_rule', 'pure_atr', 'fixed_4r');
+    expect(perRule.rules?.[0].slMode).toBe('fixed_pips');
+    expect(perRule.rules?.[0].exitModel).toBe('fixed_1r');
+
+    const globalOver = materializeZoneLockForChart(withRulesLock, 'global_override', 'pure_atr', 'fixed_4r');
+    expect(globalOver.exitModel).toBe('fixed_4r');
+    expect(globalOver.rules?.[0].slMode).toBe('pure_atr');
+    expect(globalOver.rules?.[0].exitModel).toBe('fixed_4r');
+  });
+
+  it('buildKingsZoneLock turns pickedKingKeys into a real executable ZoneLockSettings', () => {
+    expect(buildKingsZoneLock([], 'fixed_2r', 1000)).toBeNull();
+    const lock = buildKingsZoneLock(['M5 ▲ Origin(H4)', 'M1 ▼ Swap1[Flag]'], 'fixed_3r', 2000)!;
+    expect(lock).not.toBeNull();
+    expect(lock.allowedTfs.sort()).toEqual(['M1', 'M5']);
+    expect(lock.selectedZoneKeys).toEqual(['M5 ▲ Origin(H4)', 'M1 ▼ Swap1[Flag]']);
+    expect(lock.grouping).toBe('exact');
+    expect(lock.exitModel).toBe('fixed_3r');
+  });
+
+  it('buildScenarioSettingsPatch skips backtest display overrides and round-trips enabledAntiSlFilters', () => {
+    const btSettings = buildBacktestSettings(DEFAULT_FLAGPRO_SETTINGS);
+    const patch = buildScenarioSettingsPatch({
+      activeSettings: btSettings,
+      scopeMode: 'raw_unfiltered',
+      pickedKingKeys: [],
+      analyzerFilter: null,
+      slModeOverride: 'atr_buffer',
+      exitModel: 'fixed_2r',
+      sourceLabel: 'BT Scenario',
+      isBacktestSnapshot: true,
+      enabledAntiSlFilters: new Set(['night', 'friction']),
+    });
+    expect(patch.smartDisplayMode).toBeUndefined();
+    expect(patch.enableReactionRadar).toBeUndefined();
+    expect(patch.timeframes).toBeUndefined();
+    expect(patch.filterNightHours).toBe(true);
+    expect(patch.filterLowRewardVsFriction).toBe(true);
+    expect(patch.filterPreLondonHunt).toBe(false);
+
+    const sc: SavedDashboardScenario = {
+      id: 'sc_filters',
+      name: 'Filtered',
+      description: '',
+      settingsPatch: patch,
+      metricsSummary: { trades: 0, winRate: 0, profitFactor: 0, netMoney: 0, maxDdPct: 0 },
+      createdAtMs: 1,
+    };
+    const hydrated = extractDashboardBasketFromScenario(sc);
+    expect(Array.from(hydrated.enabledAntiSlFilters).sort()).toEqual(['friction', 'night']);
+  });
+
+  it('shouldAcceptSyncedSnapshot rejects foreign symbols once a symbol is selected', () => {
+    expect(shouldAcceptSyncedSnapshot('', 'EURUSD')).toBe(true);
+    expect(shouldAcceptSyncedSnapshot('XAUUSD', 'XAUUSD')).toBe(true);
+    expect(shouldAcceptSyncedSnapshot('XAUUSD', 'EURUSD')).toBe(false);
   });
 });

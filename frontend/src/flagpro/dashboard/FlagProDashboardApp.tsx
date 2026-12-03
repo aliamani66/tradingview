@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import {
   backtestApi,
@@ -103,13 +103,20 @@ function filterFromBasketRules(rules: ZoneFilterRule[]): AnalyzerDashboardFilter
   };
 }
 
-function loadInitialBasketState(): {
+function basketStorageKey(symbol?: string): string {
+  const sym = (symbol || '').trim().toUpperCase();
+  return sym ? `${LS_DASHBOARD_BASKET_KEY}_${sym}` : LS_DASHBOARD_BASKET_KEY;
+}
+
+function loadInitialBasketState(symbol?: string): {
   basketRules: ZoneFilterRule[];
   zoneSources: Record<string, ZoneSourceTag[]>;
   basketOverrideMode: BasketOverrideMode;
 } {
   try {
-    const raw = localStorage.getItem(LS_DASHBOARD_BASKET_KEY);
+    const raw =
+      (symbol ? localStorage.getItem(basketStorageKey(symbol)) : null) ??
+      localStorage.getItem(LS_DASHBOARD_BASKET_KEY);
     if (!raw) return { basketRules: [], zoneSources: {}, basketOverrideMode: 'per_rule' };
     const parsed = JSON.parse(raw);
     const rules = Array.isArray(parsed?.basketRules)
@@ -127,14 +134,77 @@ function loadInitialBasketState(): {
   }
 }
 
-function persistBasketState(state: {
-  basketRules: ZoneFilterRule[];
-  zoneSources: Record<string, ZoneSourceTag[]>;
-  basketOverrideMode: BasketOverrideMode;
-}): void {
+function persistBasketState(
+  state: {
+    basketRules: ZoneFilterRule[];
+    zoneSources: Record<string, ZoneSourceTag[]>;
+    basketOverrideMode: BasketOverrideMode;
+  },
+  symbol?: string
+): void {
   try {
-    localStorage.setItem(LS_DASHBOARD_BASKET_KEY, JSON.stringify(state));
+    const json = JSON.stringify(state);
+    localStorage.setItem(basketStorageKey(symbol), json);
+    if (!symbol) localStorage.setItem(LS_DASHBOARD_BASKET_KEY, json);
   } catch {}
+}
+
+export function shouldAcceptSyncedSnapshot(
+  currentSelectedSymbol: string,
+  incomingSymbol: string
+): boolean {
+  if (!currentSelectedSymbol) return true;
+  return currentSelectedSymbol === incomingSymbol;
+}
+
+export function materializeZoneLockForChart(
+  lock: ZoneLockSettings,
+  basketOverrideMode: BasketOverrideMode,
+  slModeOverride: StopLossMode,
+  exitModel: ExitStrategyModel
+): ZoneLockSettings {
+  if (basketOverrideMode !== 'global_override') return lock;
+  return {
+    ...lock,
+    exitModel,
+    ...(lock.rules && lock.rules.length > 0
+      ? {
+          rules: lock.rules.map((r) => ({
+            ...r,
+            slMode: slModeOverride,
+            exitModel,
+          })),
+        }
+      : {}),
+  };
+}
+
+const KNOWN_TF_TAGS_ALL = ['W1', 'D1', 'H4', 'H1', 'M15', 'M5', 'M1'];
+
+export function buildKingsZoneLock(
+  pickedKingKeys: string[],
+  exitModel: ExitStrategyModel,
+  nowMs: number
+): ZoneLockSettings | null {
+  if (pickedKingKeys.length === 0) return null;
+  const tfSet = new Set<string>();
+  for (const k of pickedKingKeys) {
+    const head = k.trim().split(/[\s|]/)[0]?.toUpperCase();
+    if (head && KNOWN_TF_TAGS_ALL.includes(head)) tfSet.add(head);
+  }
+  const allowedTfs = tfSet.size > 0 ? Array.from(tfSet) : ['M5', 'M15', 'M1'];
+  return buildZoneLockFromSelection({
+    filter: {
+      allowedTfs,
+      allowedHours: Array.from({ length: 24 }, (_, i) => i),
+      side: 'ALL',
+      selectedZoneKeys: [...pickedKingKeys],
+      grouping: 'exact',
+    },
+    exitModel,
+    nowMs,
+    sourceLabel: 'سلاطین منتخب',
+  });
 }
 
 export function resolveActiveSetupPool(params: {
@@ -170,6 +240,9 @@ export function buildScenarioSettingsPatch(params: {
   slModeOverride: StopLossMode;
   exitModel: ExitStrategyModel;
   sourceLabel?: string;
+  isBacktestSnapshot?: boolean;
+  basketOverrideMode?: BasketOverrideMode;
+  enabledAntiSlFilters?: Set<AntiSlFilterId>;
 }): Partial<FlagProSettings> {
   const {
     activeSettings,
@@ -179,8 +252,11 @@ export function buildScenarioSettingsPatch(params: {
     slModeOverride,
     exitModel,
     sourceLabel,
+    isBacktestSnapshot = false,
+    basketOverrideMode = 'per_rule',
+    enabledAntiSlFilters,
   } = params;
-  const builtLock = analyzerFilter
+  const rawLock = analyzerFilter
     ? buildZoneLockFromSelection({
         filter: analyzerFilter,
         exitModel,
@@ -192,8 +268,39 @@ export function buildScenarioSettingsPatch(params: {
             : 'سناریوی داشبورد'),
       })
     : null;
+  const builtLock = rawLock
+    ? materializeZoneLockForChart(rawLock, basketOverrideMode, slModeOverride, exitModel)
+    : null;
+
+  const basePatch: Partial<FlagProSettings> = isBacktestSnapshot
+    ? {
+        slFixedPips: activeSettings.slFixedPips,
+        slAtrPeriod: activeSettings.slAtrPeriod,
+        slAtrMultiplier: activeSettings.slAtrMultiplier,
+        slBoxPercent: activeSettings.slBoxPercent,
+        slMinPips: activeSettings.slMinPips,
+        slMaxPips: activeSettings.slMaxPips,
+        limitExpirationBars: activeSettings.limitExpirationBars,
+        brokerCommissionPerLot: activeSettings.brokerCommissionPerLot,
+        estimatedSpreadPips: activeSettings.estimatedSpreadPips,
+        minNetProfitRatioTP1: activeSettings.minNetProfitRatioTP1,
+      }
+    : { ...activeSettings };
+
+  const antiSlPatch: Partial<FlagProSettings> = enabledAntiSlFilters
+    ? {
+        filterNightHours: enabledAntiSlFilters.has('night'),
+        filterPreLondonHunt: enabledAntiSlFilters.has('pre_london'),
+        filterToxicPatterns: enabledAntiSlFilters.has('toxic'),
+        filterSingleLS: enabledAntiSlFilters.has('single_ls'),
+        filterPureFlags: enabledAntiSlFilters.has('pure_flag'),
+        filterLowRewardVsFriction: enabledAntiSlFilters.has('friction'),
+      }
+    : {};
+
   return {
-    ...activeSettings,
+    ...basePatch,
+    ...antiSlPatch,
     slMode: slModeOverride,
     exitModel,
     zoneLock: analyzerFilter ? builtLock : (activeSettings.zoneLock ?? null),
@@ -213,8 +320,17 @@ export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): 
   analyzerFilter: AnalyzerDashboardFilter | null;
   basketRules: ZoneFilterRule[];
   tablesUseActiveFilter: boolean;
+  enabledAntiSlFilters: Set<AntiSlFilterId>;
 } {
   const patch = sc.settingsPatch ?? {};
+  const enabledAntiSlFilters = new Set<AntiSlFilterId>();
+  if (patch.filterNightHours) enabledAntiSlFilters.add('night');
+  if (patch.filterPreLondonHunt) enabledAntiSlFilters.add('pre_london');
+  if (patch.filterToxicPatterns) enabledAntiSlFilters.add('toxic');
+  if (patch.filterSingleLS) enabledAntiSlFilters.add('single_ls');
+  if (patch.filterPureFlags) enabledAntiSlFilters.add('pure_flag');
+  if (patch.filterLowRewardVsFriction) enabledAntiSlFilters.add('friction');
+
   const normalizedLock = normalizeZoneLock(patch.zoneLock);
   const slModeOverride =
     patch.slMode && STOP_LOSS_MODES_ORDER.includes(patch.slMode) ? patch.slMode : undefined;
@@ -232,6 +348,7 @@ export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): 
       analyzerFilter: null,
       basketRules: [],
       tablesUseActiveFilter: false,
+      enabledAntiSlFilters,
     };
   }
   const rules = extractZoneLockRules(normalizedLock).map((r) => ({
@@ -254,6 +371,7 @@ export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): 
     analyzerFilter,
     basketRules: rules,
     tablesUseActiveFilter: true,
+    enabledAntiSlFilters,
   };
 }
 
@@ -375,7 +493,9 @@ export const FlagProDashboardApp: React.FC = () => {
   const [dataSource, setDataSourceState] = useState<DashboardSource>(
     loadInitialDashboardSource
   );
-  const initialBasket = useMemo(() => loadInitialBasketState(), []);
+  const initialBasket = useMemo(() => loadInitialBasketState(initialSymbol), []);
+  const selectedSymbolRef = useRef<string>(initialSymbol);
+  selectedSymbolRef.current = selectedSymbol;
   const [minSample, setMinSample] = useState<number>(30);
   const [basketRules, setBasketRulesState] = useState<ZoneFilterRule[]>(initialBasket.basketRules);
   const [zoneSources, setZoneSourcesState] = useState<Record<string, ZoneSourceTag[]>>(
@@ -398,8 +518,8 @@ export const FlagProDashboardApp: React.FC = () => {
   const [autoSmartPaused, setAutoSmartPaused] = useState<boolean>(false);
 
   useEffect(() => {
-    persistBasketState({ basketRules, zoneSources, basketOverrideMode });
-  }, [basketRules, zoneSources, basketOverrideMode]);
+    persistBasketState({ basketRules, zoneSources, basketOverrideMode }, selectedSymbol);
+  }, [basketRules, zoneSources, basketOverrideMode, selectedSymbol]);
 
   const setBasketRules = (next: ZoneFilterRule[]) => setBasketRulesState(next);
   const setZoneSources = (next: Record<string, ZoneSourceTag[]>) => setZoneSourcesState(next);
@@ -586,12 +706,15 @@ export const FlagProDashboardApp: React.FC = () => {
     const unsub = subscribeFlagProSync((msg) => {
       if (dataSource.kind === 'run') return;
       if (msg.type === 'snapshot_updated' && msg.snapshot) {
-        setSnapshot(msg.snapshot);
-        setSelectedSymbol(msg.snapshot.symbol);
-        setSyncPulseAt(Date.now());
         fetchFlagProSymbols()
           .then((list) => setStoredSymbols(list))
           .catch(() => {});
+        if (!shouldAcceptSyncedSnapshot(selectedSymbolRef.current, msg.snapshot.symbol)) {
+          return;
+        }
+        setSnapshot(msg.snapshot);
+        setSelectedSymbol(msg.snapshot.symbol);
+        setSyncPulseAt(Date.now());
       }
     });
     return unsub;
@@ -814,19 +937,21 @@ export const FlagProDashboardApp: React.FC = () => {
     notify(`بهینه‌ساز هوشمند ${winners.length} الگوی برتر سودده را انتخاب کرد.`);
   };
 
-  const handlePushPickedKingsToChart = () => {
+  const handlePushPickedKingsToChart = async () => {
     if (pickedKingKeys.length === 0) {
       notify('ابتدا حداقل یک الگو را از جدول سلاطین تیک بزنید.');
       return;
     }
+    const kingsLock = buildKingsZoneLock(pickedKingKeys, exitModel, Date.now());
     sendDashboardCommandToChart({
       type: 'apply_settings_to_chart',
       settingsPatch: {
         onlyTradeKings: true,
         allowedKingsCsv: formatPickedKingsCsv(pickedKingKeys),
+        ...(kingsLock ? { zoneLock: kingsLock, exitModel, slMode: slModeOverride } : {}),
       },
     });
-    notify('لیست الگوهای منتخب مستقیماً روی چارت زنده اعمال شد.');
+    notify(`الگوهای تیک‌خورده (${pickedKingKeys.length}) روی قفل نواحی چارت زنده اعمال شد.`);
   };
 
   const handleManualSlModeChange = (nextSl: StopLossMode) => {
@@ -844,12 +969,22 @@ export const FlagProDashboardApp: React.FC = () => {
   };
 
   const handleApplyZoneLockToChart = async (lock: ZoneLockSettings) => {
+    const materializedLock = materializeZoneLockForChart(
+      lock,
+      basketOverrideMode,
+      slModeOverride,
+      exitModel
+    );
     let uniformSlMode: StopLossMode | undefined;
     if (basketOverrideMode === 'global_override') {
       uniformSlMode = slModeOverride;
-    } else if (lock.rules && lock.rules.length > 0) {
+    } else if (materializedLock.rules && materializedLock.rules.length > 0) {
       const ruleSlModes = Array.from(
-        new Set(lock.rules.map((r) => r.slMode).filter((m): m is StopLossMode => Boolean(m)))
+        new Set(
+          materializedLock.rules
+            .map((r) => r.slMode)
+            .filter((m): m is StopLossMode => Boolean(m))
+        )
       );
       if (ruleSlModes.length === 1) uniformSlMode = ruleSlModes[0];
     } else {
@@ -859,18 +994,22 @@ export const FlagProDashboardApp: React.FC = () => {
     sendDashboardCommandToChart({
       type: 'apply_settings_to_chart',
       settingsPatch: {
-        zoneLock: lock,
+        zoneLock: materializedLock,
         exitModel,
         ...(uniformSlMode ? { slMode: uniformSlMode } : {}),
       },
     });
     const chartOpen = await isChartTabOpen(180);
     const sideFa =
-      lock.side === 'ALL' ? 'خرید و فروش' : lock.side === 'BUY' ? 'فقط خرید' : 'فقط فروش';
+      materializedLock.side === 'ALL'
+        ? 'خرید و فروش'
+        : materializedLock.side === 'BUY'
+        ? 'فقط خرید'
+        : 'فقط فروش';
     notify(
       chartOpen
-        ? `قفل نواحی روی اندیکاتور اعمال شد: ${lock.selectedZoneKeys.length || 'همه'} ناحیه · ${lock.allowedTfs.join('، ')} · ${lock.allowedHours.length} ساعت · ${sideFa}`
-        : `قفل نواحی ذخیره شد و با باز کردن یا فوکوس چارت خودکار اعمال می‌شود (${lock.allowedTfs.join('، ')} · ${sideFa}).`
+        ? `قفل نواحی روی اندیکاتور اعمال شد: ${materializedLock.selectedZoneKeys.length || 'همه'} ناحیه · ${materializedLock.allowedTfs.join('، ')} · ${materializedLock.allowedHours.length} ساعت · ${sideFa}`
+        : `قفل نواحی ذخیره شد و با باز کردن یا فوکوس چارت خودکار اعمال می‌شود (${materializedLock.allowedTfs.join('، ')} · ${sideFa}).`
     );
   };
 
@@ -887,6 +1026,9 @@ export const FlagProDashboardApp: React.FC = () => {
       slModeOverride,
       exitModel,
       sourceLabel: title,
+      isBacktestSnapshot: isRunSource,
+      basketOverrideMode,
+      enabledAntiSlFilters,
     });
     const item: SavedDashboardScenario = {
       id: `sc_${Date.now()}`,
@@ -1008,7 +1150,15 @@ export const FlagProDashboardApp: React.FC = () => {
           storedSymbols={storedSymbols}
           selectedSymbol={selectedSymbol}
           onSelectSymbol={(nextSym) => {
-            if (nextSym !== selectedSymbol) setAutoSmartPaused(false);
+            if (nextSym !== selectedSymbol) {
+              setAutoSmartPaused(false);
+              const symBasket = loadInitialBasketState(nextSym);
+              setBasketRulesState(symBasket.basketRules);
+              setZoneSourcesState(symBasket.zoneSources);
+              setBasketOverrideModeState(symBasket.basketOverrideMode);
+              setAnalyzerFilter(filterFromBasketRules(symBasket.basketRules));
+              setTablesUseActiveFilter(symBasket.basketRules.length > 0);
+            }
             setSelectedSymbol(nextSym);
             void reloadFromDatabase(nextSym);
           }}
@@ -1145,6 +1295,7 @@ export const FlagProDashboardApp: React.FC = () => {
               const hydrated = extractDashboardBasketFromScenario(sc);
               if (hydrated.slModeOverride) setSlModeOverride(hydrated.slModeOverride);
               if (hydrated.exitModel) setExitModel(hydrated.exitModel);
+              updateAntiSlFilters(hydrated.enabledAntiSlFilters);
               setBasketRulesState(hydrated.basketRules);
               setBasketOverrideModeState('per_rule');
               const hydratedSources: Record<string, ZoneSourceTag[]> = {};
@@ -1238,11 +1389,31 @@ export const FlagProDashboardApp: React.FC = () => {
             scaleOutRows={scaleOutRows}
             slBattle={slBattle}
             onApplySlModeToChart={(mode, title) => {
+              handleManualSlModeChange(mode);
+              const activeLock = analyzerFilter
+                ? buildZoneLockFromSelection({
+                    filter: analyzerFilter,
+                    exitModel,
+                    nowMs: Date.now(),
+                  })
+                : null;
               sendDashboardCommandToChart({
                 type: 'apply_settings_to_chart',
-                settingsPatch: { slMode: mode },
+                settingsPatch: {
+                  slMode: mode,
+                  ...(activeLock
+                    ? {
+                        zoneLock: materializeZoneLockForChart(
+                          activeLock,
+                          'global_override',
+                          mode,
+                          exitModel
+                        ),
+                      }
+                    : {}),
+                },
               });
-              notify(`مدل استاپ «${title}» روی چارت فعال شد.`);
+              notify(`مدل استاپ «${title}» روی چارت و داشبورد فعال شد.`);
             }}
             slSortState={tableSorts.sl}
             onToggleSlSort={(k) => toggleTblSort('sl', k)}

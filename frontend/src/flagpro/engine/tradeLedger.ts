@@ -55,8 +55,29 @@ const DISPLAY_ONLY_SETTINGS: Array<keyof FlagProSettings> = [
   'showBoxLabels',
   'labelFormat',
   'showChartZigZag',
+  'showStructureLabels',
+  'showIndepPivotMarkers',
+  'showIndepPivotLabels',
+  'zigZagBullColor',
+  'zigZagBearColor',
+  'indepHighColor',
+  'indepLowColor',
+  'lsBullColor',
+  'lsBearColor',
+  'oInnerBullColor',
+  'oInnerBearColor',
+  'rsBullColor',
+  'rsBearColor',
+  'comboBullColor',
+  'comboBearColor',
+  'dpBullColor',
+  'dpBearColor',
+  'swapBullColor',
+  'swapBearColor',
+  'enableOriginLines',
+  'originLowColor',
+  'originHighColor',
   'smartDisplayMode',
-  'enableProximityRadar',
 ];
 
 /**
@@ -131,9 +152,7 @@ function resolveLedgerEntryTrade(
     settings.exitModel
   );
   const targetSlMode =
-    spec === null
-      ? recordedSlMode
-      : keepOnLockChange && !spec.rule?.slMode
+    spec === null || keepOnLockChange
       ? recordedSlMode
       : spec.slMode;
   const targetExitModel = spec ? spec.exitModel : settings.exitModel;
@@ -250,8 +269,18 @@ export function applyTradeLedger(params: {
     const box = boxById.get(fresh.boxId) ?? null;
     const entry = ledger.entries.get(key);
     if (!entry) {
+      const initSpec = resolveTradeExecutionSpec(
+        fresh,
+        settings.zoneLock,
+        settings.slMode,
+        settings.exitModel
+      );
+      const recordedTrade =
+        initSpec && !fresh.appliedSlMode
+          ? { ...fresh, appliedSlMode: initSpec.slMode }
+          : fresh;
       ledger.entries.set(key, {
-        trade: fresh,
+        trade: recordedTrade,
         box: box ? { ...box } : null,
         boxKey: box ? boxKeyOf(box) : '',
         active: activeIds.has(fresh.id),

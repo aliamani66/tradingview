@@ -13,6 +13,7 @@ import {
   FlagProComputedSnapshot,
   SimulatedTradeSetup,
   SingleSlModeOutcome,
+  ZoneLockSettings,
 } from '../types';
 import { makeSyntheticTrendWithFlags } from './fixtures/legacyPipelines';
 
@@ -318,7 +319,7 @@ describe('trade ledger', () => {
       });
 
     /** What the pipeline returns while the lock is on: the lock drops outside trades from `trades` only */
-    const lockedSnapshot = (nowMs: number, boxes: FlagBoxItem[], evaluated: SimulatedTradeSetup[], lock: typeof lockM5 | null) => ({
+    const lockedSnapshot = (nowMs: number, boxes: FlagBoxItem[], evaluated: SimulatedTradeSetup[], lock: ZoneLockSettings | null) => ({
       ...snapshot(nowMs, boxes, evaluated),
       trades: evaluated.filter((t) => !lock || lock.allowedTfs.includes(t.tfTag)),
     });
@@ -418,14 +419,55 @@ describe('trade ledger', () => {
       const out = runWith(ledger, snapshot(T + 7 * MIN, [], []), { ...settings, slMode: 'pure_atr' });
       expect(out.trades).toHaveLength(0);
     });
+
+    it('keep: recorded trades keep their entered slMode even when a newly applied lock rule specifies rule.slMode', () => {
+      const keep = { ...settings, zoneLockApplyMode: 'keep' as const };
+      const ledger = createTradeLedger();
+      runWith(ledger, snapshot(T + 6 * MIN, [box('a')], [a()]), keep);
+
+      const ruleWithPureAtr: ZoneLockSettings = {
+        ...lockM5,
+        allowedTfs: ['M5', 'M1'],
+        rules: [
+          {
+            id: 'r-new',
+            allowedTfs: ['M5', 'M1'],
+            allowedHours: Array.from({ length: 24 }, (_, i) => i),
+            side: 'ALL',
+            selectedZoneKeys: [],
+            grouping: 'exact',
+            slMode: 'pure_atr',
+            exitModel: 'fixed_2r',
+          },
+        ],
+      };
+      const atrOpen = a().slModes.atr_buffer;
+      const pureLoss: SingleSlModeOutcome = {
+        ...atrOpen, mode: 'pure_atr', slPrice: 100.6, riskPrice: 0.4, riskPips: 4,
+        isClosed: true, exitTimeMs: T + 6 * MIN, exitPrice: 100.6, standardR: -1, scaleOutAvgR: -1, outcomeLabel: 'Loss_SL',
+      };
+      const freshA = trade('a', {
+        slPrice: 100.6, risk: 0.4, riskPips: 4, isClosed: true, exitTimeMs: T + 6 * MIN, realizedR: -1, scaleOutAvgR: -1,
+        slModes: { atr_buffer: atrOpen, pure_atr: pureLoss } as SimulatedTradeSetup['slModes'],
+      });
+      const out = runWith(ledger, lockedSnapshot(T + 7 * MIN, [box('a')], [freshA], ruleWithPureAtr), {
+        ...keep,
+        zoneLock: ruleWithPureAtr,
+        slMode: 'pure_atr',
+      });
+      expect(out.trades[0].slPrice).toBe(100);
+      expect(out.trades[0].appliedSlMode).toBe('atr_buffer');
+    });
   });
 
-  it('display-only settings do not change the scope', () => {
+  it('display-only settings exclude enableProximityRadar and include pure chart colors/markers', () => {
     const a = tradeLedgerScopeKey('XAUUSD', '1m', settings, false);
-    const b = tradeLedgerScopeKey('XAUUSD', '1m', { ...settings, autoDrawTrades: !settings.autoDrawTrades, boxFillOpacity: 0.5 }, false);
+    const b = tradeLedgerScopeKey('XAUUSD', '1m', { ...settings, autoDrawTrades: !settings.autoDrawTrades, boxFillOpacity: 0.5, indepHighColor: '#123456', enableOriginLines: !settings.enableOriginLines }, false);
     const c = tradeLedgerScopeKey('XAUUSD', '1m', { ...settings, slMode: settings.slMode === 'fixed_pips' ? 'pure_atr' : 'fixed_pips' }, false);
+    const d = tradeLedgerScopeKey('XAUUSD', '1m', { ...settings, enableProximityRadar: !settings.enableProximityRadar }, false);
     expect(a).toBe(b);
     expect(a).not.toBe(c);
+    expect(a).not.toBe(d);
   });
 
   it('rebuilds per-rule execution fields on runFlagProPipeline snapshots and re-evaluates maintained trades when exitModel changes in keep mode', () => {

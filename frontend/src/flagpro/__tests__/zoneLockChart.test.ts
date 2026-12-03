@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateTradeWithExitModel } from '../engine/exitModelEvaluator';
+import { selectSmartVisibleBoxes } from '../engine/smartProximityEngine';
 import { getRequiredTimeframes } from '../engine/mtfDataManager';
 import { runFlagProPipeline } from '../engine/pipeline';
 import { LEDGER_LOCK_PART_SEPARATOR, tradeLedgerScopeKey } from '../engine/tradeLedger';
@@ -273,5 +274,85 @@ describe('zone lock on the live chart', () => {
         expect(tr.rResult).toBe(expected.rResult);
       }
     }
+  });
+
+  it('selectSmartVisibleBoxes preserves entered locked boxes even when they exceed recentBoxesPerTf', () => {
+    const T0 = Date.UTC(2026, 5, 1, 8, 0, 0);
+    const candles = makeSyntheticTrendWithFlags(T0, 300_000, [
+      { target: 1990, bars: 5 },
+      { target: 2020, bars: 10 },
+    ]);
+    const mk = (idx: number, entered: boolean) => ({
+      id: `bx_${idx}`,
+      boxName: `M5_${idx}`,
+      tf: '5m' as const,
+      tfTag: 'M5',
+      swingIdx: idx,
+      t1Ms: T0 + idx * 60_000,
+      t2Ms: T0 + 10 * 60_000,
+      formationTimeMs: T0 + idx * 60_000,
+      confirmationTimeMs: T0 + idx * 60_000,
+      topPivotTimeMs: T0 + idx * 60_000,
+      bottomPivotTimeMs: T0 + idx * 60_000,
+      top: 2010,
+      bottom: 2005,
+      isMitigated: false,
+      baseColor: '#00e676',
+      baseWidth: 1,
+      baseStyle: 'solid' as const,
+      isBullish: true,
+      isPreIP: false,
+      isLSBull: false,
+      lsSourceTfTag: '',
+      targetIPTimeMs: 0,
+      targetIPIsHigh: false,
+      isBOFlag: false,
+      isRSBull: false,
+      rsTags: [],
+      isOInner: false,
+      isOInnerBull: false,
+      originSourceTfTag: '',
+      isSwap: false,
+      isSwapBull: false,
+      swapSourceRole: '',
+      conciseRoleTag: 'Flag-BU',
+      fullChainRoleTag: 'Flag-BU',
+      displayLabel: 'M5 ▲ Flag',
+      drawColor: '#00e676',
+      drawWidth: 1,
+      drawStyle: 'solid' as const,
+      isMacro: false,
+      hasTradeEntered: entered,
+      passesRoleFilter: true,
+    });
+    const oldEntered = mk(0, true);
+    const newer1 = mk(1, false);
+    const newer2 = mk(2, false);
+    const lock = {
+      allowedTfs: ['M5'],
+      allowedHours: Array.from({ length: 24 }, (_, i) => i),
+      side: 'ALL' as const,
+      selectedZoneKeys: [],
+      grouping: 'exact' as const,
+      exitModel: 'scale_out_be' as const,
+      appliedAtMs: 1,
+    };
+    const res = selectSmartVisibleBoxes({
+      activeBoxes: [oldEntered, newer1, newer2],
+      chartCandles: candles,
+      chartTf: '5',
+      settings: {
+        ...DEFAULT_FLAGPRO_SETTINGS,
+        smartDisplayMode: true,
+        recentBoxesPerTf: 1,
+        enableProximityRadar: false,
+        enableReactionRadar: false,
+        zoneLock: lock,
+      },
+      pointSize: 0.01,
+      pipSize: 0.1,
+      limitStartTimeMs: 0,
+    });
+    expect(res.visibleBoxes.some((b) => b.id === 'bx_0')).toBe(true);
   });
 });

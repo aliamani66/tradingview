@@ -88,7 +88,7 @@ export function describeZoneLockFa(
   fallbackExitModel: ExitStrategyModel = DEFAULT_FLAGPRO_SETTINGS.exitModel
 ): string[] {
   const effectiveExit = lock.exitModel ?? fallbackExitModel;
-  if (lock.rules && lock.rules.length > 1) {
+  if (lock.rules && lock.rules.length > 0) {
     const ruleLines = lock.rules.map((r, i) => {
       const zCnt = r.selectedZoneKeys.length === 0 ? 'همه نواحی' : `${r.selectedZoneKeys.length} ناحیه`;
       const tag = r.label ? `${r.label}` : `قانون ${i + 1}`;
@@ -183,12 +183,15 @@ export function buildZoneLockFromRules(
   const tfSet = new Set<string>();
   const hrSet = new Set<number>();
   const zoneSet = new Set<string>();
+  const hasAllZonesRule = valid.some((r) => r.selectedZoneKeys.length === 0);
   let side: ZoneLockSettings['side'] = valid[0].side;
   for (let i = 0; i < valid.length; i++) {
     const r = valid[i];
     for (const tf of r.allowedTfs) tfSet.add(tf);
     for (const h of r.allowedHours) hrSet.add(h);
-    for (const z of r.selectedZoneKeys) zoneSet.add(z);
+    if (!hasAllZonesRule) {
+      for (const z of r.selectedZoneKeys) zoneSet.add(z);
+    }
     if (i > 0 && r.side !== side) side = 'ALL';
   }
   const sourceLabel =

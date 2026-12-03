@@ -252,5 +252,30 @@ describe('indicator direct zone-lock rules editor helpers', () => {
     expect(model.rules).toHaveLength(1);
     expect(model.rules[0].slLabel).toContain('SL');
     expect(model.rules[0].exitLabel).toBe(EXIT_MODEL_SHORT_LABELS.fixed_2r);
+    // Single-rule describeZoneLockFa also displays the rule label and per-rule SL mode
+    expect(model.lines[0]).toContain('استراتژی ۱');
+    expect(model.lines[0]).toContain('SL:');
+  });
+
+  it('buildZoneLockFromRules leaves top-level selectedZoneKeys empty when any rule allows all zones', () => {
+    const rSpecific: ZoneFilterRule = {
+      id: 'r-spec',
+      allowedTfs: ['M5'],
+      allowedHours: [8],
+      side: 'BUY',
+      selectedZoneKeys: ['M5 ▲ Origin(H4)'],
+      grouping: 'exact',
+    };
+    const rAll: ZoneFilterRule = {
+      id: 'r-all',
+      allowedTfs: ['M1'],
+      allowedHours: [14],
+      side: 'SELL',
+      selectedZoneKeys: [],
+      grouping: 'exact',
+    };
+    const l1 = upsertZoneLockRule(null, rSpecific, 1000);
+    const l2 = upsertZoneLockRule(l1, rAll, 2000)!;
+    expect(l2.selectedZoneKeys).toEqual([]);
   });
 });

@@ -576,6 +576,15 @@ export function selectSmartVisibleBoxes(params: {
     selectedIds.add(focusedBoxId);
   }
 
+  // Window E: Always retain locked boxes that have an entered trade so traded zones stay visible on the chart
+  if (hasZoneLock) {
+    for (const b of eligiblePool) {
+      if (b.hasTradeEntered) {
+        selectedIds.add(b.id);
+      }
+    }
+  }
+
   let proximityRadarCount = 0;
   let reactedRadarCount = 0;
   let ipSourceCount = 0;

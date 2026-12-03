@@ -72,13 +72,18 @@ export const ZoneLockRulesCard: React.FC<ZoneLockRulesCardProps> = ({
 
   const availableChoices = useMemo(() => {
     if (!draft) return [];
-    return collectAvailableBoxChoices({
+    const choices = collectAvailableBoxChoices({
       boxes,
       evaluatedTrades,
       allowedTfs: draft.allowedTfs,
       side: draft.side,
       grouping: draft.grouping,
     });
+    const present = new Set(choices.map((c) => c.key));
+    const preserved = draft.selectedZoneKeys
+      .filter((k) => !present.has(k))
+      .map((key) => ({ key, count: 0, tradeCount: 0 }));
+    return preserved.length > 0 ? [...preserved, ...choices] : choices;
   }, [draft, boxes, evaluatedTrades]);
 
   const startNewRule = () => {
@@ -298,8 +303,8 @@ export const ZoneLockRulesCard: React.FC<ZoneLockRulesCardProps> = ({
 
             <div className="max-h-28 overflow-y-auto flex flex-wrap gap-1 p-1 rounded bg-[#131722] border border-[#2a2e39]">
               {availableChoices.length === 0 ? (
-                <span className="text-[9.5px] text-[#787b86] p-1">
-                  باکسی برای این فیلتر یافت نشد (در حالت فعلی همهٔ باکس‌های تایم‌فریم مجاز می‌شوند).
+                <span className="text-[9.5px] text-[#787b86] p-1 leading-relaxed">
+                  باکس محاسبه‌شده‌ای برای این تایم‌فریم روی چارت باز نیست (باکس‌ها پس از ذخیره قانون خودکار محاسبه می‌شوند، یا از حالت «نقش باکس» / «تایم + نقش» انتخاب کنید).
                 </span>
               ) : (
                 availableChoices.map((c) => {
