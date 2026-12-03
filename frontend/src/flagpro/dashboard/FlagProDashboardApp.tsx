@@ -7,6 +7,7 @@ import {
 import { BacktestTrade } from '../backtest/tradePass';
 import { formatPickedKingsCsv } from '../engine/tradeFilters';
 import { buildFlagProTradesCsv } from '../engine/tradeSimulator';
+import { tradeMatchesZoneFilter } from '../engine/zoneLock';
 import {
   deleteScenarioFromDb,
   fetchFlagProSnapshotFromDb,
@@ -65,8 +66,6 @@ import { formatEquityDateTime, getEquityTimeSpan } from './equityDateAxis';
 import { buildMouthDpTable } from './mouthDpTable';
 import {
   buildNodeTypeTable,
-  nodeGroupKeyOf,
-  nodeTypeKeyOf,
   splitTimeMs,
 } from './nodeTypeTable';
 import { TableSortState } from './tableSort';
@@ -334,23 +333,7 @@ export const FlagProDashboardApp: React.FC = () => {
     }
 
     if (analyzerFilter) {
-      const tfSet = new Set(analyzerFilter.allowedTfs);
-      const hrSet = new Set(analyzerFilter.allowedHours);
-      const keySet = new Set(analyzerFilter.selectedZoneKeys);
-
-      base = base.filter((t) => {
-        if (!tfSet.has(t.tfTag || 'M5')) return false;
-        if (analyzerFilter.side === 'BUY' && !t.isBuy) return false;
-        if (analyzerFilter.side === 'SELL' && t.isBuy) return false;
-        const hr = new Date(t.entryTimeMs).getUTCHours();
-        if (!hrSet.has(hr)) return false;
-        if (keySet.size > 0) {
-          const exactKey = nodeTypeKeyOf(t);
-          const grpKey = nodeGroupKeyOf(t, analyzerFilter.grouping);
-          if (!keySet.has(exactKey) && !keySet.has(grpKey)) return false;
-        }
-        return true;
-      });
+      base = base.filter((t) => tradeMatchesZoneFilter(t, analyzerFilter));
     }
 
     if (enabledAntiSlFilters.size > 0) {

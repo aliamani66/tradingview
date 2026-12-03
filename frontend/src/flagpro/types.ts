@@ -1,5 +1,21 @@
 import { Candle } from '../types/chart';
 import type { NodeIdentity } from './engine/nodeIdentity';
+import type { NodeGroupingMode } from './dashboard/nodeTypeTable';
+import type { ExitStrategyModel } from './dashboard/analyticsEngine';
+
+export interface ZoneFilterFields {
+  allowedTfs: string[]; // tfTag values, e.g. 'M5'
+  allowedHours: number[]; // 0..23, UTC hour of entry
+  side: 'ALL' | 'BUY' | 'SELL';
+  selectedZoneKeys: string[]; // empty = every zone matching TF/hour/side
+  grouping: NodeGroupingMode;
+}
+
+export interface ZoneLockSettings extends ZoneFilterFields {
+  exitModel: ExitStrategyModel; // stored and shown only
+  appliedAtMs: number;
+  sourceLabel?: string;
+}
 
 export type FlagProTimeframe = '1W' | '1D' | '4h' | '1h' | '15m' | '5m' | '1m';
 
@@ -591,6 +607,7 @@ export interface FlagProSettings {
   brokerCommissionPerLot: number;
   estimatedSpreadPips: number;
   minNetProfitRatioTP1: number;
+  zoneLock: ZoneLockSettings | null;
 }
 
 export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
@@ -770,6 +787,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   brokerCommissionPerLot: 6.0,
   estimatedSpreadPips: 0.8,
   minNetProfitRatioTP1: 1.0,
+  zoneLock: null,
 };
 
 export interface FlagProComputedSnapshot {

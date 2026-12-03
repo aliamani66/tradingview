@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { BacktestTrade } from '../backtest/tradePass';
+import { normalizeZoneLock } from '../engine/zoneLock';
 import {
   ALL_ROLES_VISIBLE,
   BoxRoleVisibility,
@@ -69,6 +70,7 @@ export function mergeLoadedSettings(raw: any): FlagProSettings {
       ...(raw.zigzag || {}),
     },
     timeframes: mergedTimeframes,
+    zoneLock: normalizeZoneLock(raw.zoneLock),
   };
 }
 

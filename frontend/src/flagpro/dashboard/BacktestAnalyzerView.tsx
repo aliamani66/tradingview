@@ -9,7 +9,11 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import { SimulatedTradeSetup, StopLossMode } from '../types';
+import {
+  SimulatedTradeSetup,
+  StopLossMode,
+  ZoneFilterFields,
+} from '../types';
 import {
   computePortfolioSimulation,
   DashboardMoneyConfig,
@@ -53,13 +57,7 @@ import {
   nodeTypeKeyOf,
 } from './nodeTypeTable';
 
-export interface AnalyzerDashboardFilter {
-  allowedTfs: string[];
-  allowedHours: number[];
-  side: 'ALL' | 'BUY' | 'SELL';
-  selectedZoneKeys: string[]; // empty = all zones matching TF/hour/side
-  grouping: NodeGroupingMode;
-}
+export type AnalyzerDashboardFilter = ZoneFilterFields;
 
 export interface BacktestAnalyzerViewProps {
   trades: EvaluatedMoneyTrade[];

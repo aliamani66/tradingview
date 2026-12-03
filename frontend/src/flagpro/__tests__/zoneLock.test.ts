@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_FLAGPRO_SETTINGS,
+  SimulatedTradeSetup,
+  ZoneFilterFields,
+  ZoneLockSettings,
+} from '../types';
+import {
+  normalizeZoneLock,
+  tradeAllowedByZoneLock,
+  tradeMatchesZoneFilter,
+} from '../engine/zoneLock';
+import { nodeGroupKeyOf } from '../dashboard/nodeTypeTable';
+import { useFlagProStore } from '../store/useFlagProStore';
+
+function setup(extra: Partial<SimulatedTradeSetup>): SimulatedTradeSetup {
+  return {
+    tfTag: 'M5',
+    isBuy: true,
+    entryTimeMs: Date.UTC(2026, 0, 5, 10, 30),
+    nodeTypeKey: 'M5 Origin(H4) BU',
+    conciseRole: 'Origin',
+    ...extra,
+  } as SimulatedTradeSetup;
+}
+
+const BASE_FILTER: ZoneFilterFields = {
+  allowedTfs: ['M5'],
+  allowedHours: [10],
+  side: 'ALL',
+  selectedZoneKeys: [],
+  grouping: 'exact',
+};
+
+const VALID_LOCK: ZoneLockSettings = {
+  ...BASE_FILTER,
+  exitModel: 'scale_25_tp1_75_tp2',
+  appliedAtMs: 1700000000000,
+  sourceLabel: 'test run',
+};
+
+describe('tradeMatchesZoneFilter', () => {
+  it('matches a trade that fits the base filter', () => {
+    expect(tradeMatchesZoneFilter(setup({}), BASE_FILTER)).toBe(true);
+  });
+
+  it('rejects a trade whose TF is not allowed', () => {
+    expect(
+      tradeMatchesZoneFilter(setup({}), { ...BASE_FILTER, allowedTfs: ['M15'] })
+    ).toBe(false);
+  });
+
+  it('rejects a trade whose entry hour is not allowed', () => {
+    expect(
+      tradeMatchesZoneFilter(setup({}), { ...BASE_FILTER, allowedHours: [11] })
+    ).toBe(false);
+  });
+
+  it('filters by side', () => {
+    expect(
+      tradeMatchesZoneFilter(setup({ isBuy: true }), { ...BASE_FILTER, side: 'SELL' })
+    ).toBe(false);
+    expect(
+      tradeMatchesZoneFilter(setup({ isBuy: true }), { ...BASE_FILTER, side: 'BUY' })
+    ).toBe(true);
+  });
+
+  it('matches the exact node type key when it is selected', () => {
+    expect(
+      tradeMatchesZoneFilter(setup({}), {
+        ...BASE_FILTER,
+        selectedZoneKeys: ['M5 Origin(H4) BU'],
+      })
+    ).toBe(true);
+    expect(
+      tradeMatchesZoneFilter(setup({}), {
+        ...BASE_FILTER,
+        selectedZoneKeys: ['M5 DP BU'],
+      })
+    ).toBe(false);
+  });
+
+  it('matches a grouped key when grouping is tf_role_family', () => {
+    const s = setup({});
+    expect(
+      tradeMatchesZoneFilter(s, {
+        ...BASE_FILTER,
+        grouping: 'tf_role_family',
+        selectedZoneKeys: [nodeGroupKeyOf(s, 'tf_role_family')],
+      })
+    ).toBe(true);
+  });
+
+  it('treats an empty tfTag as M5 like the dashboard always did', () => {
+    expect(tradeMatchesZoneFilter(setup({ tfTag: '' }), BASE_FILTER)).toBe(true);
+  });
+});
+
+describe('tradeAllowedByZoneLock', () => {
+  it('allows every trade when there is no lock', () => {
+    expect(tradeAllowedByZoneLock(setup({}), null)).toBe(true);
+    expect(tradeAllowedByZoneLock(setup({}), undefined)).toBe(true);
+  });
+
+  it('blocks a trade that the lock does not allow', () => {
+    expect(
+      tradeAllowedByZoneLock(setup({}), { ...VALID_LOCK, allowedTfs: ['H1'] })
+    ).toBe(false);
+  });
+});
+
+describe('normalizeZoneLock', () => {
+  it('returns null for anything that is not a complete lock object', () => {
+    expect(normalizeZoneLock(null)).toBeNull();
+    expect(normalizeZoneLock(undefined)).toBeNull();
+    expect(normalizeZoneLock('x')).toBeNull();
+    expect(normalizeZoneLock({})).toBeNull();
+    expect(normalizeZoneLock({ allowedTfs: 'M5' })).toBeNull();
+  });
+
+  it('returns a copy of a valid lock', () => {
+    const out = normalizeZoneLock(VALID_LOCK);
+    expect(out).toEqual(VALID_LOCK);
+    expect(out).not.toBe(VALID_LOCK);
+  });
+
+  it('rejects an unknown side', () => {
+    expect(normalizeZoneLock({ ...VALID_LOCK, side: 'UP' })).toBeNull();
+  });
+
+  it('rejects a lock without selectedZoneKeys', () => {
+    const { selectedZoneKeys: _omit, ...rest } = VALID_LOCK;
+    expect(normalizeZoneLock(rest)).toBeNull();
+  });
+});
+
+describe('zoneLock in FlagPro settings', () => {
+  it('defaults to null', () => {
+    expect(DEFAULT_FLAGPRO_SETTINGS.zoneLock).toBeNull();
+  });
+
+  it('is kept when valid and cleared when garbage is applied', () => {
+    const store = useFlagProStore.getState();
+    store.applyExternalSettingsPatch({ zoneLock: VALID_LOCK, slMode: 'pure_atr' });
+    const after = useFlagProStore.getState().settings;
+    expect(after.zoneLock).toEqual(VALID_LOCK);
+    expect(after.slMode).toBe('pure_atr');
+
+    useFlagProStore.getState().applyExternalSettingsPatch({
+      zoneLock: 'garbage' as never,
+    });
+    expect(useFlagProStore.getState().settings.zoneLock).toBeNull();
+  });
+});

@@ -1,0 +1,70 @@
+import {
+  SimulatedTradeSetup,
+  ZoneFilterFields,
+  ZoneLockSettings,
+} from '../types';
+import {
+  NodeGroupingMode,
+  nodeGroupKeyOf,
+  nodeTypeKeyOf,
+} from '../dashboard/nodeTypeTable';
+
+const SIDES = ['ALL', 'BUY', 'SELL'];
+const GROUPINGS: NodeGroupingMode[] = ['exact', 'role_family', 'tf_role_family'];
+
+// One rule for the dashboard filter and the chart lock, so they cannot drift.
+export function tradeMatchesZoneFilter(
+  setup: SimulatedTradeSetup,
+  filter: ZoneFilterFields
+): boolean {
+  if (!filter.allowedTfs.includes(setup.tfTag || 'M5')) return false;
+  if (filter.side === 'BUY' && !setup.isBuy) return false;
+  if (filter.side === 'SELL' && setup.isBuy) return false;
+  const hr = new Date(setup.entryTimeMs).getUTCHours();
+  if (!filter.allowedHours.includes(hr)) return false;
+  if (filter.selectedZoneKeys.length > 0) {
+    const exactKey = nodeTypeKeyOf(setup);
+    const grpKey = nodeGroupKeyOf(setup, filter.grouping);
+    if (!filter.selectedZoneKeys.includes(exactKey) && !filter.selectedZoneKeys.includes(grpKey)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function tradeAllowedByZoneLock(
+  setup: SimulatedTradeSetup,
+  lock: ZoneLockSettings | null | undefined
+): boolean {
+  if (!lock) return true;
+  return tradeMatchesZoneFilter(setup, lock);
+}
+
+// Settings come from localStorage or a patch, so anything malformed drops the lock.
+export function normalizeZoneLock(raw: unknown): ZoneLockSettings | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    !Array.isArray(r.allowedTfs) ||
+    !Array.isArray(r.allowedHours) ||
+    !Array.isArray(r.selectedZoneKeys) ||
+    typeof r.side !== 'string' ||
+    !SIDES.includes(r.side) ||
+    typeof r.grouping !== 'string' ||
+    !GROUPINGS.includes(r.grouping as NodeGroupingMode) ||
+    typeof r.exitModel !== 'string' ||
+    typeof r.appliedAtMs !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    allowedTfs: [...r.allowedTfs],
+    allowedHours: [...r.allowedHours],
+    side: r.side as ZoneLockSettings['side'],
+    selectedZoneKeys: [...r.selectedZoneKeys],
+    grouping: r.grouping as NodeGroupingMode,
+    exitModel: r.exitModel as ZoneLockSettings['exitModel'],
+    appliedAtMs: r.appliedAtMs,
+    ...(typeof r.sourceLabel === 'string' ? { sourceLabel: r.sourceLabel } : {}),
+  };
+}
