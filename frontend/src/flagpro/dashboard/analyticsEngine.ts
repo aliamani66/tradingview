@@ -1316,9 +1316,9 @@ const WEEK_MS = 604_800_000;
 
 /** 00:00 UTC of the Monday of the week that contains `ms`. */
 export function weekStartMsUtc(ms: number): number {
-  const d = new Date(ms);
-  const day = d.getUTCDay() || 7;
-  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - (day - 1));
+  // 1970-01-05 00:00 UTC is a Monday; plain integer arithmetic (no Date allocation: this runs once per trade).
+  const sinceMonday = (((ms - 345_600_000) % WEEK_MS) + WEEK_MS) % WEEK_MS;
+  return ms - sinceMonday;
 }
 
 export interface WeeklyStats {
