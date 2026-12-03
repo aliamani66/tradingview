@@ -266,6 +266,27 @@ describe('trade ledger', () => {
     expect(out.stats.openTrades).toBe(1);
   });
 
+  it('M-01/M-02: win, loss, break-even and an open trade in profit; netR is the closed scale-out R', () => {
+    const ids = ['w', 'l', 'be', 'op'];
+    const closed = (id: string, scaleOutAvgR: number, realizedR: number) =>
+      trade(id, { entryTimeMs: T + 5 * MIN + ids.indexOf(id) * 1000, isClosed: true, exitTimeMs: T + 6 * MIN, scaleOutAvgR, realizedR, hitTP: scaleOutAvgR > 0 ? 1 : 0 });
+    const trades = [
+      closed('w', 2.5, 10),
+      closed('l', -1, -1),
+      closed('be', 0, 1),
+      trade('op', { entryTimeMs: T + 5 * MIN + 3000, scaleOutAvgR: 1.2, realizedR: 1, hitTP: 1, tp1TimeMs: T + 6 * MIN }),
+    ];
+    const boxes = ['w', 'l', 'be', 'op'].map((id, i) => box(id, { topPivotTimeMs: T + 2 * MIN + i * 1000 }));
+    const out = run(createTradeLedger(), snapshot(T + 6 * MIN, boxes, trades), flat(0, 6, 101.5));
+
+    expect(out.stats.wins).toBe(1);
+    expect(out.stats.losses).toBe(1);
+    expect(out.stats.openTrades).toBe(1);
+    expect(out.stats.totalTrades).toBe(4);
+    expect(out.stats.winRate).toBe(50);
+    expect(out.stats.netR).toBe(1.5);
+  });
+
   it('display-only settings do not change the scope', () => {
     const a = tradeLedgerScopeKey('XAUUSD', '1m', settings, false);
     const b = tradeLedgerScopeKey('XAUUSD', '1m', { ...settings, autoDrawTrades: !settings.autoDrawTrades, boxFillOpacity: 0.5 }, false);

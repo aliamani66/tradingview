@@ -206,9 +206,23 @@ describe('dashboard dataSource conversion and backwards compatibility', () => {
     expect(stats.wins).toBe(1);
     expect(stats.losses).toBe(1);
     expect(stats.openTrades).toBe(1);
-    expect(stats.totalTrades).toBe(3);
+    expect(stats.totalTrades).toBe(4);
     expect(stats.winRate).toBe(50);
     expect(stats.netR).toBe(0.25);
+  });
+
+  it('M-01/M-02: an open trade in profit is neither win nor net R; netR uses scaleOutAvgR', () => {
+    const w = makeStoredTrade({ id: 'w', realizedR: 10, scaleOutAvgR: 2.5, isClosed: true, isOpen: false });
+    const l = makeStoredTrade({ id: 'l', realizedR: -1, scaleOutAvgR: -1, hitTP: 0, isClosed: true, isOpen: false });
+    const be = makeStoredTrade({ id: 'be', realizedR: 1, scaleOutAvgR: 0, isClosed: true, isOpen: false });
+    const op = makeStoredTrade({ id: 'op', realizedR: 1, scaleOutAvgR: 1.2, hitTP: 1, isClosed: false, isOpen: true });
+    const { stats } = runToSnapshot(makeRun([w, l, be, op]));
+    expect(stats.wins).toBe(1);
+    expect(stats.losses).toBe(1);
+    expect(stats.openTrades).toBe(1);
+    expect(stats.winRate).toBe(50);
+    expect(stats.netR).toBe(1.5);
+    expect(stats.totalTrades).toBe(4);
   });
 
   it('an old run without meta.settings, slModes or isOpen still converts', () => {

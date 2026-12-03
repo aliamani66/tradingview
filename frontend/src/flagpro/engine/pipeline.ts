@@ -31,6 +31,7 @@ import {
 } from './reactionEngine';
 import { selectSmartVisibleBoxes } from './smartProximityEngine';
 import { simulateFlagProTrades } from './tradeSimulator';
+import { summarizeTradeStats } from './tradeStatsSummary';
 import { buildAlternatingPivots } from './zigzagEngine';
 
 export function emptyFlagProSnapshot(
@@ -563,15 +564,7 @@ export function runFlagProPipeline(params: {
 
   const displayedIndepPivots = ipRegistry.getFilteredForDisplay();
 
-  const wins = activeTrades.filter((t) => t.scaleOutAvgR > 0 || t.realizedR > 0).length;
-  const losses = activeTrades.filter(
-    (t) => t.isClosed && t.scaleOutAvgR <= 0 && t.realizedR <= 0
-  ).length;
-  const openTrades = activeTrades.filter((t) => !t.isClosed && t.scaleOutAvgR <= 0).length;
-  const closedCount = wins + losses;
-  const winRate =
-    closedCount > 0 ? Number(((wins / closedCount) * 100).toFixed(1)) : 0;
-  const netR = activeTrades.reduce((acc, t) => acc + t.realizedR, 0);
+  const tradeStats = summarizeTradeStats(activeTrades);
 
   return {
     symbol,
@@ -597,12 +590,7 @@ export function runFlagProPipeline(params: {
       reactedRadarBoxes: reactedRadarCount,
       ipSourceBoxes: ipSourceCount,
       lockedIndepPivots: allIndepPivots.filter((p) => p.fromBoxEdgeLock).length,
-      totalTrades: activeTrades.length,
-      wins,
-      losses,
-      openTrades,
-      winRate,
-      netR,
+      ...tradeStats,
     },
   };
 }

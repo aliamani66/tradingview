@@ -6,6 +6,7 @@ import {
   FlagProSettings,
   SimulatedTradeSetup,
 } from '../types';
+import { summarizeTradeStats } from '../engine/tradeStatsSummary';
 import { mergeLoadedSettings } from '../store/useFlagProStore';
 
 export type DashboardSource =
@@ -108,27 +109,8 @@ export function runToSnapshot(run: StoredRun): FlagProComputedSnapshot {
   );
   const trades = allEvaluatedTrades.filter((t) => !t.rejectedByChartFilter);
 
-  let wins = 0;
-  let losses = 0;
-  let breakeven = 0;
-  let openTrades = 0;
-  let netR = 0;
-
-  // Same rule as the dashboard: win R > 0, loss R < 0, R = 0 is break-even (outside win rate).
-  for (const t of trades) {
-    if (t.isOpen && t.scaleOutAvgR <= 0) {
-      openTrades++;
-      continue;
-    }
-    if (t.scaleOutAvgR > 0) wins++;
-    else if (t.scaleOutAvgR < 0) losses++;
-    else breakeven++;
-    netR += t.scaleOutAvgR;
-  }
-
-  const decided = wins + losses;
-  const closedCount = decided + breakeven;
-  const winRate = decided > 0 ? Number(((wins / decided) * 100).toFixed(1)) : 0;
+  // One shared rule with the live chart (M-01 / M-02). `isOpen` is `!isClosed` for stored trades, so `isClosed` is the single test.
+  const tradeStats = summarizeTradeStats(trades);
 
   return {
     symbol: run.symbol,
@@ -151,12 +133,7 @@ export function runToSnapshot(run: StoredRun): FlagProComputedSnapshot {
       totalBoxes: 0,
       visibleBoxes: 0,
       lockedIndepPivots: 0,
-      totalTrades: closedCount,
-      wins,
-      losses,
-      openTrades,
-      winRate,
-      netR: Number(netR.toFixed(2)),
+      ...tradeStats,
     },
   };
 }

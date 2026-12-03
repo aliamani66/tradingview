@@ -1,3 +1,4 @@
+import { summarizeTradeStats } from './tradeStatsSummary';
 import { Candle } from '../../types/chart';
 import { tradeAllowedByZoneLock } from './zoneLock';
 import {
@@ -198,12 +199,8 @@ export function applyTradeLedger(params: {
     .filter((e) => e.active && tradeAllowedByZoneLock(e.trade, settings.zoneLock))
     .map((e) => e.trade);
 
-  // Same rule as the dashboard: only closed trades count, open ones are outside win rate and net R
-  const wins = trades.filter((t) => t.isClosed && (t.scaleOutAvgR > 0 || t.realizedR > 0)).length;
-  const losses = trades.filter(
-    (t) => t.isClosed && t.scaleOutAvgR <= 0 && t.realizedR <= 0
-  ).length;
-  const closedCount = wins + losses;
+  // One shared rule (M-01 / M-02): only closed trades are a win or a loss, open ones are outside win rate and net R
+  const tradeStats = summarizeTradeStats(trades);
 
   return {
     ...snapshot,
@@ -214,12 +211,7 @@ export function applyTradeLedger(params: {
     allEvaluatedTrades,
     stats: {
       ...snapshot.stats,
-      totalTrades: trades.length,
-      wins,
-      losses,
-      openTrades: trades.filter((t) => !t.isClosed).length,
-      winRate: closedCount > 0 ? Number(((wins / closedCount) * 100).toFixed(1)) : 0,
-      netR: trades.reduce((acc, t) => acc + (t.isClosed ? t.realizedR : 0), 0),
+      ...tradeStats,
     },
   };
 }
