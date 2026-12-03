@@ -473,7 +473,10 @@ export type StrategyRankSortBy =
   | 'return_to_dd'
   | 'win_rate'
   | 'min_eq_dd'
-  | 'profit_factor';
+  | 'profit_factor'
+  | 'category_default'
+  | 'weekly_consistency'
+  | 'worst_week';
 
 export const SL_MODE_LABELS_FA: Record<StopLossMode, string> = {
   fixed_pips: 'پیپ ثابت (Fixed Pips)',
@@ -1711,6 +1714,54 @@ export function extractStrategyCategories(params: {
   const high = cut(ofClass('high').sort((a, b) => byProfit(a, b) || strategyTieBreak(a, b)));
 
   return { low, medium, high, topProfit, totalWeeks };
+}
+
+export type StrategyCategoryId = 'low' | 'medium' | 'high' | 'topProfit';
+
+export const STRATEGY_CATEGORY_ORDER: StrategyCategoryId[] = ['low', 'medium', 'high', 'topProfit'];
+
+export const STRATEGY_CATEGORY_LABELS_FA: Record<StrategyCategoryId, string> = {
+  low: 'کم‌ریسک',
+  medium: 'ریسک متوسط',
+  high: 'پرریسک',
+  topProfit: 'پرسودترین',
+};
+
+/** First non-empty category in tab order; null when every list is empty. */
+export function pickDefaultCategory(c: StrategyCategories): StrategyCategoryId | null {
+  return STRATEGY_CATEGORY_ORDER.find((id) => c[id].length > 0) ?? null;
+}
+
+/** Sorts the rows of one category tab. Returns a new array; ties fall back to the row's `rank`. */
+export function sortCategoryProfiles(
+  list: OptimizerProfile[],
+  sortBy: StrategyRankSortBy
+): OptimizerProfile[] {
+  const byRank = (a: OptimizerProfile, b: OptimizerProfile) => a.rank - b.rank;
+  const out = [...list];
+  switch (sortBy) {
+    case 'composite':
+      return out.sort((a, b) => b.compositeScore - a.compositeScore || byRank(a, b));
+    case 'net_profit':
+      return out.sort((a, b) => b.netProfit - a.netProfit || b.compositeScore - a.compositeScore);
+    case 'return_to_dd':
+      return out.sort((a, b) => b.returnToDdRatio - a.returnToDdRatio || b.compositeScore - a.compositeScore);
+    case 'win_rate':
+      return out.sort((a, b) => b.winRate - a.winRate || b.compositeScore - a.compositeScore);
+    case 'min_eq_dd':
+      return out.sort((a, b) => a.maxEquityDdPct - b.maxEquityDdPct || b.netProfit - a.netProfit);
+    case 'profit_factor':
+      return out.sort((a, b) => b.profitFactor - a.profitFactor || b.compositeScore - a.compositeScore);
+    case 'weekly_consistency':
+      return out.sort(
+        (a, b) => pctDesc(a.profitableWeeksPct, b.profitableWeeksPct) || b.activeWeeks - a.activeWeeks || byRank(a, b)
+      );
+    case 'worst_week':
+      return out.sort((a, b) => b.worstWeekMoney - a.worstWeekMoney || byRank(a, b));
+    case 'category_default':
+    default:
+      return out.sort(byRank);
+  }
 }
 
 const toPersianDigits = (n: number): string =>

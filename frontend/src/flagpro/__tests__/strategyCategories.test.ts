@@ -5,6 +5,9 @@ import {
   extractTopStrategies,
   OptimizerDebug,
   OptimizerProfile,
+  pickDefaultCategory,
+  sortCategoryProfiles,
+  StrategyCategories,
 } from '../dashboard/backtestAnalyzer';
 import { DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
 import {
@@ -274,5 +277,59 @@ describe('extractStrategyCategories', () => {
       expect(p.riskClass).toBeDefined();
       expect(p.totalWeeks).toBe(8);
     }
+  });
+});
+
+function prof(over: Partial<OptimizerProfile>): OptimizerProfile {
+  return {
+    rank: 1,
+    compositeScore: 0,
+    netProfit: 0,
+    activeWeeks: 0,
+    profitableWeeksPct: null,
+    worstWeekMoney: 0,
+    ...over,
+  } as OptimizerProfile;
+}
+
+function cats(sizes: [number, number, number, number]): StrategyCategories {
+  const mk = (n: number) => Array.from({ length: n }, (_, i) => prof({ rank: i + 1 }));
+  return { low: mk(sizes[0]), medium: mk(sizes[1]), high: mk(sizes[2]), topProfit: mk(sizes[3]), totalWeeks: 0 };
+}
+
+describe('pickDefaultCategory', () => {
+  it('returns low when it has rows', () => {
+    expect(pickDefaultCategory(cats([2, 1, 0, 3]))).toBe('low');
+  });
+  it('skips an empty low tab', () => {
+    expect(pickDefaultCategory(cats([0, 1, 0, 3]))).toBe('medium');
+  });
+  it('returns null when all are empty', () => {
+    expect(pickDefaultCategory(cats([0, 0, 0, 0]))).toBeNull();
+  });
+});
+
+describe('sortCategoryProfiles', () => {
+  it('weekly_consistency: pct desc, null last, then active weeks desc', () => {
+    const list = [
+      prof({ rank: 1, profitableWeeksPct: 50, activeWeeks: 4 }),
+      prof({ rank: 2, profitableWeeksPct: null, activeWeeks: 0 }),
+      prof({ rank: 3, profitableWeeksPct: 100, activeWeeks: 2 }),
+      prof({ rank: 4, profitableWeeksPct: 100, activeWeeks: 6 }),
+    ];
+    expect(sortCategoryProfiles(list, 'weekly_consistency').map((p) => p.activeWeeks)).toEqual([6, 2, 4, 0]);
+  });
+  it('worst_week: least negative first', () => {
+    const list = [-12, 3, -1].map((w, i) => prof({ rank: i + 1, worstWeekMoney: w }));
+    expect(sortCategoryProfiles(list, 'worst_week').map((p) => p.worstWeekMoney)).toEqual([3, -1, -12]);
+  });
+  it('category_default: by rank, input not mutated', () => {
+    const list = [3, 1, 2].map((r) => prof({ rank: r }));
+    expect(sortCategoryProfiles(list, 'category_default').map((p) => p.rank)).toEqual([1, 2, 3]);
+    expect(list.map((p) => p.rank)).toEqual([3, 1, 2]);
+  });
+  it('net_profit still orders by net profit desc', () => {
+    const list = [5, 20, 10].map((n, i) => prof({ rank: i + 1, netProfit: n }));
+    expect(sortCategoryProfiles(list, 'net_profit').map((p) => p.netProfit)).toEqual([20, 10, 5]);
   });
 });

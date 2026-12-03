@@ -21,17 +21,29 @@ import {
   analyzeBacktestRun,
   countOptimizerCombinations,
   describeAppliedProfile,
-  extractTopStrategies,
+  extractStrategyCategories,
   filterTradesForAnalyzer,
   loadAnalyzerRules,
   MARKET_SESSION_PRESETS,
   OptimizerGoal,
   OptimizerProfile,
+  pickDefaultCategory,
   saveAnalyzerRules,
+  sortCategoryProfiles,
+  STRATEGY_CATEGORY_LABELS_FA,
+  STRATEGY_CATEGORY_ORDER,
+  StrategyCategories,
+  StrategyCategoryId,
   StrategyRankSortBy,
   utcHourToIranLabel,
 } from './backtestAnalyzer';
 import { EquityCurveCanvas } from './EquityCurveCanvas';
+import {
+  DEFAULT_RISK_THRESHOLDS,
+  RISK_CLASS_LABELS_FA,
+  RiskThresholds,
+  sanitizeRiskThresholds,
+} from './riskClasses';
 import {
   buildNodeTypeTable,
   EXIT_MODEL_SHORT_LABELS,
@@ -92,9 +104,12 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   );
   const [minSample, setMinSample] = useState<number>(initialRules.minSample);
   const [autoAuditLines, setAutoAuditLines] = useState<string[] | null>(null);
-  const [optimizerProfiles, setOptimizerProfiles] = useState<OptimizerProfile[] | null>(null);
-  const [selectedStrategyRank, setSelectedStrategyRank] = useState<number | null>(null);
-  const [rankSortBy, setRankSortBy] = useState<StrategyRankSortBy>('composite');
+  const [riskThresholds, setRiskThresholds] = useState<RiskThresholds>(initialRules.risk);
+  const [categories, setCategories] = useState<StrategyCategories | null>(null);
+  const [activeCategory, setActiveCategory] = useState<StrategyCategoryId | null>(null);
+  // Ranks restart at 1 in every tab, so the selected row is remembered together with its tab.
+  const [selectedStrategy, setSelectedStrategy] = useState<{ category: StrategyCategoryId; rank: number } | null>(null);
+  const [rankSortBy, setRankSortBy] = useState<StrategyRankSortBy>('category_default');
   const [maxEqDdCapPct, setMaxEqDdCapPct] = useState<number>(0);
 
   const effectiveRawSetups = useMemo(
@@ -124,7 +139,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       minSample,
       autoRunSmart,
       preferredGoal,
-      risk: loadAnalyzerRules().risk,
+      risk: riskThresholds,
     });
     setEnabledTfs((prev) => {
       const copy = new Set(prev);
@@ -144,7 +159,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       minSample: clean,
       autoRunSmart,
       preferredGoal,
-      risk: loadAnalyzerRules().risk,
+      risk: riskThresholds,
     });
   };
 
@@ -155,8 +170,18 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       minSample,
       autoRunSmart: next,
       preferredGoal,
-      risk: loadAnalyzerRules().risk,
+      risk: riskThresholds,
     });
+  };
+
+  const saveRiskThresholds = (raw: RiskThresholds) => {
+    const clean = sanitizeRiskThresholds(raw);
+    setRiskThresholds(clean);
+    saveAnalyzerRules({ excludeH4Plus, minSample, autoRunSmart, preferredGoal, risk: clean });
+  };
+
+  const updateRiskField = (field: keyof RiskThresholds, value: number) => {
+    saveRiskThresholds({ ...riskThresholds, [field]: value });
   };
   const [enabledHours, setEnabledHours] = useState<Set<number>>(
     () => new Set(activeFilter?.allowedHours ?? Array.from({ length: 24 }, (_, i) => i))
@@ -197,17 +222,20 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
 
   // Re-evaluate top-20 strategies when capital/rules/cap change (completely independent of exitModel/slMode!)
   useEffect(() => {
-    if (!optimizerProfiles || effectiveRawSetups.length === 0) return;
-    const next = extractTopStrategies({
+    if (!categories || effectiveRawSetups.length === 0) return;
+    const next = extractStrategyCategories({
       rawSetups: effectiveRawSetups,
       moneyCfg,
       excludeH4AndAbove: excludeH4Plus,
       minSample,
       maxEquityDdCapPct: maxEqDdCapPct > 0 ? maxEqDdCapPct : undefined,
-      topN: 20,
+      riskThresholds,
+      topNPerCategory: 20,
     });
-    setOptimizerProfiles(next);
-  }, [moneyCfg.startingBalance, moneyCfg.lotSize, moneyCfg.pipValuePerStdLot, moneyCfg.commissionPerLot, excludeH4Plus, minSample, maxEqDdCapPct, effectiveRawSetups]);
+    setCategories(next);
+    // Keep the open tab while it still has rows; otherwise move to the first tab that does.
+    setActiveCategory((prev) => (prev && next[prev].length > 0 ? prev : pickDefaultCategory(next)));
+  }, [moneyCfg.startingBalance, moneyCfg.lotSize, moneyCfg.pipValuePerStdLot, moneyCfg.commissionPerLot, excludeH4Plus, minSample, maxEqDdCapPct, riskThresholds, effectiveRawSetups]);
 
   // Unfiltered baseline (so hourly & TF cards always show full picture + baseline KPIs)
   const baseReport = useMemo(
@@ -281,7 +309,11 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     });
   };
 
-  const applyProfile = (prof: OptimizerProfile, notifyUser = true) => {
+  const applyProfile = (
+    prof: OptimizerProfile,
+    notifyUser = true,
+    category: StrategyCategoryId | null = activeCategory
+  ) => {
     userTouchedRef.current = true;
     onResumeAutoSmart?.();
     setGrouping('exact');
@@ -289,7 +321,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     setEnabledHours(new Set(prof.allowedHours));
     setSideFilter(prof.side);
     setSelectedZoneKeys(new Set(prof.selectedZoneKeys));
-    setSelectedStrategyRank(prof.rank);
+    setSelectedStrategy(category ? { category, rank: prof.rank } : null);
     onChangeSlMode?.(prof.slMode);
     onChangeExitModel?.(prof.exitModel);
     if (notifyUser) {
@@ -298,43 +330,29 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   };
 
   const sortedTopProfiles = useMemo(() => {
-    if (!optimizerProfiles) return null;
-    const list = [...optimizerProfiles];
-    switch (rankSortBy) {
-      case 'net_profit':
-        return list.sort((a, b) => b.netProfit - a.netProfit || b.compositeScore - a.compositeScore);
-      case 'return_to_dd':
-        return list.sort((a, b) => b.returnToDdRatio - a.returnToDdRatio || b.compositeScore - a.compositeScore);
-      case 'win_rate':
-        return list.sort((a, b) => b.winRate - a.winRate || b.compositeScore - a.compositeScore);
-      case 'min_eq_dd':
-        return list.sort((a, b) => a.maxEquityDdPct - b.maxEquityDdPct || b.netProfit - a.netProfit);
-      case 'profit_factor':
-        return list.sort((a, b) => b.profitFactor - a.profitFactor || b.compositeScore - a.compositeScore);
-      default:
-        // O-02: only the default sort puts "profitable in the last 30%" first; manual sorts stay as the user picked.
-        return list.sort(
-          (a, b) =>
-            Number(b.oosConsistent) - Number(a.oosConsistent) ||
-            b.compositeScore - a.compositeScore ||
-            a.rank - b.rank
-        );
-    }
-  }, [optimizerProfiles, rankSortBy]);
+    if (!categories || !activeCategory) return null;
+    return sortCategoryProfiles(categories[activeCategory], rankSortBy);
+  }, [categories, activeCategory, rankSortBy]);
 
   const applySmartPreset = (opts?: { applyFilter?: boolean; notifyUser?: boolean }) => {
     const applyFilter = opts?.applyFilter ?? true;
     const notifyUser = opts?.notifyUser ?? true;
     // 1. Run deterministic multi-dimensional grid search independent of current UI exit/SL selection
-    const profiles = extractTopStrategies({
+    const cats = extractStrategyCategories({
       rawSetups: effectiveRawSetups,
       moneyCfg,
       excludeH4AndAbove: excludeH4Plus,
       minSample,
       maxEquityDdCapPct: maxEqDdCapPct > 0 ? maxEqDdCapPct : undefined,
-      topN: 20,
+      riskThresholds,
+      topNPerCategory: 20,
     });
-    setOptimizerProfiles(profiles);
+    // The open tab stays while it has rows; otherwise the first tab with rows opens.
+    const chosenCategory =
+      activeCategory && cats[activeCategory].length > 0 ? activeCategory : pickDefaultCategory(cats);
+    const profiles = chosenCategory ? cats[chosenCategory] : [];
+    setCategories(cats);
+    setActiveCategory(chosenCategory);
 
     // 2. Also compute full audit across all allowed TFs (including profitable M1 setups!)
     const allowedBasePool = excludeH4Plus
@@ -355,7 +373,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       if (profiles.length > 0) {
         // A wiped-account profile is only shown with a warning; it is never applied automatically.
         const pick = profiles.find((p) => !p.accountWiped);
-        if (pick) applyProfile(pick, notifyUser);
+        if (pick) applyProfile(pick, notifyUser, chosenCategory);
       } else {
         const winKeys = new Set(winningExact.map((r) => r.key));
         const winTfs = new Set(winningExact.map((r) => r.tfTag));
@@ -425,13 +443,13 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       return;
     }
     if (!autoRunSmart) return;
-    if (lastDatasetSigRef.current === datasetSig && optimizerProfiles !== null) return;
+    if (lastDatasetSigRef.current === datasetSig && categories !== null) return;
     lastDatasetSigRef.current = datasetSig;
     applySmartPreset({
       applyFilter: !activeFilter && !autoSmartPaused,
       notifyUser: false,
     });
-  }, [autoRunSmart, datasetSig, optimizerProfiles === null]);
+  }, [autoRunSmart, datasetSig, categories === null]);
 
   const resetFilters = () => {
     setEnabledTfs(
@@ -443,8 +461,9 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     setSideFilter('ALL');
     setSelectedZoneKeys(new Set());
     setAutoAuditLines(null);
-    setOptimizerProfiles(null);
-    setSelectedStrategyRank(null);
+    setCategories(null);
+    setActiveCategory(null);
+    setSelectedStrategy(null);
     onApplyToDashboard(null);
   };
 
@@ -598,11 +617,51 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
               className="fp-input fp-num w-12 px-1 py-0.5 text-center text-amber-300 font-bold"
             />
           </label>
+          <div className="flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-lg bg-[#060911] border border-slate-700/70">
+            <span className="text-slate-300 font-bold">مرزهای ریسک</span>
+            {(
+              [
+                ['کم‌ریسک', 'lowMinWinRate', 'lowMaxEquityDdPct', 'lowMinActiveWeeks'],
+                ['ریسک متوسط', 'medMinWinRate', 'medMaxEquityDdPct', 'medMinActiveWeeks'],
+              ] as Array<[string, keyof RiskThresholds, keyof RiskThresholds, keyof RiskThresholds]>
+            ).map(([title, winKey, ddKey, weeksKey]) => (
+              <div key={winKey} className="flex flex-wrap items-center gap-2">
+                <span className="text-amber-300 font-bold">{title}</span>
+                {(
+                  [
+                    ['حداقل وین‌ریت ٪', winKey, 1],
+                    ['سقف افت حساب ٪', ddKey, 0.5],
+                    ['حداقل هفتهٔ فعال', weeksKey, 1],
+                  ] as Array<[string, keyof RiskThresholds, number]>
+                ).map(([label, key, step]) => (
+                  <label key={key} className="flex items-center gap-1">
+                    <span className="text-slate-300">{label}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={step}
+                      value={riskThresholds[key]}
+                      onChange={(e) => updateRiskField(key, Number(e.target.value))}
+                      dir="ltr"
+                      className="fp-input fp-num w-14 px-1 py-0.5 text-center text-amber-300 font-bold"
+                    />
+                  </label>
+                ))}
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => saveRiskThresholds({ ...DEFAULT_RISK_THRESHOLDS })}
+              className="px-2.5 py-1 rounded-lg bg-[#111a2e] hover:bg-slate-800 border border-slate-700/70 text-slate-200 cursor-pointer"
+            >
+              برگشت به پیش‌فرض
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Top-20 Deterministic Grid-Search Strategies Table */}
-      {sortedTopProfiles && (
+      {categories && (
         <div className="fp-card p-4 space-y-3 border-r-2 border-r-[#38bdf8]">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="text-[13.5px] font-extrabold text-white flex items-center gap-2">
@@ -625,9 +684,29 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
             </label>
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+            {STRATEGY_CATEGORY_ORDER.map((id) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveCategory(id)}
+                className={`px-3 py-1.5 rounded-lg border font-extrabold cursor-pointer transition-all ${
+                  activeCategory === id
+                    ? 'bg-[#0284c7] border-[#38bdf8] text-white'
+                    : 'bg-[#060911] border-slate-700/70 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                {STRATEGY_CATEGORY_LABELS_FA[id]} ({categories[id].length.toLocaleString('fa-IR')})
+              </button>
+            ))}
+          </div>
+
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             {(
               [
+                ['category_default', 'ترتیب پیشنهادی'],
+                ['weekly_consistency', 'پایدارترین هفتگی'],
+                ['worst_week', 'کمترین ضرر در بدترین هفته'],
                 ['composite', 'امتیاز جامع'],
                 ['net_profit', 'بیشترین سود'],
                 ['return_to_dd', 'سود به افت'],
@@ -651,14 +730,14 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
             ))}
           </div>
 
-          {sortedTopProfiles.some((p) => p.accountWiped) && (
+          {(sortedTopProfiles ?? []).some((p) => p.accountWiped) && (
             <div className="text-[12px] text-rose-300 font-bold p-3 mb-2 rounded-lg bg-rose-950/40 border border-rose-500/50">
               ⚠ با این لات حساب صفر می‌شود (افت شناور ۱۰۰٪). ردیف‌های قرمز خودکار اعمال نمی‌شوند؛ لات یا سقف ریسک را کم کنید.
             </div>
           )}
-          {sortedTopProfiles.length === 0 ? (
+          {!sortedTopProfiles || sortedTopProfiles.length === 0 ? (
             <div className="text-[12px] text-amber-300 p-3 rounded-lg bg-[#060911] border border-amber-500/30">
-              با سقف افت شناور و حداقل نمونه فعلی، استراتژی سوددهی یافت نشد (سقف افت یا حداقل نمونه را تغییر دهید).
+              با مرزهای فعلی استراتژی‌ای در این دسته پیدا نشد؛ مرزها را در تنظیمات تغییر دهید.
             </div>
           ) : (
             <div className="fp-table-wrap max-h-[360px] overflow-y-auto">
@@ -679,15 +758,17 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                     <th className="text-center">افت شناور (EqDD)</th>
                     <th className="text-center">سود/افت</th>
                     <th className="text-center">۳۰٪ اخیر</th>
+                    <th className="text-center">هفته‌ها</th>
                     <th className="text-center">عملیات</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sortedTopProfiles.map((prof) => {
-                    const isSelected = selectedStrategyRank === prof.rank;
+                    const isSelected =
+                      selectedStrategy?.category === activeCategory && selectedStrategy?.rank === prof.rank;
                     return (
                       <tr
-                        key={`${prof.rank}_${prof.slMode}_${prof.exitModel}_${prof.sessionId}`}
+                        key={`${activeCategory}_${prof.rank}_${prof.slMode}_${prof.exitModel}_${prof.sessionId}`}
                         onClick={() => applyProfile(prof)}
                         className={`cursor-pointer ${
                           prof.accountWiped ? 'bg-rose-950/50' : isSelected ? 'bg-[#0c4a6e]/45' : ''
@@ -749,6 +830,31 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                                 آزمون‌نشده (معاملهٔ کافی در ۳۰٪ آخر نیست)
                               </span>
                             )
+                          )}
+                        </td>
+                        <td className="text-center text-[10.5px] whitespace-nowrap">
+                          <span className="block text-slate-200">
+                            هفته‌های سودده: {prof.profitableWeeks.toLocaleString('fa-IR')} از{' '}
+                            {prof.activeWeeks.toLocaleString('fa-IR')} فعال (کل {prof.totalWeeks.toLocaleString('fa-IR')})
+                          </span>
+                          <span
+                            dir="ltr"
+                            className={`block fp-num font-bold ${prof.worstWeekMoney < 0 ? 'text-rose-400' : 'text-emerald-400'}`}
+                          >
+                            بدترین هفته: {prof.worstWeekMoney < 0 ? '−' : '+'}${Math.abs(prof.worstWeekMoney).toFixed(2)}
+                          </span>
+                          {activeCategory === 'topProfit' && (
+                            <span
+                              className={`fp-badge ${
+                                prof.riskClass === 'low'
+                                  ? 'fp-badge-profit'
+                                  : prof.riskClass === 'medium'
+                                    ? 'fp-badge-warn'
+                                    : 'fp-badge-loss'
+                              }`}
+                            >
+                              {RISK_CLASS_LABELS_FA[prof.riskClass]}
+                            </span>
                           )}
                         </td>
                         <td className="text-center">
