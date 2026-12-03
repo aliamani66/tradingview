@@ -1289,10 +1289,7 @@ export function buildPeriodBreakdowns(evaluatedTrades: EvaluatedMoneyTrade[]): {
   }).sort((a, b) => a.periodKey.localeCompare(b.periodKey));
 
   const byWeek = aggregate(evaluatedTrades, (t) => {
-    const d = new Date(t.setup.entryTimeMs);
-    const day = d.getUTCDay() || 7;
-    const monday = new Date(d.getTime() - (day - 1) * 86_400_000);
-    const ymd = monday.toISOString().slice(0, 10);
+    const ymd = new Date(weekStartMsUtc(t.setup.entryTimeMs)).toISOString().slice(0, 10);
     return { key: ymd, label: `هفته منتهی از ${ymd}` };
   }).sort((a, b) => a.periodKey.localeCompare(b.periodKey));
 
@@ -1310,6 +1307,52 @@ export function buildPeriodBreakdowns(evaluatedTrades: EvaluatedMoneyTrade[]): {
   }).sort((a, b) => a.periodKey.localeCompare(b.periodKey));
 
   return { byTimeframe, bySession, byWeek, byHour, byWaitBucket };
+}
+
+const WEEK_MS = 604_800_000;
+
+/** 00:00 UTC of the Monday of the week that contains `ms`. */
+export function weekStartMsUtc(ms: number): number {
+  const d = new Date(ms);
+  const day = d.getUTCDay() || 7;
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - (day - 1));
+}
+
+export interface WeeklyStats {
+  activeWeeks: number;
+  profitableWeeks: number;
+  totalWeeks: number;
+  worstWeekMoney: number;
+  profitableWeeksPct: number | null;
+}
+
+/** Weekly statistics over closed trades; a trade belongs to the week of its entry time. */
+export function computeWeeklyStats(
+  trades: EvaluatedMoneyTrade[],
+  rangeFromMs: number,
+  rangeToMs: number
+): WeeklyStats {
+  const weekSums = new Map<number, number>();
+  for (const t of trades) {
+    if (t.isClosed === false) continue;
+    const wk = weekStartMsUtc(t.setup.entryTimeMs);
+    weekSums.set(wk, (weekSums.get(wk) ?? 0) + t.netMoney);
+  }
+  const sums = [...weekSums.values()];
+  const activeWeeks = sums.length;
+  const profitableWeeks = sums.filter((s) => s > 0).length;
+  const totalWeeks =
+    rangeToMs < rangeFromMs
+      ? 0
+      : (weekStartMsUtc(rangeToMs) - weekStartMsUtc(rangeFromMs)) / WEEK_MS + 1;
+  return {
+    activeWeeks,
+    profitableWeeks,
+    totalWeeks,
+    worstWeekMoney: activeWeeks > 0 ? Number(Math.min(...sums).toFixed(2)) : 0,
+    profitableWeeksPct:
+      activeWeeks > 0 ? Number(((profitableWeeks / activeWeeks) * 100).toFixed(1)) : null,
+  };
 }
 
 export function buildChainAnalytics(evaluatedTrades: EvaluatedMoneyTrade[]): {
