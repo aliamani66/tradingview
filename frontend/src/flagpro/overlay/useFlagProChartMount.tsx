@@ -27,6 +27,7 @@ import {
   setFlagProPaneRenderPayload,
 } from './flagProCanvasLayer';
 import { inspectWindowFor, replayStartMs } from './inspectTrade';
+import { tradesToInspectForBox } from '../engine/zoneLock';
 
 interface UseFlagProChartMountParams {
   paneId: string;
@@ -527,9 +528,9 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
 
       const snap = st.snapshotsByPane[paneId];
       const trade =
-        snap?.trades.find((t) => t.boxId === hit.id) ??
-        snap?.allEvaluatedTrades.find((t) => t.boxId === hit.id) ??
-        null;
+        (snap
+          ? tradesToInspectForBox(snap.trades, snap.allEvaluatedTrades, hit.id, st.settings.zoneLock)[0]
+          : undefined) ?? null;
 
       st.setPaneHoveredBox(paneId, {
         box: hit,

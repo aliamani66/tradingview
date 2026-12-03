@@ -69,7 +69,19 @@ describe('zone lock on the live chart', () => {
     expect(snap.trades).toEqual([]);
     expect(snap.allEvaluatedTrades.length).toBe(base.allEvaluatedTrades.length);
     expect(snap.boxes.length).toBe(base.boxes.length);
-    expect(snap.boxes.some((b) => b.hasTradeEntered)).toBe(false);
+    // hasTradeEntered means "a trade entered on this box, lock ignored", so the lock does not change it
+    const entered = (x: typeof snap) => x.boxes.filter((b) => b.hasTradeEntered).map((b) => b.id).sort();
+    expect(entered(snap)).toEqual(entered(base));
+    expect(entered(base).length).toBeGreaterThan(0);
+  });
+
+  it('smart display mode draws the same boxes with and without the lock', () => {
+    const smart = (s: FlagProSettings): FlagProSettings => ({ ...s, smartDisplayMode: true });
+    const base = run(null, smart);
+    const locked = run(makeLock({ allowedTfs: ['W1'] }), smart);
+    const ids = (bs: { id: string }[]) => bs.map((b) => b.id).sort();
+    expect(ids(locked.visibleBoxes)).toEqual(ids(base.visibleBoxes));
+    expect(ids(locked.boxes)).toEqual(ids(base.boxes));
   });
 
   it('a lock built from one trade keeps only trades of that zone, including that trade', () => {

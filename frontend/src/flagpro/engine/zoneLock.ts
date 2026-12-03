@@ -41,6 +41,20 @@ export function tradeAllowedByZoneLock(
   return tradeMatchesZoneFilter(setup, lock);
 }
 
+// Trades shown when a box is clicked or hovered: its active trades, else the evaluated ones the lock allows.
+export function tradesToInspectForBox(
+  activeTrades: SimulatedTradeSetup[],
+  allEvaluatedTrades: SimulatedTradeSetup[],
+  boxId: string,
+  lock: ZoneLockSettings | null | undefined
+): SimulatedTradeSetup[] {
+  const active = activeTrades.filter((t) => t.boxId === boxId);
+  if (active.length > 0) return active;
+  return allEvaluatedTrades.filter(
+    (t) => t.boxId === boxId && tradeAllowedByZoneLock(t, lock)
+  );
+}
+
 // Settings come from localStorage or a patch, so anything malformed drops the lock.
 export function normalizeZoneLock(raw: unknown): ZoneLockSettings | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -55,6 +69,16 @@ export function normalizeZoneLock(raw: unknown): ZoneLockSettings | null {
     !GROUPINGS.includes(r.grouping as NodeGroupingMode) ||
     typeof r.exitModel !== 'string' ||
     typeof r.appliedAtMs !== 'number'
+  ) {
+    return null;
+  }
+  const isStr = (x: unknown) => typeof x === 'string';
+  if (
+    r.allowedTfs.length === 0 ||
+    r.allowedHours.length === 0 ||
+    !r.allowedTfs.every(isStr) ||
+    !r.selectedZoneKeys.every(isStr) ||
+    !r.allowedHours.every((h) => Number.isInteger(h) && h >= 0 && h <= 23)
   ) {
     return null;
   }

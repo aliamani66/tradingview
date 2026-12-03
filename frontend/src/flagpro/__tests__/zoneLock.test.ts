@@ -9,6 +9,7 @@ import {
   buildZoneLockFromSelection,
   normalizeZoneLock,
   tradeAllowedByZoneLock,
+  tradesToInspectForBox,
   tradeMatchesZoneFilter,
 } from '../engine/zoneLock';
 import { nodeGroupKeyOf } from '../dashboard/nodeTypeTable';
@@ -132,6 +133,50 @@ describe('normalizeZoneLock', () => {
   it('rejects a lock without selectedZoneKeys', () => {
     const { selectedZoneKeys: _omit, ...rest } = VALID_LOCK;
     expect(normalizeZoneLock(rest)).toBeNull();
+  });
+});
+
+describe('normalizeZoneLock rejects locks that can never match', () => {
+  it('rejects empty timeframes or hours', () => {
+    expect(normalizeZoneLock({ ...VALID_LOCK, allowedTfs: [] })).toBeNull();
+    expect(normalizeZoneLock({ ...VALID_LOCK, allowedHours: [] })).toBeNull();
+  });
+
+  it('rejects non-string timeframes or zone keys', () => {
+    expect(normalizeZoneLock({ ...VALID_LOCK, allowedTfs: ['M5', 5] })).toBeNull();
+    expect(normalizeZoneLock({ ...VALID_LOCK, selectedZoneKeys: ['a', null] })).toBeNull();
+  });
+
+  it('rejects hours that are not integers 0..23', () => {
+    for (const bad of [24, -1, 1.5, '10', NaN]) {
+      expect(normalizeZoneLock({ ...VALID_LOCK, allowedHours: [10, bad] })).toBeNull();
+    }
+  });
+
+  it('accepts empty selectedZoneKeys and boundary hours', () => {
+    const out = normalizeZoneLock({ ...VALID_LOCK, selectedZoneKeys: [], allowedHours: [0, 23] });
+    expect(out).not.toBeNull();
+  });
+});
+
+describe('tradesToInspectForBox', () => {
+  const t1 = setup({ boxId: 'b1', id: 't1' } as Partial<SimulatedTradeSetup>);
+  const lockOut: ZoneLockSettings = { ...VALID_LOCK, allowedTfs: ['W1'] };
+
+  it('without a lock falls back to evaluated trades like before', () => {
+    expect(tradesToInspectForBox([], [t1], 'b1', null)).toEqual([t1]);
+  });
+
+  it('prefers active trades of the box', () => {
+    expect(tradesToInspectForBox([t1], [], 'b1', lockOut)).toEqual([t1]);
+  });
+
+  it('does not fall back to an evaluated trade the lock excludes', () => {
+    expect(tradesToInspectForBox([], [t1], 'b1', lockOut)).toEqual([]);
+  });
+
+  it('keeps evaluated trades the lock allows', () => {
+    expect(tradesToInspectForBox([], [t1], 'b1', VALID_LOCK)).toEqual([t1]);
   });
 });
 

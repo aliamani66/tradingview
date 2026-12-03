@@ -105,6 +105,28 @@ const run = (ledger: ReturnType<typeof createTradeLedger>, snap: FlagProComputed
   applyTradeLedger({ ledger, snapshot: snap, nowMs: snap.maxTimeMs, scopeKey: key, exitCandles, settings, pointSize: 0.01, pipSize: 0.1 });
 
 describe('trade ledger', () => {
+  it('leaves a recorded active trade out of the output when it does not match the zone lock', () => {
+    const lock = {
+      allowedTfs: ['W1'],
+      allowedHours: Array.from({ length: 24 }, (_, i) => i),
+      side: 'ALL' as const,
+      selectedZoneKeys: [],
+      grouping: 'exact' as const,
+      exitModel: 'scale_out_be' as const,
+      appliedAtMs: 1,
+    };
+    const snap = snapshot(T + 6 * MIN, [box('a')], [trade('a')]);
+    const locked = applyTradeLedger({
+      ledger: createTradeLedger(), snapshot: snap, nowMs: snap.maxTimeMs, scopeKey,
+      exitCandles: flat(0, 6, 101.5), settings: { ...settings, zoneLock: lock }, pointSize: 0.01, pipSize: 0.1,
+    });
+    expect(locked.trades).toHaveLength(0);
+    expect(locked.stats.totalTrades).toBe(0);
+    expect(locked.allEvaluatedTrades).toHaveLength(1);
+    const free = run(createTradeLedger(), snap, flat(0, 6, 101.5));
+    expect(free.trades).toHaveLength(1);
+  });
+
   it('a trade that has entered stays on the chart after its node disappears, with the node frozen beside it', () => {
     const ledger = createTradeLedger();
     run(ledger, snapshot(T + 6 * MIN, [box('a')], [trade('a')]), flat(0, 6, 101.5));

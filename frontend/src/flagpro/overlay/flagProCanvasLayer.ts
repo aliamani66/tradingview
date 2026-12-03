@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { resolveBoxDrawExtent } from './boxDrawExtent';
 import { buildInspectOverlay } from './inspectTrade';
+import { tradesToInspectForBox } from '../engine/zoneLock';
 
 export const FLAGPRO_INDICATOR_NAME = 'FLAGPRO_CANVAS_ENGINE';
 
@@ -514,7 +515,8 @@ export function ensureFlagProIndicatorRegistered(): void {
             !focusedBoxId &&
             !settings.autoDrawTrades &&
             settings.enableTradeSimulation &&
-            box.hasTradeEntered
+            box.hasTradeEntered &&
+            (!settings.zoneLock || snapshot.trades.some((t) => t.boxId === box.id))
           ) {
             ctx.setLineDash([]);
             ctx.beginPath();
@@ -590,8 +592,11 @@ export function ensureFlagProIndicatorRegistered(): void {
         if (focusedBoxId) {
           tradesToDraw = snapshot.trades.filter((t) => t.boxId === focusedBoxId);
           if (tradesToDraw.length === 0) {
-            tradesToDraw = snapshot.allEvaluatedTrades.filter(
-              (t) => t.boxId === focusedBoxId
+            tradesToDraw = tradesToInspectForBox(
+              snapshot.trades,
+              snapshot.allEvaluatedTrades,
+              focusedBoxId,
+              settings.zoneLock
             );
           }
         } else if (settings.autoDrawTrades) {

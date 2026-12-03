@@ -997,12 +997,15 @@ export const FlagProSidebarPanel: React.FC = () => {
                     {describeZoneLockFa(settings.zoneLock).map((line) => (
                       <div key={line}>{line}</div>
                     ))}
-                    <div dir="ltr" className="text-left text-[#787b86] font-mono">
-                      {`زمان اعمال: ${new Date(settings.zoneLock.appliedAtMs).toLocaleString('en-GB', {
-                        timeZone: 'Asia/Tehran',
-                        dateStyle: 'short',
-                        timeStyle: 'short',
-                      })}`}
+                    <div className="text-[#787b86]">
+                      {'زمان اعمال: '}
+                      <span dir="ltr" className="font-mono">
+                        {new Date(settings.zoneLock.appliedAtMs).toLocaleString('en-GB', {
+                          timeZone: 'Asia/Tehran',
+                          dateStyle: 'short',
+                          timeStyle: 'short',
+                        })}
+                      </span>
                     </div>
                   </div>
                   <div className="text-[9.5px] text-[#787b86]">

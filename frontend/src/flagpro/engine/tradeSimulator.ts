@@ -234,11 +234,11 @@ export function simulateFlagProTrades(params: {
         hasMouth ||
         box.hasReaction ||
         Boolean(box.reactedByIps?.length)) &&
-      !tradeItem.rejectedByChartFilter &&
-      tradeAllowedByZoneLock(tradeItem, settings.zoneLock)
+      !tradeItem.rejectedByChartFilter
     ) {
+      // The zone lock restricts only which trades are listed; box selection keeps seeing the flag.
       box.hasTradeEntered = true;
-      activeTrades.push(tradeItem);
+      if (tradeAllowedByZoneLock(tradeItem, settings.zoneLock)) activeTrades.push(tradeItem);
     }
   }
 

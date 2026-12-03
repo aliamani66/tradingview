@@ -1,4 +1,5 @@
 import { Candle } from '../../types/chart';
+import { tradeAllowedByZoneLock } from './zoneLock';
 import {
   FlagBoxItem,
   FlagProComputedSnapshot,
@@ -192,7 +193,10 @@ export function applyTradeLedger(params: {
     (a, b) => a.trade.entryTimeMs - b.trade.entryTimeMs
   );
   const allEvaluatedTrades = all.map((e) => e.trade);
-  const trades = all.filter((e) => e.active).map((e) => e.trade);
+  // A recorded trade keeps the node name it had at entry, so re-check the lock on what is shown
+  const trades = all
+    .filter((e) => e.active && tradeAllowedByZoneLock(e.trade, settings.zoneLock))
+    .map((e) => e.trade);
 
   // Same rule as the dashboard: only closed trades count, open ones are outside win rate and net R
   const wins = trades.filter((t) => t.isClosed && (t.scaleOutAvgR > 0 || t.realizedR > 0)).length;
