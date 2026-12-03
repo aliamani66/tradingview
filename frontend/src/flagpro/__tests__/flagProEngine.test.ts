@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildAlternatingPivots } from '../engine/zigzagEngine';
 import { runFlagProPipeline } from '../engine/pipeline';
+import { resolveIndepPivotSourceNodes } from '../engine/reactionEngine';
 import { resampleCandles } from '../engine/mtfDataManager';
 import { findUnmitigatedHistoricalFrontierCenters } from '../engine/smartProximityEngine';
 import { calculateSetupStopLoss } from '../engine/tradeStopLoss';
@@ -19,7 +20,11 @@ import {
 } from '../dashboard/analyticsEngine';
 import {
   DEFAULT_FLAGPRO_SETTINGS,
+  FLAGPRO_TF_LABELS,
+  FlagBoxItem,
   FlagProSettings,
+  FlagProTimeframe,
+  IndependentPivotItem,
   ONLY_ORIGIN_VISIBLE,
 } from '../types';
 
@@ -942,8 +947,8 @@ describe('FlagPro Isolated Engine Suite', () => {
         ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
         '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: false, showBoxes: false },
         '1h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1h'], useAsIndepPivot: true, showBoxes: false },
-        '15m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'], showBoxes: true },
-        '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], showBoxes: false },
+        '15m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'], useAsIndepPivot: false, showBoxes: true },
+        '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], useAsIndepPivot: false, showBoxes: false },
         '1m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1m'], showBoxes: false }, // 1m hidden by default!
       },
     };
@@ -1024,8 +1029,8 @@ describe('FlagPro Isolated Engine Suite', () => {
         ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
         '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: false, showBoxes: false },
         '1h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1h'], useAsIndepPivot: true, showBoxes: false },
-        '15m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'], showBoxes: false },
-        '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], showBoxes: false },
+        '15m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'], useAsIndepPivot: false, showBoxes: false },
+        '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], useAsIndepPivot: false, showBoxes: false },
         '1m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1m'], showBoxes: false },
       },
     };
@@ -1309,5 +1314,119 @@ describe('FlagPro Isolated Engine Suite', () => {
           b.rsTags?.includes('FTR')
       )
     ).toBe(false);
+  });
+
+  it('20. NEVER promotes macro timeframes (1W, 1D, 4h) with showBoxes=false onto the chart as IP-reaction source boxes', () => {
+    const T0 = 1_700_000_000_000;
+    const MIN = 60_000;
+    const HOUR = 60 * MIN;
+    const DAY = 24 * HOUR;
+
+    const makeBgBox = (id: string, tf: FlagProTimeframe): FlagBoxItem => ({
+      id,
+      boxName: id,
+      tf,
+      tfTag: FLAGPRO_TF_LABELS[tf],
+      swingIdx: 0,
+      t1Ms: T0,
+      t2Ms: T0 + 10 * DAY,
+      formationTimeMs: T0,
+      confirmationTimeMs: T0 + 10 * DAY,
+      topPivotTimeMs: T0 + 10 * DAY,
+      bottomPivotTimeMs: T0 + 5 * DAY,
+      top: 2100,
+      bottom: 2050,
+      isMitigated: false,
+      baseColor: '#2962ff',
+      baseWidth: 2,
+      baseStyle: 'solid',
+      isBullish: false,
+      isPreIP: false,
+      isLSBull: false,
+      lsSourceTfTag: '',
+      targetIPTimeMs: 0,
+      targetIPIsHigh: false,
+      isBOFlag: false,
+      isRSBull: false,
+      isOInner: false,
+      isOInnerBull: false,
+      originSourceTfTag: '',
+      isSwap: false,
+      isSwapBull: false,
+      swapSourceRole: '',
+      rsTags: [],
+      conciseRoleTag: 'Flag-BE',
+      fullChainRoleTag: 'Flag-BE',
+      displayLabel: `${FLAGPRO_TF_LABELS[tf]} ▼ Flag`,
+      drawColor: '#2962ff',
+      drawWidth: 2,
+      drawStyle: 'solid',
+      isMacro: true,
+      hasTradeEntered: false,
+      passesRoleFilter: true,
+    });
+
+    const w1Box = makeBgBox('bg-w1', '1W');
+    const d1Box = makeBgBox('bg-d1', '1D');
+    const h4Box = makeBgBox('bg-h4', '4h');
+
+    const ipTimeMs = T0 + 12 * DAY;
+    const candles = makeSyntheticTrendWithFlags(
+      ipTimeMs - 10 * HOUR,
+      HOUR,
+      [
+        { target: 2075, bars: 10 },
+        { target: 2010, bars: 10 },
+      ],
+      2040
+    );
+    candles[10] = {
+      timestamp: ipTimeMs,
+      open: 2060,
+      high: 2075,
+      low: 2055,
+      close: 2058,
+      volume: 100,
+    };
+
+    const ip: IndependentPivotItem = {
+      id: 'ip-h4-hit',
+      timestampMs: ipTimeMs,
+      price: 2075,
+      isHigh: true,
+      hasIP: true,
+      fromBoxEdgeLock: true,
+      tfTags: ['H4'],
+      sourceTfs: ['4h'],
+      color: '#ff6d00',
+    };
+
+    const settings: FlagProSettings = {
+      ...DEFAULT_FLAGPRO_SETTINGS,
+      showIndepPivotSourceNodes: true,
+      timeframes: {
+        ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
+        '1W': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1W'], showBoxes: false, useAsIndepPivot: true },
+        '1D': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1D'], showBoxes: false, useAsIndepPivot: true },
+        '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], showBoxes: false, useAsIndepPivot: true },
+      },
+    };
+
+    const promoted = resolveIndepPivotSourceNodes({
+      activeBoxes: [],
+      backgroundBoxes: [w1Box, d1Box, h4Box],
+      allIndepPivots: [ip],
+      chartCandles: candles,
+      chartTf: '1h',
+      mtfCandles: {},
+      settings,
+      pointSize: 0.01,
+      pipSize: 0.1,
+    });
+
+    expect(promoted).toEqual([]);
+    expect(w1Box.reactedByIps).toBeUndefined();
+    expect(d1Box.reactedByIps).toBeUndefined();
+    expect(h4Box.reactedByIps).toBeUndefined();
   });
 });

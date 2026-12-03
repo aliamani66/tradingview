@@ -37,6 +37,8 @@
 | `frontend/src/flagpro/overlay/inspectTrade.ts` | show | `label` | Uses nodeName, then nodeTypeKey, then roleTag as the inspection label. |
 | `frontend/src/flagpro/overlay/useFlagProChartMount.tsx` | show | `FlagProChartHud` | Shows nodeName or nodeTypeKey in the replay toast. |
 | `frontend/src/flagpro/types.ts` | define | `FlagBoxItem`, `SimulatedTradeSetup` | Declares the optional nodeTypeKey on box and trade. |
+| `frontend/src/flagpro/ui/ZoneLockRulesCard.tsx` | use, show | `ZoneLockRulesCard`, `role_family`, `tf_role_family` | Selects exact vs `role_family` vs `tf_role_family` grouping when picking node keys in a rule. |
+| `frontend/src/flagpro/ui/zoneLockSummary.ts` | use | `collectAvailableBoxChoices`, `nodeGroupKeyOf`, `nodeTypeKeyOf`, `roleFamilyFromParts`, `nodeTypeKey` | Derives selectable zone group keys from boxes and setups for the sidebar rule editor. |
 
 ## Inconsistencies
 

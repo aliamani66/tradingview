@@ -427,16 +427,31 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             {!importStatus?.running ? (
-              <button
-                type="button"
-                onClick={() => void handleStartImport()}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[12px] font-bold cursor-pointer"
-              >
-                <DownloadCloud className="w-3.5 h-3.5" />
-                <span>شروع واردکردن تاریخچه</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleStartImport()}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[12px] font-bold cursor-pointer"
+                >
+                  <DownloadCloud className="w-3.5 h-3.5" />
+                  <span>شروع واردکردن تاریخچه</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = Date.now();
+                    setImportSource('local_hcc');
+                    setImportStartDate(toUtcDateStr(now - 12 * 365 * 86_400_000));
+                    setImportEndDate(toUtcDateStr(now - 86_400_000));
+                  }}
+                  title="انتخاب خودکار بازه ۱۲ ساله از آرشیو MT5 محلی و متاتریدر زنده"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#111a2e] hover:bg-slate-800 border border-slate-700/70 text-[11px] font-semibold text-amber-300 cursor-pointer"
+                >
+                  آرشیو ۱۲ ساله (MT5)
+                </button>
+              </>
             ) : (
               <button
                 type="button"

@@ -290,6 +290,29 @@ class BacktestImportService:
         else:
             self._finish(message=self._summary(total, bars_total, failed, "day"))
 
+    def _pick_best_hcc_entry(
+        self,
+        entries: List[Dict[str, Any]],
+        start_year: int,
+        end_year: int,
+        mt5_live_ok: bool,
+    ) -> Dict[str, Any]:
+        conn_server = ""
+        if mt5_live_ok and hasattr(self.mt5, "get_connection_status"):
+            try:
+                conn_server = str((self.mt5.get_connection_status() or {}).get("server") or "").lower()
+            except Exception:
+                conn_server = ""
+        target_years = set(range(start_year, end_year + 1))
+
+        def rank(e: Dict[str, Any]) -> Tuple[int, int, float, int]:
+            years = e.get("years")
+            covered = len(target_years.intersection(years)) if isinstance(years, (list, tuple, set)) else 1
+            srv_match = 1 if conn_server and str(e.get("server") or "").lower() == conn_server else 0
+            return (covered, srv_match, float(e.get("size_mb") or 0.0), int(e.get("score") or 0))
+
+        return max(entries, key=rank)
+
     async def _run_local_hcc(self, sym: str, days: List[dt.date]) -> None:
         entries = discover_local_mt5_hcc_sources().get(sym) or []
         mt5_live_ok = bool(self.mt5 is not None and getattr(self.mt5, "connected", False))
@@ -311,10 +334,12 @@ class BacktestImportService:
         hcc_max_ts = 0
 
         if entries:
-            self._update(message=f"[{sym}] Reading local MT5 .hcc cache...")
+            best_entry = self._pick_best_hcc_entry(entries, days[0].year, days[-1].year, mt5_live_ok)
+            srv_label = best_entry.get("server") or "local"
+            self._update(message=f"[{sym}] Reading local MT5 .hcc cache ({srv_label})...")
             decoded = await asyncio.to_thread(
                 decode_mt5_hcc_files_for_symbol,
-                entries[0]["files"],
+                best_entry["files"],
                 days[0].year,
                 days[-1].year,
                 int(meta["digits"]),
@@ -340,6 +365,7 @@ class BacktestImportService:
                         completed_days=min(len(days), len(days) * (i + STORE_CHUNK_BARS) // max(1, total)),
                         progress_pct=round(min(i + STORE_CHUNK_BARS, total) / max(1, total) * (70.0 if mt5_live_ok else 99.0), 1),
                     )
+                del decoded, ts_ms, opens, highs, lows, closes, vols, _spreads
             elif not mt5_live_ok:
                 self._finish(error=f"No usable 1m bars decoded from local .hcc files for {sym}.")
                 return

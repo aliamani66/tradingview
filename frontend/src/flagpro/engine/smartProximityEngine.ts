@@ -4,6 +4,7 @@ import {
   FlagProSettings,
   TF_TOP_DOWN_ORDER,
 } from '../types';
+import { boxAllowedByZoneLock } from './zoneLock';
 
 export interface LiveProximityMetrics {
   livePrice: number;
@@ -249,7 +250,9 @@ export function selectSmartVisibleBoxes(params: {
     b.selectionReason = undefined;
   }
 
-  if (!settings.boxesVisible || settings.boxDisplayFilter === 'none') {
+  const hasZoneLock = settings.zoneLock !== null;
+
+  if (!settings.boxesVisible || (!hasZoneLock && settings.boxDisplayFilter === 'none')) {
     return {
       visibleBoxes: [],
       proximityRadarCount: 0,
@@ -258,8 +261,10 @@ export function selectSmartVisibleBoxes(params: {
     };
   }
 
-  // Step 2: Pre-filter by per-TF `passesRoleFilter` and global `boxDisplayFilter`
+  // Step 2: Pre-filter by active zoneLock, per-TF `passesRoleFilter`, and global `boxDisplayFilter`
   const eligiblePool = activeBoxes.filter((b) => {
+    if (!boxAllowedByZoneLock(b, settings.zoneLock)) return false;
+    if (hasZoneLock) return true;
     if (focusedBoxId && b.id === focusedBoxId) return true;
     if (!b.passesRoleFilter) return false;
     if (settings.boxDisplayFilter === 'traded_only') {
@@ -291,6 +296,7 @@ export function selectSmartVisibleBoxes(params: {
       }
     }
     const extraPromoted = [...activeBoxes, ...promotedReactionBoxes].filter((b) => {
+      if (!boxAllowedByZoneLock(b, settings.zoneLock)) return false;
       if (classicIds.has(b.id)) return false;
       if (settings.showIndepPivotSourceNodes && b.reactedByIps?.length) return true;
       return settings.enableReactionRadar && Boolean(b.hasReaction);
@@ -303,10 +309,11 @@ export function selectSmartVisibleBoxes(params: {
         rb.selectionReason = 'reacted_node';
       }
     }
-    // Mouth nodes are always shown (the role filter and the display filter do not apply)
+    // Mouth nodes are always shown (the role filter and the display filter do not apply, except active zoneLock)
     const shownIds = new Set([...classicIds, ...extraPromoted.map((b) => b.id)]);
     const extraMouth: FlagBoxItem[] = [];
     for (const b of mouthBoxes) {
+      if (!boxAllowedByZoneLock(b, settings.zoneLock)) continue;
       if (shownIds.has(b.id)) continue;
       shownIds.add(b.id);
       b.selectionReason = 'mouth';
@@ -359,7 +366,11 @@ export function selectSmartVisibleBoxes(params: {
   const combinedProximityPool: FlagBoxItem[] = [...eligiblePool];
   const proxSeen = new Set(eligiblePool.map((b) => b.id));
   for (const bg of backgroundProximityPool) {
-    if (bg.passesRoleFilter && !proxSeen.has(bg.id)) {
+    if (
+      boxAllowedByZoneLock(bg, settings.zoneLock) &&
+      (hasZoneLock || bg.passesRoleFilter) &&
+      !proxSeen.has(bg.id)
+    ) {
       proxSeen.add(bg.id);
       combinedProximityPool.push(bg);
     }
@@ -472,12 +483,12 @@ export function selectSmartVisibleBoxes(params: {
   }
 
   // Window C: GLOBAL Structural Pivot-Reaction Nodes (at most `maxReacted` = 2 recent reactions TOTAL!)
-  // Reacted nodes bypass `passesRoleFilter` & `boxDisplayFilter` so verified reactions ALWAYS appear!
+  // Reacted nodes bypass `passesRoleFilter` & `boxDisplayFilter` so verified reactions ALWAYS appear (subject to active zoneLock)!
   const allReactedSourcePool = [
     ...activeBoxes,
     ...promotedReactionBoxes,
     ...backgroundProximityPool,
-  ];
+  ].filter((b) => boxAllowedByZoneLock(b, settings.zoneLock));
   const combinedCandidatePool = [...eligiblePool];
   const inCombinedIds = new Set(eligiblePool.map((b) => b.id));
   for (const b of allReactedSourcePool) {
@@ -503,9 +514,10 @@ export function selectSmartVisibleBoxes(params: {
     }
   }
 
-  // Window E: GUARANTEED mouth nodes (outside the recent / radar / reaction caps)
+  // Window E: GUARANTEED mouth nodes (outside the recent / radar / reaction caps, filtered by active zoneLock)
   const mouthIds = new Set<string>();
   for (const b of mouthBoxes) {
+    if (!boxAllowedByZoneLock(b, settings.zoneLock)) continue;
     selectedIds.add(b.id);
     mouthIds.add(b.id);
     if (!inCombinedIds.has(b.id)) {

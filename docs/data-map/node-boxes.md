@@ -33,11 +33,14 @@
 | `frontend/src/flagpro/engine/smartProximityEngine.ts` | use | `selectSmartVisibleBoxes`, `getRolePriorityScore` | Ranks boxes by proximity and role to choose visibleBoxes. |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | compute, carry | `applyTradeLedger`, `LedgerEntry` | Keeps the last seen box of each entered trade and adds frozen copies when the node disappears. |
 | `frontend/src/flagpro/engine/tradeSimulator.ts` | compute, use | `simulateFlagProTrades` | Simulates one trade per box and sets hasTradeEntered on the box. |
+| `frontend/src/flagpro/engine/zoneLock.ts` | use | `FlagBoxItem`, `boxAllowedByZoneLock` | Evaluates whether a `FlagBoxItem` matches an active zone lock rule so locked boxes bypass visibility filters. |
 | `frontend/src/flagpro/overlay/boxDrawExtent.ts` | use | `resolveBoxDrawExtent` | Decides how far right a box is drawn. |
 | `frontend/src/flagpro/overlay/flagProCanvasLayer.ts` | show | `RenderedBoxHitRect`, `getFlagProHitBoxAtPoint` | Draws boxes on the canvas and keeps hit rectangles per pane. |
 | `frontend/src/flagpro/overlay/useFlagProChartMount.tsx` | show, carry | `FlagProChartHud` | Passes the snapshot to the canvas layer and shows the hover and focus HUD for a box. |
 | `frontend/src/flagpro/store/useFlagProStore.ts` | carry | `HoveredFlagBoxState` | Holds the hovered box in the store. |
 | `frontend/src/flagpro/types.ts` | define | `FlagBoxItem`, `FlagProComputedSnapshot` | Defines the box shape and the snapshot lists boxes and visibleBoxes. |
+| `frontend/src/flagpro/ui/ZoneLockRulesCard.tsx` | carry, use | `ZoneLockRulesCard`, `FlagBoxItem` | Passes live chart `FlagBoxItem[]` into `collectAvailableBoxChoices` for the rule zone picker. |
+| `frontend/src/flagpro/ui/zoneLockSummary.ts` | use | `collectAvailableBoxChoices`, `FlagBoxItem` | Collects available box choices from `FlagBoxItem[]` and simulated trades for rule editing. |
 
 ## Inconsistencies
 

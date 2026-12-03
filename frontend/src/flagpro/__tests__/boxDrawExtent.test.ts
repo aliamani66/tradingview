@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { resolveBoxDrawExtent } from '../overlay/boxDrawExtent';
+import {
+  computeStaggeredLiveRightEdges,
+  resolveBoxDrawExtent,
+} from '../overlay/boxDrawExtent';
 import { FLAGPRO_TF_LABELS, FlagBoxItem, FlagProTimeframe } from '../types';
 
 const T = 1_700_006_400_000;
@@ -99,7 +102,7 @@ describe('resolveBoxDrawExtent', () => {
     expect(extent.extendInfinite).toBe(true);
   });
 
-  it('ends a mitigated box at its break candle', () => {
+  it('ends a mitigated box at its break candle even if mitigationTimeMs equals liveCandleTs', () => {
     const mitigated = makeBox({
       id: 'm',
       tf: '1m',
@@ -116,5 +119,172 @@ describe('resolveBoxDrawExtent', () => {
     });
     expect(extent.effectiveT2Ms).toBe(T + 6 * MIN);
     expect(extent.reachesLiveCandle).toBe(false);
+
+    const mitigatedAtLive = makeBox({
+      id: 'm-live',
+      tf: '1m',
+      t1Ms: T,
+      t2Ms: liveCandleTs,
+      isMitigated: true,
+      mitigationTimeMs: liveCandleTs,
+    });
+    const extentAtLive = resolveBoxDrawExtent({
+      box: mitigatedAtLive,
+      extensionMode: 'until_mitigated',
+      liveCandleTs,
+      snapshotMaxTimeMs: liveCandleTs,
+    });
+    expect(extentAtLive.effectiveT2Ms).toBe(liveCandleTs);
+    expect(extentAtLive.reachesLiveCandle).toBe(false);
+    expect(extentAtLive.extendInfinite).toBe(false);
+  });
+});
+
+describe('computeStaggeredLiveRightEdges', () => {
+  it('places smaller unmitigated boxes further right with >= 10px spacing', () => {
+    const h1 = makeBox({ id: 'h1', tf: '1h', t1Ms: T, bottom: 2000, top: 2040 });
+    const m15 = makeBox({ id: 'm15', tf: '15m', t1Ms: T + MIN, bottom: 2010, top: 2025 });
+    const m5 = makeBox({ id: 'm5', tf: '5m', t1Ms: T + 2 * MIN, bottom: 2015, top: 2020 });
+
+    const map = computeStaggeredLiveRightEdges({
+      items: [
+        { box: m5, reachesLiveCandle: true, extendInfinite: false },
+        { box: h1, reachesLiveCandle: true, extendInfinite: false },
+        { box: m15, reachesLiveCandle: true, extendInfinite: false },
+      ],
+      liveCandleX: 700,
+      viewRight: 950,
+      barSpace: 8,
+    });
+
+    expect(map.size).toBe(3);
+    const xH1 = map.get('h1')!;
+    const xM15 = map.get('m15')!;
+    const xM5 = map.get('m5')!;
+    expect(xH1).toBeLessThan(xM15);
+    expect(xM15).toBeLessThan(xM5);
+    expect(xM15 - xH1).toBeGreaterThanOrEqual(10);
+    expect(xM5 - xM15).toBeGreaterThanOrEqual(10);
+  });
+
+  it('omits mitigated boxes even if reachesLiveCandle or extendInfinite is flagged', () => {
+    const mitigated = makeBox({
+      id: 'mit',
+      tf: '15m',
+      t1Ms: T,
+      bottom: 2000,
+      top: 2010,
+      isMitigated: true,
+      mitigationTimeMs: T + 13 * MIN,
+    });
+    const alive = makeBox({
+      id: 'alive',
+      tf: '5m',
+      t1Ms: T,
+      bottom: 2000,
+      top: 2005,
+      isMitigated: false,
+    });
+
+    const map = computeStaggeredLiveRightEdges({
+      items: [
+        { box: mitigated, reachesLiveCandle: false, extendInfinite: false },
+        { box: alive, reachesLiveCandle: true, extendInfinite: false },
+      ],
+      liveCandleX: 700,
+      viewRight: 950,
+      barSpace: 8,
+    });
+
+    expect(map.has('mit')).toBe(false);
+    expect(map.has('alive')).toBe(true);
+  });
+
+  it('includes reacted but unmitigated boxes ordered by height', () => {
+    const large = makeBox({
+      id: 'large',
+      tf: '1h',
+      t1Ms: T,
+      bottom: 2000,
+      top: 2030,
+      hasReaction: true,
+      reactionCount: 1,
+      isMitigated: false,
+    });
+    const small = makeBox({
+      id: 'small',
+      tf: '5m',
+      t1Ms: T + MIN,
+      bottom: 2005,
+      top: 2012,
+      hasReaction: true,
+      reactionCount: 1,
+      isMitigated: false,
+    });
+
+    const map = computeStaggeredLiveRightEdges({
+      items: [
+        { box: small, reachesLiveCandle: true, extendInfinite: false },
+        { box: large, reachesLiveCandle: true, extendInfinite: false },
+      ],
+      liveCandleX: 700,
+      viewRight: 950,
+      barSpace: 8,
+    });
+
+    expect(map.size).toBe(2);
+    expect(map.get('large')!).toBeLessThan(map.get('small')!);
+  });
+
+  it('compresses stagger span proportionally under tight right margin while preserving monotonic order', () => {
+    const boxes = [
+      makeBox({ id: 'b1', tf: '1h', t1Ms: T, bottom: 2000, top: 2050 }),
+      makeBox({ id: 'b2', tf: '15m', t1Ms: T, bottom: 2000, top: 2030 }),
+      makeBox({ id: 'b3', tf: '5m', t1Ms: T, bottom: 2000, top: 2015 }),
+      makeBox({ id: 'b4', tf: '1m', t1Ms: T, bottom: 2000, top: 2005 }),
+    ];
+
+    const map = computeStaggeredLiveRightEdges({
+      items: boxes.map((box) => ({ box, reachesLiveCandle: true, extendInfinite: false })),
+      liveCandleX: 880,
+      viewRight: 920,
+      barSpace: 8,
+    });
+
+    const xs = boxes.map((b) => map.get(b.id)!);
+    for (const x of xs) {
+      expect(x).toBeGreaterThan(880);
+      expect(x).toBeLessThanOrEqual(916);
+    }
+    expect(xs[0]).toBeLessThan(xs[1]);
+    expect(xs[1]).toBeLessThan(xs[2]);
+    expect(xs[2]).toBeLessThan(xs[3]);
+  });
+
+  it('staggers extendInfinite boxes inward from viewRight - 4 so smallest sits furthest right', () => {
+    const h1 = makeBox({ id: 'h1', tf: '1h', t1Ms: T, bottom: 2000, top: 2040 });
+    const m15 = makeBox({ id: 'm15', tf: '15m', t1Ms: T + MIN, bottom: 2010, top: 2025 });
+    const m5 = makeBox({ id: 'm5', tf: '5m', t1Ms: T + 2 * MIN, bottom: 2015, top: 2020 });
+
+    const map = computeStaggeredLiveRightEdges({
+      items: [
+        { box: h1, reachesLiveCandle: false, extendInfinite: true },
+        { box: m15, reachesLiveCandle: false, extendInfinite: true },
+        { box: m5, reachesLiveCandle: false, extendInfinite: true },
+      ],
+      liveCandleX: 700,
+      viewRight: 950,
+      barSpace: 8,
+    });
+
+    const xH1 = map.get('h1')!;
+    const xM15 = map.get('m15')!;
+    const xM5 = map.get('m5')!;
+    expect(xM5).toBeLessThanOrEqual(946);
+    expect(xM5).toBeCloseTo(946, 5);
+    expect(xH1).toBeLessThan(xM15);
+    expect(xM15).toBeLessThan(xM5);
+    expect(xM15 - xH1).toBeGreaterThanOrEqual(10);
+    expect(xM5 - xM15).toBeGreaterThanOrEqual(10);
   });
 });

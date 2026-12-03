@@ -10,8 +10,7 @@ import {
   DEFAULT_RUNOFF_MS,
   DEFAULT_WARMUP_MS,
 } from '../backtest/runSettings';
-import { DEFAULT_FLAGPRO_SETTINGS } from '../types';
-import { buildOriginScenario, OriginScenario } from './fixtures/originScenario';
+import { buildOriginScenario, OriginScenario, scenarioSettings } from './fixtures/originScenario';
 
 const M1_MS = 60_000;
 
@@ -19,13 +18,7 @@ function makeSpecForScenario(
   s: OriginScenario,
   overrides: Partial<BacktestRunSpec> = {},
 ): BacktestRunSpec {
-  const base = {
-    ...DEFAULT_FLAGPRO_SETTINGS,
-    timeframes: {
-      ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
-      '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: true },
-    },
-  };
+  const base = scenarioSettings();
   return {
     id: 'run_scenario',
     symbol: 'XAUUSD',

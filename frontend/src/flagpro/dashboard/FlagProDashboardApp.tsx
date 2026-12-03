@@ -6,8 +6,12 @@ import {
 } from '../backtest/backtestApi';
 import { BacktestTrade } from '../backtest/tradePass';
 import { formatPickedKingsCsv } from '../engine/tradeFilters';
-import { buildFlagProTradesCsv } from '../engine/tradeSimulator';
-import { tradeMatchesZoneFilter } from '../engine/zoneLock';
+import {
+  buildZoneLockFromSelection,
+  normalizeZoneLock,
+  tradeMatchesZoneFilter,
+} from '../engine/zoneLock';
+import { EXIT_STRATEGY_MODELS } from '../engine/exitModelEvaluator';
 import {
   deleteScenarioFromDb,
   fetchFlagProSnapshotFromDb,
@@ -21,9 +25,12 @@ import {
 } from '../sync/flagProSyncBus';
 import {
   FlagProComputedSnapshot,
+  FlagProSettings,
   SavedDashboardScenario,
   SimulatedTradeSetup,
+  STOP_LOSS_MODES_ORDER,
   StopLossMode,
+  ZoneFilterRule,
   ZoneLockSettings,
 } from '../types';
 import {
@@ -44,11 +51,20 @@ import {
 import {
   extractTopStrategies,
   loadAnalyzerRules,
+  StrategyCategories,
+  StrategyCategoryId,
+  StrategyRankSortBy,
 } from './backtestAnalyzer';
 import {
   AnalyzerDashboardFilter,
   BacktestAnalyzerView,
+  BasketOverrideMode,
+  buildRuleFromProfile,
+  deriveUnionFromRules,
+  SelectedStrategyRef,
+  ZoneSourceTag,
 } from './BacktestAnalyzerView';
+import { describeHoursFa, extractZoneLockRules } from '../ui/zoneLockSummary';
 import { BacktestPanel } from './BacktestPanel';
 import { DashboardChainsTab } from './DashboardChainsTab';
 import { DashboardEquityTab } from './DashboardEquityTab';
@@ -73,6 +89,261 @@ import { TableSortState } from './tableSort';
 import './dashboard.css';
 
 const LS_DASHBOARD_SOURCE_KEY = 'flagpro_dashboard_source_v1';
+const LS_DASHBOARD_BASKET_KEY = 'flagpro_dashboard_basket_v1';
+const VALID_EXIT_MODEL_SET = new Set<string>(EXIT_STRATEGY_MODELS.map((m) => m.model));
+
+function filterFromBasketRules(rules: ZoneFilterRule[]): AnalyzerDashboardFilter | null {
+  if (rules.length === 0) return null;
+  const union = deriveUnionFromRules(rules);
+  if (!union) return null;
+  return {
+    ...union,
+    grouping: rules[0]?.grouping ?? 'exact',
+    rules,
+  };
+}
+
+function loadInitialBasketState(): {
+  basketRules: ZoneFilterRule[];
+  zoneSources: Record<string, ZoneSourceTag[]>;
+  basketOverrideMode: BasketOverrideMode;
+} {
+  try {
+    const raw = localStorage.getItem(LS_DASHBOARD_BASKET_KEY);
+    if (!raw) return { basketRules: [], zoneSources: {}, basketOverrideMode: 'per_rule' };
+    const parsed = JSON.parse(raw);
+    const rules = Array.isArray(parsed?.basketRules)
+      ? (parsed.basketRules as ZoneFilterRule[])
+      : [];
+    const zoneSources =
+      parsed?.zoneSources && typeof parsed.zoneSources === 'object'
+        ? (parsed.zoneSources as Record<string, ZoneSourceTag[]>)
+        : {};
+    const basketOverrideMode: BasketOverrideMode =
+      parsed?.basketOverrideMode === 'global_override' ? 'global_override' : 'per_rule';
+    return { basketRules: rules, zoneSources, basketOverrideMode };
+  } catch {
+    return { basketRules: [], zoneSources: {}, basketOverrideMode: 'per_rule' };
+  }
+}
+
+function persistBasketState(state: {
+  basketRules: ZoneFilterRule[];
+  zoneSources: Record<string, ZoneSourceTag[]>;
+  basketOverrideMode: BasketOverrideMode;
+}): void {
+  try {
+    localStorage.setItem(LS_DASHBOARD_BASKET_KEY, JSON.stringify(state));
+  } catch {}
+}
+
+export function resolveActiveSetupPool(params: {
+  snapshot: FlagProComputedSnapshot | null;
+  isRunSource: boolean;
+  scopeMode: DatasetScopeMode;
+  rawPool: SimulatedTradeSetup[];
+  pickedKingKeys: string[];
+  analyzerFilter: AnalyzerDashboardFilter | null;
+}): SimulatedTradeSetup[] {
+  const { snapshot, isRunSource, scopeMode, rawPool, pickedKingKeys, analyzerFilter } = params;
+  if (!snapshot) return [];
+  if (isRunSource || scopeMode === 'raw_unfiltered') {
+    return rawPool;
+  }
+  if (scopeMode === 'custom_kings' && pickedKingKeys.length > 0) {
+    const set = new Set(pickedKingKeys);
+    return rawPool.filter(
+      (t) => set.has(t.nodeTypeKey || `${t.tfTag} | ${t.conciseRole}`)
+    );
+  }
+  if (analyzerFilter !== null) {
+    return rawPool;
+  }
+  return snapshot.trades || [];
+}
+
+export function buildScenarioSettingsPatch(params: {
+  activeSettings: FlagProSettings;
+  scopeMode: DatasetScopeMode;
+  pickedKingKeys: string[];
+  analyzerFilter: AnalyzerDashboardFilter | null;
+  slModeOverride: StopLossMode;
+  exitModel: ExitStrategyModel;
+  sourceLabel?: string;
+}): Partial<FlagProSettings> {
+  const {
+    activeSettings,
+    scopeMode,
+    pickedKingKeys,
+    analyzerFilter,
+    slModeOverride,
+    exitModel,
+    sourceLabel,
+  } = params;
+  const builtLock = analyzerFilter
+    ? buildZoneLockFromSelection({
+        filter: analyzerFilter,
+        exitModel,
+        nowMs: Date.now(),
+        sourceLabel:
+          sourceLabel ||
+          (analyzerFilter.rules && analyzerFilter.rules.length > 0
+            ? analyzerFilter.rules.map((r) => r.label).filter(Boolean).join(' + ')
+            : 'سناریوی داشبورد'),
+      })
+    : null;
+  return {
+    ...activeSettings,
+    slMode: slModeOverride,
+    exitModel,
+    zoneLock: analyzerFilter ? builtLock : (activeSettings.zoneLock ?? null),
+    ...(scopeMode === 'custom_kings' && pickedKingKeys.length > 0
+      ? {
+          onlyTradeKings: true,
+          allowedKingsCsv: formatPickedKingsCsv(pickedKingKeys),
+        }
+      : {}),
+  };
+}
+
+export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): {
+  slModeOverride?: StopLossMode;
+  exitModel?: ExitStrategyModel;
+  zoneLock: ZoneLockSettings | null;
+  analyzerFilter: AnalyzerDashboardFilter | null;
+  basketRules: ZoneFilterRule[];
+  tablesUseActiveFilter: boolean;
+} {
+  const patch = sc.settingsPatch ?? {};
+  const normalizedLock = normalizeZoneLock(patch.zoneLock);
+  const slModeOverride =
+    patch.slMode && STOP_LOSS_MODES_ORDER.includes(patch.slMode) ? patch.slMode : undefined;
+  const exitModel =
+    patch.exitModel && VALID_EXIT_MODEL_SET.has(patch.exitModel)
+      ? patch.exitModel
+      : normalizedLock?.exitModel && VALID_EXIT_MODEL_SET.has(normalizedLock.exitModel)
+      ? normalizedLock.exitModel
+      : undefined;
+  if (!normalizedLock) {
+    return {
+      slModeOverride,
+      exitModel,
+      zoneLock: null,
+      analyzerFilter: null,
+      basketRules: [],
+      tablesUseActiveFilter: false,
+    };
+  }
+  const rules = extractZoneLockRules(normalizedLock).map((r) => ({
+    ...r,
+    slMode: r.slMode ?? slModeOverride,
+    exitModel: r.exitModel ?? exitModel ?? normalizedLock.exitModel,
+  }));
+  const analyzerFilter: AnalyzerDashboardFilter = {
+    allowedTfs: [...normalizedLock.allowedTfs],
+    allowedHours: [...normalizedLock.allowedHours],
+    side: normalizedLock.side,
+    selectedZoneKeys: [...normalizedLock.selectedZoneKeys],
+    grouping: normalizedLock.grouping,
+    ...(rules.length > 0 ? { rules } : {}),
+  };
+  return {
+    slModeOverride,
+    exitModel,
+    zoneLock: normalizedLock,
+    analyzerFilter,
+    basketRules: rules,
+    tablesUseActiveFilter: true,
+  };
+}
+
+export interface JournalCsvRow {
+  symbol: string;
+  tfTag: string;
+  nodeName: string;
+  side: 'BUY' | 'SELL';
+  entryTimeUtc: string;
+  entryPrice: string;
+  appliedSlMode: string;
+  appliedExitModel: string;
+  resolvedSlPrice: string;
+  resolvedExitPrice: string;
+  resolvedR: string;
+  netMoney: string;
+  exitReason: string;
+  matchedRuleLabel: string;
+}
+
+export function buildJournalCsvRows(
+  symbol: string,
+  evaluatedTrades: EvaluatedMoneyTrade[],
+  digits: number
+): JournalCsvRow[] {
+  return evaluatedTrades.map((row) => {
+    const t = row.setup;
+    const slPrice = row.resolvedSlPrice ?? t.slPrice;
+    const exitPrice = row.resolvedExitPrice ?? 0;
+    const rVal = row.resolvedR ?? row.effectiveR;
+    return {
+      symbol,
+      tfTag: t.tfTag,
+      nodeName: t.nodeName || t.conciseRole,
+      side: t.isBuy ? 'BUY' : 'SELL',
+      entryTimeUtc: new Date(t.entryTimeMs).toISOString(),
+      entryPrice: t.entryPrice.toFixed(digits),
+      appliedSlMode: row.appliedSlMode ?? 'atr_buffer',
+      appliedExitModel: row.appliedExitModel ?? 'scale_out_be',
+      resolvedSlPrice: slPrice.toFixed(digits),
+      resolvedExitPrice: exitPrice > 0 ? exitPrice.toFixed(digits) : '',
+      resolvedR: String(rVal),
+      netMoney: row.netMoney.toFixed(2),
+      exitReason: row.resolvedExitReason ?? row.outcomeLabel,
+      matchedRuleLabel: row.matchedRuleLabel ?? '',
+    };
+  });
+}
+
+export function buildDashboardJournalCsv(
+  symbol: string,
+  evaluatedTrades: EvaluatedMoneyTrade[],
+  digits: number
+): string {
+  const header = [
+    'Symbol',
+    'Timeframe',
+    'NodeName',
+    'Side',
+    'EntryTimeUTC',
+    'EntryPrice',
+    'AppliedSlMode',
+    'AppliedExitModel',
+    'ResolvedSlPrice',
+    'ResolvedExitPrice',
+    'ResolvedR',
+    'NetMoney',
+    'MatchedRule',
+    'ExitReason',
+  ].join(',');
+  const rows = buildJournalCsvRows(symbol, evaluatedTrades, digits).map((r) =>
+    [
+      r.symbol,
+      r.tfTag,
+      `"${r.nodeName.replace(/"/g, '""')}"`,
+      r.side,
+      r.entryTimeUtc,
+      r.entryPrice,
+      r.appliedSlMode,
+      r.appliedExitModel,
+      r.resolvedSlPrice,
+      r.resolvedExitPrice,
+      r.resolvedR,
+      r.netMoney,
+      `"${r.matchedRuleLabel.replace(/"/g, '""')}"`,
+      `"${r.exitReason.replace(/"/g, '""')}"`,
+    ].join(',')
+  );
+  return [header, ...rows].join('\n');
+}
 
 function loadInitialDashboardSource(): DashboardSource {
   try {
@@ -104,10 +375,35 @@ export const FlagProDashboardApp: React.FC = () => {
   const [dataSource, setDataSourceState] = useState<DashboardSource>(
     loadInitialDashboardSource
   );
+  const initialBasket = useMemo(() => loadInitialBasketState(), []);
   const [minSample, setMinSample] = useState<number>(30);
-  const [analyzerFilter, setAnalyzerFilter] =
-    useState<AnalyzerDashboardFilter | null>(null);
+  const [basketRules, setBasketRulesState] = useState<ZoneFilterRule[]>(initialBasket.basketRules);
+  const [zoneSources, setZoneSourcesState] = useState<Record<string, ZoneSourceTag[]>>(
+    initialBasket.zoneSources
+  );
+  const [basketOverrideMode, setBasketOverrideModeState] = useState<BasketOverrideMode>(
+    initialBasket.basketOverrideMode
+  );
+  const [analyzerCategories, setAnalyzerCategories] = useState<StrategyCategories | null>(null);
+  const [analyzerActiveCategory, setAnalyzerActiveCategory] =
+    useState<StrategyCategoryId | null>(null);
+  const [analyzerSelectedStrategy, setAnalyzerSelectedStrategy] =
+    useState<SelectedStrategyRef | null>(null);
+  const [analyzerMaxEqDdCapPct, setAnalyzerMaxEqDdCapPct] = useState<number>(0);
+  const [analyzerRankSortBy, setAnalyzerRankSortBy] =
+    useState<StrategyRankSortBy>('category_default');
+  const [analyzerFilter, setAnalyzerFilter] = useState<AnalyzerDashboardFilter | null>(() =>
+    filterFromBasketRules(initialBasket.basketRules)
+  );
   const [autoSmartPaused, setAutoSmartPaused] = useState<boolean>(false);
+
+  useEffect(() => {
+    persistBasketState({ basketRules, zoneSources, basketOverrideMode });
+  }, [basketRules, zoneSources, basketOverrideMode]);
+
+  const setBasketRules = (next: ZoneFilterRule[]) => setBasketRulesState(next);
+  const setZoneSources = (next: Record<string, ZoneSourceTag[]>) => setZoneSourcesState(next);
+  const setBasketOverrideMode = (next: BasketOverrideMode) => setBasketOverrideModeState(next);
   const [enabledAntiSlFilters, setEnabledAntiSlFilters] = useState<Set<AntiSlFilterId>>(() => {
     try {
       const raw = localStorage.getItem('flagpro_antisl_filters_v1');
@@ -165,8 +461,10 @@ export const FlagProDashboardApp: React.FC = () => {
   const [exitModel, setExitModel] = useState<ExitStrategyModel>('scale_out_be');
   const [slModeOverride, setSlModeOverride] = useState<StopLossMode>('atr_buffer');
   const [showDrawdown, setShowDrawdown] = useState<boolean>(true);
-  // Kings/node/mouth tables default to the raw pool; this switches them to the active-filter trades.
-  const [tablesUseActiveFilter, setTablesUseActiveFilter] = useState<boolean>(false);
+  // Kings/node/mouth tables switch to active-filter pool automatically when a basket/filter is active.
+  const [tablesUseActiveFilter, setTablesUseActiveFilter] = useState<boolean>(
+    () => initialBasket.basketRules.length > 0
+  );
 
   // Custom Kings Picker & Journal Filters
   const [pickedKingKeys, setPickedKingKeys] = useState<string[]>([]);
@@ -174,6 +472,7 @@ export const FlagProDashboardApp: React.FC = () => {
   const [journalSearch, setJournalSearch] = useState<string>('');
   const [journalTfFilter, setJournalTfFilter] = useState<string>('ALL');
   const [journalOutcomeFilter, setJournalOutcomeFilter] = useState<string>('ALL');
+  const [journalRuleFilter, setJournalRuleFilter] = useState<string>('ALL');
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -320,18 +619,14 @@ export const FlagProDashboardApp: React.FC = () => {
   const isRunSource = isBacktestSnapshot(snapshot) || dataSource.kind === 'run';
 
   const activeSetups: SimulatedTradeSetup[] = useMemo(() => {
-    if (!snapshot) return [];
-    let base: SimulatedTradeSetup[];
-    if (isRunSource || scopeMode === 'raw_unfiltered') {
-      base = rawPool;
-    } else if (scopeMode === 'custom_kings' && pickedKingKeys.length > 0) {
-      const set = new Set(pickedKingKeys);
-      base = rawPool.filter(
-        (t) => set.has(t.nodeTypeKey || `${t.tfTag} | ${t.conciseRole}`)
-      );
-    } else {
-      base = snapshot.trades || [];
-    }
+    let base = resolveActiveSetupPool({
+      snapshot,
+      isRunSource,
+      scopeMode,
+      rawPool,
+      pickedKingKeys,
+      analyzerFilter,
+    });
 
     if (analyzerFilter) {
       base = base.filter((t) => tradeMatchesZoneFilter(t, analyzerFilter));
@@ -356,8 +651,13 @@ export const FlagProDashboardApp: React.FC = () => {
   ]);
 
   const sim = useMemo(
-    () => computePortfolioSimulation(activeSetups, moneyCfg),
-    [activeSetups, moneyCfg]
+    () =>
+      computePortfolioSimulation(activeSetups, {
+        ...moneyCfg,
+        zoneFilter: analyzerFilter,
+        usePerRuleModels: basketOverrideMode === 'per_rule',
+      }),
+    [activeSetups, moneyCfg, analyzerFilter, basketOverrideMode]
   );
 
   const rawAntiSlPool: SimulatedTradeSetup[] = useMemo(() => {
@@ -376,11 +676,11 @@ export const FlagProDashboardApp: React.FC = () => {
   // Auto-apply Smart Analyzer preset on load / run change when `autoRunSmart` is enabled
   const lastAutoSmartKeyRef = React.useRef<string>('');
   useEffect(() => {
-    if (autoSmartPaused) return;
+    if (autoSmartPaused || basketRules.length > 0 || analyzerFilter !== null) return;
     if (rawAntiSlPool.length === 0) return;
     const rules = loadAnalyzerRules();
     if (!rules.autoRunSmart) return;
-    const dsKey = `${dataSource.kind === 'run' ? dataSource.runId : snapshot?.symbol || ''}:${rawAntiSlPool.length}:${enabledAntiSlFilters.size}`;
+    const dsKey = `${dataSource.kind === 'run' ? dataSource.runId : snapshot?.symbol || ''}:${rawPool.length}:${enabledAntiSlFilters.size}`;
     if (lastAutoSmartKeyRef.current === dsKey) return;
     lastAutoSmartKeyRef.current = dsKey;
     const profiles = extractTopStrategies({
@@ -395,17 +695,38 @@ export const FlagProDashboardApp: React.FC = () => {
     // Profiles flagged accountWiped (floating drawdown 100%) are never applied automatically.
     const picked = profiles.find((p) => !p.accountWiped);
     if (picked) {
+      const rule = buildRuleFromProfile(picked, `رتبه #${picked.rank}`);
+      const nextFilter: AnalyzerDashboardFilter = {
+        allowedTfs: rule.allowedTfs,
+        allowedHours: rule.allowedHours,
+        side: rule.side,
+        selectedZoneKeys: rule.selectedZoneKeys,
+        grouping: 'exact',
+        rules: [rule],
+      };
       setSlModeOverride(picked.slMode);
       setExitModel(picked.exitModel);
-      setAnalyzerFilter({
-        allowedTfs: picked.allowedTfs,
-        allowedHours: picked.allowedHours,
-        side: picked.side,
-        selectedZoneKeys: picked.selectedZoneKeys,
-        grouping: 'exact',
-      });
+      setBasketRulesState([rule]);
+      setBasketOverrideModeState('per_rule');
+      const nextSources: Record<string, ZoneSourceTag[]> = {};
+      const srcTag: ZoneSourceTag = {
+        label: rule.label ?? `رتبه #${picked.rank}`,
+        hoursIran: describeHoursFa(picked.allowedHours),
+      };
+      for (const zk of picked.selectedZoneKeys) nextSources[zk] = [srcTag];
+      setZoneSourcesState(nextSources);
+      setAnalyzerFilter(nextFilter);
+      setTablesUseActiveFilter(true);
     }
-  }, [rawAntiSlPool, dataSource, snapshot?.symbol, enabledAntiSlFilters.size]);
+  }, [
+    rawAntiSlPool,
+    dataSource,
+    snapshot?.symbol,
+    enabledAntiSlFilters.size,
+    autoSmartPaused,
+    basketRules.length,
+    analyzerFilter,
+  ]);
 
   const tablePoolTrades = tablesUseActiveFilter
     ? sim.evaluatedTrades
@@ -428,10 +749,27 @@ export const FlagProDashboardApp: React.FC = () => {
       minSample,
       splitAtMs: splitAt,
       slMode: moneyCfg.slModeOverride,
-      moneyCfg,
+      moneyCfg: tablesUseActiveFilter
+        ? {
+            ...moneyCfg,
+            zoneFilter: analyzerFilter,
+            usePerRuleModels: basketOverrideMode === 'per_rule',
+          }
+        : moneyCfg,
       riskThresholds,
+      evaluatedTrades: tablePoolTrades,
     });
-  }, [tablePoolTrades, minSample, isRunSource, snapshot, moneyCfg, riskThresholds]);
+  }, [
+    tablePoolTrades,
+    minSample,
+    isRunSource,
+    snapshot,
+    moneyCfg,
+    riskThresholds,
+    tablesUseActiveFilter,
+    analyzerFilter,
+    basketOverrideMode,
+  ]);
 
   const mouthDpRows = useMemo(
     () => buildMouthDpTable(tablePoolTrades),
@@ -491,22 +829,48 @@ export const FlagProDashboardApp: React.FC = () => {
     notify('لیست الگوهای منتخب مستقیماً روی چارت زنده اعمال شد.');
   };
 
-  const handleApplyZoneLockToChart = async (lock: ZoneLockSettings) => {
-    if (!(await isChartTabOpen())) {
-      notify('تب چارت باز نیست؛ اول چارت را باز کنید و دوباره بزنید.');
-      return;
+  const handleManualSlModeChange = (nextSl: StopLossMode) => {
+    setSlModeOverride(nextSl);
+    if (basketRules.length > 0) {
+      setBasketOverrideMode('global_override');
     }
+  };
+
+  const handleManualExitModelChange = (nextExit: ExitStrategyModel) => {
+    setExitModel(nextExit);
+    if (basketRules.length > 0) {
+      setBasketOverrideMode('global_override');
+    }
+  };
+
+  const handleApplyZoneLockToChart = async (lock: ZoneLockSettings) => {
+    let uniformSlMode: StopLossMode | undefined;
+    if (basketOverrideMode === 'global_override') {
+      uniformSlMode = slModeOverride;
+    } else if (lock.rules && lock.rules.length > 0) {
+      const ruleSlModes = Array.from(
+        new Set(lock.rules.map((r) => r.slMode).filter((m): m is StopLossMode => Boolean(m)))
+      );
+      if (ruleSlModes.length === 1) uniformSlMode = ruleSlModes[0];
+    } else {
+      uniformSlMode = slModeOverride;
+    }
+
     sendDashboardCommandToChart({
       type: 'apply_settings_to_chart',
       settingsPatch: {
         zoneLock: lock,
-        ...(moneyCfg.slModeOverride ? { slMode: moneyCfg.slModeOverride } : {}),
+        exitModel,
+        ...(uniformSlMode ? { slMode: uniformSlMode } : {}),
       },
     });
+    const chartOpen = await isChartTabOpen(180);
     const sideFa =
       lock.side === 'ALL' ? 'خرید و فروش' : lock.side === 'BUY' ? 'فقط خرید' : 'فقط فروش';
     notify(
-      `قفل نواحی روی اندیکاتور اعمال شد: ${lock.selectedZoneKeys.length || 'همه'} ناحیه · ${lock.allowedTfs.join('، ')} · ${lock.allowedHours.length} ساعت · ${sideFa}`
+      chartOpen
+        ? `قفل نواحی روی اندیکاتور اعمال شد: ${lock.selectedZoneKeys.length || 'همه'} ناحیه · ${lock.allowedTfs.join('، ')} · ${lock.allowedHours.length} ساعت · ${sideFa}`
+        : `قفل نواحی ذخیره شد و با باز کردن یا فوکوس چارت خودکار اعمال می‌شود (${lock.allowedTfs.join('، ')} · ${sideFa}).`
     );
   };
 
@@ -515,22 +879,26 @@ export const FlagProDashboardApp: React.FC = () => {
     const title =
       newScenarioName.trim() ||
       `سناریوی ${snapshot.symbol} (${sim.kpis.winRate}% WR)`;
+    const settingsPatch = buildScenarioSettingsPatch({
+      activeSettings: snapshot.activeSettings,
+      scopeMode,
+      pickedKingKeys,
+      analyzerFilter,
+      slModeOverride,
+      exitModel,
+      sourceLabel: title,
+    });
     const item: SavedDashboardScenario = {
       id: `sc_${Date.now()}`,
       name: title,
       description: `${snapshot.symbol} · ${snapshot.chartTf} · ${
-        scopeMode === 'custom_kings'
+        basketRules.length > 0
+          ? `${basketRules.length} قانون سبد`
+          : scopeMode === 'custom_kings'
           ? `${pickedKingKeys.length} الگوی منتخب`
           : 'تنظیمات فعال چارت'
       }`,
-      settingsPatch:
-        scopeMode === 'custom_kings' && pickedKingKeys.length > 0
-          ? {
-              ...snapshot.activeSettings,
-              onlyTradeKings: true,
-              allowedKingsCsv: formatPickedKingsCsv(pickedKingKeys),
-            }
-          : snapshot.activeSettings,
+      settingsPatch,
       metricsSummary: {
         trades: sim.kpis.totalTrades,
         winRate: sim.kpis.winRate,
@@ -550,8 +918,8 @@ export const FlagProDashboardApp: React.FC = () => {
   };
 
   const handleExportCsv = () => {
-    if (!snapshot || activeSetups.length === 0) return;
-    const csv = buildFlagProTradesCsv(snapshot.symbol, activeSetups, snapshot.digits);
+    if (!snapshot || sim.evaluatedTrades.length === 0) return;
+    const csv = buildDashboardJournalCsv(snapshot.symbol, sim.evaluatedTrades, snapshot.digits);
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -569,12 +937,21 @@ export const FlagProDashboardApp: React.FC = () => {
     };
   }, [sim.curve]);
 
+  const availableRuleLabels = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of sim.evaluatedTrades) {
+      if (item.matchedRuleLabel) set.add(item.matchedRuleLabel);
+    }
+    return Array.from(set);
+  }, [sim.evaluatedTrades]);
+
   const filteredJournal = useMemo(() => {
     const q = journalSearch.trim().toLowerCase();
     return sim.evaluatedTrades.filter((item) => {
       if (journalTfFilter !== 'ALL' && item.setup.tfTag !== journalTfFilter) return false;
-      if (journalOutcomeFilter === 'WIN' && item.effectiveR <= 0) return false;
-      if (journalOutcomeFilter === 'LOSS' && item.effectiveR >= 0) return false;
+      if (journalRuleFilter !== 'ALL' && item.matchedRuleLabel !== journalRuleFilter) return false;
+      if (journalOutcomeFilter === 'WIN' && (item.resolvedR ?? item.effectiveR) <= 0) return false;
+      if (journalOutcomeFilter === 'LOSS' && (item.resolvedR ?? item.effectiveR) >= 0) return false;
       const rawTp = item.rawHitTP ?? item.hitTP;
       if (journalOutcomeFilter === 'BIG_TP4' && rawTp < 4) return false;
       if (journalOutcomeFilter === 'BIG_TP5' && rawTp < 5) return false;
@@ -584,6 +961,9 @@ export const FlagProDashboardApp: React.FC = () => {
           item.setup.conciseRole,
           item.setup.roleTag,
           item.setup.tfTag,
+          item.matchedRuleLabel || '',
+          item.appliedSlMode || '',
+          item.appliedExitModel || '',
           item.setup.passport?.shortChartTitle || '',
           item.setup.passport?.descriptionFa || '',
           item.setup.passport?.causalChainText || '',
@@ -595,7 +975,7 @@ export const FlagProDashboardApp: React.FC = () => {
       }
       return true;
     });
-  }, [sim.evaluatedTrades, journalSearch, journalTfFilter, journalOutcomeFilter]);
+  }, [sim.evaluatedTrades, journalSearch, journalTfFilter, journalOutcomeFilter, journalRuleFilter]);
 
   const digits = snapshot?.digits ?? 2;
 
@@ -643,6 +1023,11 @@ export const FlagProDashboardApp: React.FC = () => {
           analyzerFilter={analyzerFilter}
           onClearAnalyzerFilter={() => {
             setAnalyzerFilter(null);
+            setBasketRulesState([]);
+            setZoneSourcesState({});
+            setBasketOverrideModeState('per_rule');
+            setAnalyzerSelectedStrategy(null);
+            setTablesUseActiveFilter(false);
             setAutoSmartPaused(true);
           }}
           enabledAntiSlFilters={enabledAntiSlFilters}
@@ -656,11 +1041,20 @@ export const FlagProDashboardApp: React.FC = () => {
           pipValuePerStdLot={pipValuePerStdLot}
           onChangePipValuePerStdLot={setPipValuePerStdLot}
           slModeOverride={slModeOverride}
-          onChangeSlMode={setSlModeOverride}
+          onChangeSlMode={handleManualSlModeChange}
           exitModel={exitModel}
-          onChangeExitModel={setExitModel}
+          onChangeExitModel={handleManualExitModelChange}
           onExportCsv={handleExportCsv}
           kpis={sim.kpis}
+          basketOverrideNotice={
+            basketRules.length > 0
+              ? {
+                  ruleCount: basketRules.length,
+                  overrideMode: basketOverrideMode,
+                  onRestorePerRule: () => setBasketOverrideMode('per_rule'),
+                }
+              : undefined
+          }
         />
 
         {activeTab === 'backtest' && (
@@ -692,18 +1086,43 @@ export const FlagProDashboardApp: React.FC = () => {
             onApplyToDashboard={(f) => {
               setAnalyzerFilter(f);
               if (f) {
+                setTablesUseActiveFilter(true);
                 setAutoSmartPaused(false);
                 setActiveTab('equity');
               } else {
+                setTablesUseActiveFilter(false);
                 setAutoSmartPaused(true);
               }
             }}
-            onSyncFilter={setAnalyzerFilter}
+            onSyncFilter={(f) => {
+              const prevJson = analyzerFilter ? JSON.stringify(analyzerFilter) : null;
+              const nextJson = f ? JSON.stringify(f) : null;
+              setAnalyzerFilter(f);
+              if (nextJson !== prevJson) {
+                setTablesUseActiveFilter(f !== null);
+              }
+            }}
             onChangeExitModel={setExitModel}
             onChangeSlMode={setSlModeOverride}
             onApplyToChart={(lock) => void handleApplyZoneLockToChart(lock)}
             onRiskThresholdsChange={setRiskThresholds}
             onNotify={notify}
+            basketRules={basketRules}
+            onBasketRulesChange={setBasketRules}
+            zoneSources={zoneSources}
+            onZoneSourcesChange={setZoneSources}
+            basketOverrideMode={basketOverrideMode}
+            onBasketOverrideModeChange={setBasketOverrideMode}
+            categories={analyzerCategories}
+            onCategoriesChange={setAnalyzerCategories}
+            activeCategory={analyzerActiveCategory}
+            onActiveCategoryChange={setAnalyzerActiveCategory}
+            selectedStrategy={analyzerSelectedStrategy}
+            onSelectedStrategyChange={setAnalyzerSelectedStrategy}
+            maxEqDdCapPct={analyzerMaxEqDdCapPct}
+            onMaxEqDdCapPctChange={setAnalyzerMaxEqDdCapPct}
+            rankSortBy={analyzerRankSortBy}
+            onRankSortByChange={setAnalyzerRankSortBy}
           />
         )}
 
@@ -723,12 +1142,54 @@ export const FlagProDashboardApp: React.FC = () => {
                 type: 'apply_settings_to_chart',
                 settingsPatch: sc.settingsPatch,
               });
-              notify(`سناریوی «${sc.name}» روی چارت اعمال شد.`);
+              const hydrated = extractDashboardBasketFromScenario(sc);
+              if (hydrated.slModeOverride) setSlModeOverride(hydrated.slModeOverride);
+              if (hydrated.exitModel) setExitModel(hydrated.exitModel);
+              setBasketRulesState(hydrated.basketRules);
+              setBasketOverrideModeState('per_rule');
+              const hydratedSources: Record<string, ZoneSourceTag[]> = {};
+              for (const r of hydrated.basketRules) {
+                const tag: ZoneSourceTag = {
+                  label: r.label ?? sc.name,
+                  hoursIran: describeHoursFa(r.allowedHours),
+                };
+                for (const zk of r.selectedZoneKeys) {
+                  hydratedSources[zk] = [...(hydratedSources[zk] ?? []), tag];
+                }
+              }
+              setZoneSourcesState(hydratedSources);
+              setAnalyzerFilter(hydrated.analyzerFilter);
+              setTablesUseActiveFilter(hydrated.tablesUseActiveFilter);
+              if (hydrated.analyzerFilter) setAutoSmartPaused(false);
+              notify(`سناریوی «${sc.name}» روی داشبورد و چارت اعمال شد.`);
             }}
             onDeleteScenario={async (id) => {
               await deleteScenarioFromDb(id);
               setSavedScenarios(await fetchSavedScenariosFromDb());
             }}
+            basketSummaryInfo={
+              basketRules.length > 0
+                ? {
+                    ruleCount: basketRules.length,
+                    overrideMode: basketOverrideMode,
+                    onRestorePerRule: () => setBasketOverrideMode('per_rule'),
+                    onApplyBasketToChart: () => {
+                      const lock = analyzerFilter
+                        ? buildZoneLockFromSelection({
+                            filter: analyzerFilter,
+                            exitModel,
+                            nowMs: Date.now(),
+                            sourceLabel: basketRules
+                              .map((r) => r.label)
+                              .filter(Boolean)
+                              .join(' + '),
+                          })
+                        : null;
+                      if (lock) void handleApplyZoneLockToChart(lock);
+                    },
+                  }
+                : undefined
+            }
           />
         )}
 
@@ -773,7 +1234,7 @@ export const FlagProDashboardApp: React.FC = () => {
             startingBalance={startingBalance}
             curve={sim.curve}
             exitModel={exitModel}
-            onSelectExitModel={setExitModel}
+            onSelectExitModel={handleManualExitModelChange}
             scaleOutRows={scaleOutRows}
             slBattle={slBattle}
             onApplySlModeToChart={(mode, title) => {
@@ -787,6 +1248,15 @@ export const FlagProDashboardApp: React.FC = () => {
             onToggleSlSort={(k) => toggleTblSort('sl', k)}
             slSortArrow={(k) => tblArrow('sl', k)}
             breakdowns={breakdowns}
+            basketSummaryInfo={
+              basketRules.length > 0
+                ? {
+                    ruleCount: basketRules.length,
+                    overrideMode: basketOverrideMode,
+                    onRestorePerRule: () => setBasketOverrideMode('per_rule'),
+                  }
+                : undefined
+            }
           />
         )}
 
@@ -797,6 +1267,9 @@ export const FlagProDashboardApp: React.FC = () => {
           <DashboardMonitoringTabs
             activeTab={activeTab}
             byWeek={breakdowns.byWeek}
+            weeklyTrades={sim.evaluatedTrades}
+            minTimeMs={snapshot?.minTimeMs}
+            maxTimeMs={snapshot?.maxTimeMs}
             weeklySort={tableSorts.weekly}
             onToggleSort={toggleTblSort}
             sortArrow={tblArrow}
@@ -817,6 +1290,9 @@ export const FlagProDashboardApp: React.FC = () => {
             onChangeJournalTfFilter={setJournalTfFilter}
             journalOutcomeFilter={journalOutcomeFilter}
             onChangeJournalOutcomeFilter={setJournalOutcomeFilter}
+            journalRuleFilter={journalRuleFilter}
+            onChangeJournalRuleFilter={setJournalRuleFilter}
+            availableRuleLabels={availableRuleLabels}
             journalSort={tableSorts.journal}
             digits={digits}
             isRunSource={isRunSource}

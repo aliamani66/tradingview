@@ -1,6 +1,7 @@
 import { summarizeTradeStats } from './tradeStatsSummary';
 import { Candle } from '../../types/chart';
-import { tradeAllowedByZoneLock } from './zoneLock';
+import { evaluateTradeWithExitModel } from './exitModelEvaluator';
+import { resolveTradeExecutionSpec, tradeAllowedByZoneLock } from './zoneLock';
 import {
   FlagBoxItem,
   FlagProComputedSnapshot,
@@ -10,7 +11,7 @@ import {
   STOP_LOSS_MODES_ORDER,
 } from '../types';
 import { stableBoxKey } from './nodeKey';
-import { advanceEnteredTrade } from './tradeSimulator';
+import { advanceEnteredTrade, cloneTradeWithExecution } from './tradeSimulator';
 
 /**
  * Trade ledger: a trade that has entered is a fact, like a position opened in the live market.
@@ -65,10 +66,10 @@ const DISPLAY_ONLY_SETTINGS: Array<keyof FlagProSettings> = [
 export const LEDGER_LOCK_PART_SEPARATOR = '\u0001';
 
 /**
- * Settings a zone-lock apply from the dashboard changes (it sends `slMode` with the lock). They form
- * the lock part of the key: in 'reset' mode a change starts a new ledger, in 'keep' mode it does not.
+ * Settings a zone-lock apply from the dashboard changes (it sends `slMode` / `exitModel` with the lock).
+ * They form the lock part of the key: in 'reset' mode a change starts a new ledger, in 'keep' mode it does not.
  */
-const LOCK_PART_SETTINGS = ['zoneLock', 'slMode'] as const;
+const LOCK_PART_SETTINGS = ['zoneLock', 'slMode', 'exitModel'] as const;
 
 const scopePartOf = (key: string) => key.split(LEDGER_LOCK_PART_SEPARATOR)[0];
 
@@ -114,6 +115,50 @@ function ownStopOutcome(recorded: SimulatedTradeSetup, fresh: SimulatedTradeSetu
   return null;
 }
 
+function resolveLedgerEntryTrade(
+  rawTrade: SimulatedTradeSetup,
+  settings: FlagProSettings,
+  keepOnLockChange: boolean
+): SimulatedTradeSetup {
+  const recordedSlMode =
+    rawTrade.appliedSlMode ??
+    STOP_LOSS_MODES_ORDER.find((m) => rawTrade.slModes?.[m]?.slPrice === rawTrade.slPrice) ??
+    settings.slMode;
+  const spec = resolveTradeExecutionSpec(
+    rawTrade,
+    settings.zoneLock,
+    recordedSlMode,
+    settings.exitModel
+  );
+  const targetSlMode =
+    spec === null
+      ? recordedSlMode
+      : keepOnLockChange && !spec.rule?.slMode
+      ? recordedSlMode
+      : spec.slMode;
+  const targetExitModel = spec ? spec.exitModel : settings.exitModel;
+  const matchedRule = spec?.rule ?? null;
+
+  const modeRes = rawTrade.slModes?.[targetSlMode];
+  const syntheticStaleSlMode =
+    Boolean(modeRes) &&
+    modeRes!.slPrice === rawTrade.slPrice &&
+    (modeRes!.isClosed !== rawTrade.isClosed ||
+      modeRes!.scaleOutAvgR !== rawTrade.scaleOutAvgR ||
+      modeRes!.hitTP !== rawTrade.hitTP);
+  const evalSource = syntheticStaleSlMode
+    ? ({ ...rawTrade, slModes: undefined } as unknown as SimulatedTradeSetup)
+    : rawTrade;
+
+  const ev = evaluateTradeWithExitModel(
+    evalSource,
+    targetSlMode,
+    targetExitModel,
+    matchedRule
+  );
+  return cloneTradeWithExecution(rawTrade, ev);
+}
+
 /** Fresh outcome from the engine on top of the recorded trade: what was true at entry does not change. */
 function withFreshOutcome(recorded: SimulatedTradeSetup, fresh: SimulatedTradeSetup): SimulatedTradeSetup {
   const base: SimulatedTradeSetup = {
@@ -123,8 +168,10 @@ function withFreshOutcome(recorded: SimulatedTradeSetup, fresh: SimulatedTradeSe
     passesRoleFilter: fresh.passesRoleFilter,
     rejectedByChartFilter: fresh.rejectedByChartFilter,
   };
-  // A closed trade stays closed
-  if (recorded.isClosed) return base;
+  // A closed trade stays closed, while fresh slModes still allow re-evaluating other exit/SL tracks
+  if (recorded.isClosed) {
+    return fresh.slModes ? { ...base, slModes: fresh.slModes } : base;
+  }
   const own = ownStopOutcome(recorded, fresh);
   if (own) {
     const tpTimes = own.tpTimes ?? [];
@@ -255,7 +302,10 @@ export function applyTradeLedger(params: {
     };
     entry.trade = { ...entry.trade, boxId: frozen.id, nodeRemovedAtMs: entry.removedAtMs };
     // Once the trade has closed the frozen node is no longer drawn; the trade stays in the stats
-    if (entry.active && !(keepOnLockChange && entry.lockBlocked) && !entry.trade.isClosed) frozenBoxes.push(frozen);
+    const resolvedForFrozen = resolveLedgerEntryTrade(entry.trade, settings, keepOnLockChange);
+    if (entry.active && !(keepOnLockChange && entry.lockBlocked) && !resolvedForFrozen.isClosed) {
+      frozenBoxes.push(frozen);
+    }
   }
 
   const all = Array.from(ledger.entries.values()).sort(
@@ -270,7 +320,7 @@ export function applyTradeLedger(params: {
         e.active &&
         (keepOnLockChange ? !e.lockBlocked : tradeAllowedByZoneLock(e.trade, settings.zoneLock))
     )
-    .map((e) => e.trade);
+    .map((e) => resolveLedgerEntryTrade(e.trade, settings, keepOnLockChange));
 
   // One shared rule (M-01 / M-02): only closed trades are a win or a loss, open ones are outside win rate and net R
   const tradeStats = summarizeTradeStats(trades);

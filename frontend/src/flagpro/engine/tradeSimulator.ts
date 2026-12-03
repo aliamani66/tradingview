@@ -10,13 +10,69 @@ import {
   SingleSlModeOutcome,
   STOP_LOSS_MODES_ORDER,
 } from '../types';
+import {
+  EvaluatedTradeExecution,
+  evaluateTradeWithExitModel,
+} from './exitModelEvaluator';
 import { resolveTradeDirection } from './nodeIdentity';
 import { findBarIndexMs } from './pivotTimeMapper';
-import { tradeAllowedByZoneLock } from './zoneLock';
+import {
+  boxAllowedByZoneLock,
+  collectZoneLockRequiredTfs,
+  resolveTradeExecutionSpec,
+} from './zoneLock';
 import {
   simulateSingleModeLifecycle,
   simulateSingleNodeTrade,
 } from './singleNodeSim';
+
+/**
+ * Shallow-clones a raw `SimulatedTradeSetup` with per-rule / per-model execution metadata
+ * so `allEvaluatedTrades` remains completely raw & unmutated.
+ */
+export function cloneTradeWithExecution(
+  tradeItem: SimulatedTradeSetup,
+  ev: EvaluatedTradeExecution
+): SimulatedTradeSetup {
+  const modeRes = tradeItem.slModes?.[ev.slMode];
+  const tpTimes = modeRes?.tpTimes ?? [];
+  const sign = tradeItem.isBuy ? 1 : -1;
+  return {
+    ...tradeItem,
+    slPrice: ev.effectiveSlPrice,
+    risk: modeRes?.riskPrice ?? tradeItem.risk,
+    riskPips: ev.effectiveSlPips,
+    hitTP: ev.hitTP,
+    isClosed: ev.isClosed,
+    exitTimeMs: ev.exitTimeMs,
+    matchedRuleId: ev.matchedRuleId,
+    matchedRuleLabel: ev.matchedRuleLabel,
+    appliedSlMode: ev.slMode,
+    appliedExitModel: ev.exitModel,
+    rResult: ev.rResult,
+    outcome: ev.outcome,
+    exitReason: ev.exitReason,
+    exitPrice: ev.exitPrice,
+    ...(modeRes
+      ? {
+          tp1: tradeItem.entryPrice + sign * modeRes.riskPrice * 1,
+          tp2: tradeItem.entryPrice + sign * modeRes.riskPrice * 2,
+          tp3: tradeItem.entryPrice + sign * modeRes.riskPrice * 3,
+          tp4: tradeItem.entryPrice + sign * modeRes.riskPrice * 4,
+          tp5: tradeItem.entryPrice + sign * modeRes.riskPrice * 6,
+          tp6: tradeItem.entryPrice + sign * modeRes.riskPrice * 10,
+          tp1TimeMs: tpTimes[0] ?? tradeItem.tp1TimeMs,
+          tp2TimeMs: tpTimes[1] ?? tradeItem.tp2TimeMs,
+          tp3TimeMs: tpTimes[2] ?? tradeItem.tp3TimeMs,
+          tp4TimeMs: tpTimes[3] ?? tradeItem.tp4TimeMs,
+          tp5TimeMs: tpTimes[4] ?? tradeItem.tp5TimeMs,
+          tp6TimeMs: tpTimes[5] ?? tradeItem.tp6TimeMs,
+          mfeR: modeRes.mfeR ?? tradeItem.mfeR,
+          mfeTimeMs: modeRes.mfeTimeMs ?? tradeItem.mfeTimeMs,
+        }
+      : {}),
+  };
+}
 
 /**
  * Carries an already-entered trade forward on `exitSeries` with its entry, stop loss and targets
@@ -31,7 +87,8 @@ export function advanceEnteredTrade(params: {
   pipSize: number;
 }): SimulatedTradeSetup {
   const { trade, exitSeries, settings, pointSize, pipSize } = params;
-  if (trade.isClosed || exitSeries.length === 0) return trade;
+  const anySlOpen = Object.values(trade.slModes || {}).some((m) => m && !m.isClosed);
+  if ((trade.isClosed && !anySlOpen) || exitSeries.length === 0) return trade;
 
   const safePip = pipSize > 0 ? pipSize : pointSize * 10;
   const fallbackSpread = Math.max(0, settings.estimatedSpreadPips * safePip);
@@ -64,7 +121,7 @@ export function advanceEnteredTrade(params: {
   }
   if (!active || !tpTimes) return trade;
 
-  return {
+  const nextBase: SimulatedTradeSetup = {
     ...trade,
     slModes,
     tp1TimeMs: tpTimes[0] ?? 0,
@@ -81,6 +138,20 @@ export function advanceEnteredTrade(params: {
     realizedR: active.standardR,
     scaleOutAvgR: active.scaleOutAvgR,
   };
+  if (trade.appliedSlMode || trade.appliedExitModel) {
+    const ev = evaluateTradeWithExitModel(
+      nextBase,
+      trade.appliedSlMode ?? settings.slMode,
+      trade.appliedExitModel ?? settings.exitModel,
+      null
+    );
+    return {
+      ...cloneTradeWithExecution(nextBase, ev),
+      matchedRuleId: trade.matchedRuleId,
+      matchedRuleLabel: trade.matchedRuleLabel,
+    };
+  }
+  return nextBase;
 }
 
 /**
@@ -141,17 +212,27 @@ export function simulateFlagProTrades(params: {
   const allEvaluatedTrades: SimulatedTradeSetup[] = [];
   const activeTrades: SimulatedTradeSetup[] = [];
   const m1List = mtfCandles['1m'];
+  const requiredLockTfs = new Set(collectZoneLockRequiredTfs(settings.zoneLock));
 
   for (let b = 0; b < simBoxes.length; b++) {
     const box = simBoxes[b];
     const isPromoted = promotedIdSet.has(box.id);
     const hasMouth = Boolean(box.mouthLinks && box.mouthLinks.length > 0);
+    const isLockedBoxAllowed =
+      settings.zoneLock !== null && boxAllowedByZoneLock(box, settings.zoneLock);
     const tfCfg = settings.timeframes[box.tf];
-    if (!isPromoted && !hasMouth && (!tfCfg || !tfCfg.showBoxes)) continue;
+    if (
+      !isPromoted &&
+      !hasMouth &&
+      (!tfCfg || (!tfCfg.showBoxes && !requiredLockTfs.has(box.tf)))
+    ) {
+      continue;
+    }
 
     if (
       !isPromoted &&
       !hasMouth &&
+      !isLockedBoxAllowed &&
       !settings.tradeMacroTFs &&
       FLAGPRO_TF_SECONDS[box.tf] >= 3600
     ) {
@@ -180,15 +261,30 @@ export function simulateFlagProTrades(params: {
         ? historicalSegments?.[box.tf]?.[box.segmentIdx]
         : undefined;
 
+    const nativeCandles = mtfCandles[box.tf];
+    const boxTfMs = FLAGPRO_TF_SECONDS[box.tf] * 1000;
+    const chartStepMs =
+      chartCandles.length >= 2
+        ? Math.max(60_000, chartCandles[1].timestamp - chartCandles[0].timestamp)
+        : boxTfMs;
+    const nativeCoversBox =
+      Boolean(nativeCandles && nativeCandles.length >= 5) &&
+      box.t1Ms >= nativeCandles![0].timestamp - boxTfMs &&
+      box.t2Ms <= nativeCandles![nativeCandles!.length - 1].timestamp;
+    const chartCoversBox =
+      chartCandles.length >= 5 &&
+      box.t1Ms >= chartCandles[0].timestamp - boxTfMs &&
+      box.t2Ms <= chartCandles[chartCandles.length - 1].timestamp;
+
     const refCandles =
       segCandles && segCandles.length >= 5
         ? segCandles
-        : chartCandles.length > 0 &&
-          box.t1Ms >=
-            chartCandles[0].timestamp - FLAGPRO_TF_SECONDS[box.tf] * 1000
+        : nativeCoversBox && (boxTfMs < chartStepMs || !chartCoversBox)
+        ? nativeCandles!
+        : chartCoversBox
         ? chartCandles
-        : mtfCandles[box.tf] && mtfCandles[box.tf]!.length > 0
-        ? mtfCandles[box.tf]!
+        : nativeCandles && nativeCandles.length >= 5
+        ? nativeCandles
         : chartCandles;
 
     if (refCandles.length < 5) continue;
@@ -229,16 +325,38 @@ export function simulateFlagProTrades(params: {
 
     allEvaluatedTrades.push(tradeItem);
 
-    if (
+    if (settings.zoneLock !== null) {
+      const spec = resolveTradeExecutionSpec(
+        tradeItem,
+        settings.zoneLock,
+        settings.slMode,
+        settings.exitModel
+      );
+      if (spec !== null) {
+        box.hasTradeEntered = true;
+        const ev = evaluateTradeWithExitModel(
+          tradeItem,
+          spec.slMode,
+          spec.exitModel,
+          spec.rule
+        );
+        activeTrades.push(cloneTradeWithExecution(tradeItem, ev));
+      }
+    } else if (
       (box.passesRoleFilter ||
         hasMouth ||
         box.hasReaction ||
         Boolean(box.reactedByIps?.length)) &&
       !tradeItem.rejectedByChartFilter
     ) {
-      // The zone lock restricts only which trades are listed; box selection keeps seeing the flag.
       box.hasTradeEntered = true;
-      if (tradeAllowedByZoneLock(tradeItem, settings.zoneLock)) activeTrades.push(tradeItem);
+      const ev = evaluateTradeWithExitModel(
+        tradeItem,
+        settings.slMode,
+        settings.exitModel,
+        null
+      );
+      activeTrades.push(cloneTradeWithExecution(tradeItem, ev));
     }
   }
 
@@ -304,9 +422,15 @@ export function buildFlagProTradesCsv(
       (t.tp6 ?? (t.isBuy ? t.entryPrice + t.risk * 10 : t.entryPrice - t.risk * 10)).toFixed(digits),
       `TP${t.hitTP}`,
       (t.mfeR ?? 0).toFixed(2),
-      t.scaleOutAvgR.toFixed(2),
-      t.isClosed ? (t.hitTP > 0 ? `TP${t.hitTP}_CLOSED` : 'SL_HIT') : 'OPEN',
-      t.realizedR,
+      (t.rResult ?? t.scaleOutAvgR).toFixed(2),
+      t.exitReason
+        ? `"${t.exitReason.replace(/"/g, '""')}"`
+        : t.isClosed
+        ? t.hitTP > 0
+          ? `TP${t.hitTP}_CLOSED`
+          : 'SL_HIT'
+        : 'OPEN',
+      t.rResult ?? t.realizedR,
       `"${
         t.passport?.anchorIp
           ? `${t.passport.anchorIp.isHigh ? 'IP-H' : 'IP-L'}(${t.passport.anchorIp.tfLabel})`

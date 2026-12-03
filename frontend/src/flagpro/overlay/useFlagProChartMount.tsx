@@ -5,6 +5,7 @@ import { sliceCandlesAtReplayTime } from '../../services/replayEngine';
 import { useChartStore } from '../../store/useChartStore';
 import { Candle, LiveTick, ReplayState, SymbolInfo, Timeframe } from '../../types/chart';
 import { backtestApi } from '../backtest/backtestApi';
+import { EXIT_MODEL_SHORT_LABELS } from '../dashboard/nodeTypeTable';
 import { loadMtfCandleBundle } from '../engine/mtfDataManager';
 import { emptyFlagProSnapshot, runFlagProPipeline } from '../engine/pipeline';
 import {
@@ -15,11 +16,13 @@ import {
 } from '../engine/tradeLedger';
 import { HoveredFlagBoxState, useFlagProStore } from '../store/useFlagProStore';
 import {
+  LS_PENDING_SETTINGS_CMD_KEY,
   publishFlagProSnapshot,
   sendChartPong,
   subscribeFlagProSync,
 } from '../sync/flagProSyncBus';
 import { FlagBoxItem, SimulatedTradeSetup } from '../types';
+import { SL_MODE_SHORT_LABELS_FA } from '../ui/zoneLockSummary';
 import {
   ensureFlagProIndicatorRegistered,
   FLAGPRO_INDICATOR_NAME,
@@ -628,6 +631,27 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
   // 4. Listen for Two-Way Live Sync Commands from the Separate Dashboard Browser Tab
   useEffect(() => {
     if (paneId !== 'pane-1') return;
+
+    useFlagProStore.getState().hydratePendingExternalSettingsPatch();
+
+    const onWindowFocus = () => {
+      useFlagProStore.getState().hydratePendingExternalSettingsPatch();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        useFlagProStore.getState().hydratePendingExternalSettingsPatch();
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === LS_PENDING_SETTINGS_CMD_KEY) {
+        useFlagProStore.getState().hydratePendingExternalSettingsPatch();
+      }
+    };
+
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('storage', onStorage);
+
     const unsub = subscribeFlagProSync((msg) => {
       if (msg.type === 'chart_ping') {
         sendChartPong(useChartStore.getState().symbol);
@@ -700,7 +724,12 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         })();
       }
     });
-    return unsub;
+    return () => {
+      unsub();
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('storage', onStorage);
+    };
   }, [paneId, chartRef]);
 
   const clearFocus = useCallback(() => {
@@ -730,12 +759,14 @@ export const FlagProChartHud: React.FC<{
     y: number;
   } | null;
   focusedBoxId?: string | null;
+  focusedBox?: FlagBoxItem | null;
   onClearFocus: ClearFocusCallback;
   digits: number;
   paneId?: string;
 }> = ({
   hoveredBox: propHoveredBox,
   focusedBoxId: propFocusedBoxId,
+  focusedBox: propFocusedBox,
   onClearFocus,
   digits,
   paneId: propPaneId,
@@ -752,7 +783,7 @@ export const FlagProChartHud: React.FC<{
   const hoveredBox = propHoveredBox ?? storeHoveredBox;
   const focusedBoxId = propFocusedBoxId ?? storeFocusedBoxId;
 
-  const focusedBox = useFlagProStore((s) => {
+  const storeFocusedBox = useFlagProStore((s) => {
     if (!focusedBoxId) return null;
     const paneSnap = s.snapshotsByPane[resolvedPaneId];
     const paneHit = paneSnap?.boxes.find((b) => b.id === focusedBoxId);
@@ -764,6 +795,7 @@ export const FlagProChartHud: React.FC<{
     return null;
   });
 
+  const focusedBox = propFocusedBox ?? storeFocusedBox;
   const passport = hoveredBox?.box.passport;
   const focusedPassport = focusedBox?.passport;
 
@@ -787,6 +819,26 @@ export const FlagProChartHud: React.FC<{
                   سواپ نسل {focusedPassport.swapGeneration}
                 </span>
               )}
+              {(focusedPassport || focusedBox) && (() => {
+                const focusReactionCount =
+                  focusedPassport?.reactionCount ??
+                  focusedBox?.reactionCount ??
+                  focusedBox?.reactions?.length ??
+                  0;
+                return (
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                      focusReactionCount === 0
+                        ? 'bg-[#089981]/20 text-[#089981]'
+                        : 'bg-[#ffd700]/20 text-[#ffd700]'
+                    }`}
+                  >
+                    {focusReactionCount === 0
+                      ? 'بدون واکنش (۰ بار)'
+                      : `⚡ ${focusReactionCount} بار واکنش`}
+                  </span>
+                );
+              })()}
             </div>
             <button
               type="button"
@@ -822,6 +874,20 @@ export const FlagProChartHud: React.FC<{
                   </bdi>
                 </div>
               )}
+              {focusedPassport.reactions.length > 0 && (
+                <div className="text-[#ffd700] font-semibold text-[10px]">
+                  ⚡ واکنش‌های گره ({focusedPassport.reactionCount} بار واکنش):{' '}
+                  <bdi dir="ltr" className="font-mono text-white">
+                    {focusedPassport.reactions
+                      .slice(-3)
+                      .map(
+                        (r) =>
+                          `${r.pivotLabel} @ ${new Date(r.timestampMs).toISOString().slice(5, 16).replace('T', ' ')} [${r.movePips}p]`
+                      )
+                      .join(' · ')}
+                  </bdi>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#9598a1]">
                 <span>
                   علّی:{' '}
@@ -850,13 +916,26 @@ export const FlagProChartHud: React.FC<{
         </div>
       )}
 
-      {hoveredBox && (
+      {hoveredBox && (() => {
+        const hoverReactions = passport?.reactions ?? hoveredBox.box.reactions ?? [];
+        const hoverReactionCount =
+          passport?.reactionCount ??
+          hoveredBox.box.reactionCount ??
+          hoverReactions.length;
+        const hoverStatusBadge = hoveredBox.box.isFrozenTradeBox
+          ? { label: 'حذف‌شده', cls: 'bg-[#f59e0b]/20 text-[#f59e0b]' }
+          : hoveredBox.box.isMitigated
+          ? { label: 'مصرف‌شده (Mitigated)', cls: 'bg-[#787b86]/20 text-[#9598a1]' }
+          : hoverReactionCount > 0
+          ? { label: 'تست‌شده (Tested)', cls: 'bg-[#ffd700]/20 text-[#ffd700]' }
+          : { label: 'تازه (Fresh)', cls: 'bg-[#089981]/20 text-[#089981]' };
+        return (
         <div
           dir="rtl"
           style={{ left: hoveredBox.x, top: hoveredBox.y }}
           className="absolute z-[29] pointer-events-none w-[328px] rounded-md bg-[#131722]/95 border border-[#363a45] p-2.5 shadow-2xl text-[11px] text-[#d1d4dc] space-y-1.5"
         >
-          {/* Layer 1: Concise Node Title + Fresh/Mitigated Badge */}
+          {/* Layer 1: Concise Node Title + Fresh/Tested/Mitigated Badge */}
           <div className="flex items-center justify-between border-b border-[#2a2e39] pb-1">
             <span
               dir="ltr"
@@ -866,17 +945,9 @@ export const FlagProChartHud: React.FC<{
               {passport?.shortChartTitle || hoveredBox.box.displayLabel}
             </span>
             <span
-              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                hoveredBox.box.isMitigated
-                  ? 'bg-[#787b86]/20 text-[#9598a1]'
-                  : 'bg-[#089981]/20 text-[#089981]'
-              }`}
+              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${hoverStatusBadge.cls}`}
             >
-              {hoveredBox.box.isFrozenTradeBox
-                ? 'حذف‌شده'
-                : hoveredBox.box.isMitigated
-                ? 'مصرف‌شده (Mitigated)'
-                : 'تازه (Fresh)'}
+              {hoverStatusBadge.label}
             </span>
           </div>
 
@@ -958,21 +1029,56 @@ export const FlagProChartHud: React.FC<{
             </div>
           )}
 
-          {hoveredBox.box.hasReaction && (
-            <div className="flex items-center justify-between text-[10.5px] bg-[#ffd700]/10 border border-[#ffd700]/30 rounded px-1.5 py-0.5">
-              <span className="text-[#ffd700] font-semibold">
-                {hoveredBox.box.reactedByIps?.length
-                  ? `🎯 عامل ${hoveredBox.box.lastReactionPivotLabel}:`
-                  : `⚡ واکنش ${hoveredBox.box.lastReactionPivotLabel || 'ساختاری'}:`}
-              </span>
-              <span className="font-bold text-white">
-                برگشت {hoveredBox.box.lastReactionMovePips ?? 0} پیپ
-                {(hoveredBox.box.reactionCount ?? 1) > 1
-                  ? ` (${hoveredBox.box.reactionCount} بار)`
-                  : ''}
-              </span>
-            </div>
-          )}
+          {(() => {
+            if (hoverReactionCount === 0) {
+              return (
+                <div className="flex items-center justify-between text-[10.5px] bg-[#1e222d]/80 border border-[#2a2e39] rounded px-1.5 py-0.5">
+                  <span className="text-[#9598a1]">واکنش‌های ثبت‌شده:</span>
+                  <span className="font-semibold text-[#089981]">
+                    بدون واکنش (۰ بار — دست‌نخورده)
+                  </span>
+                </div>
+              );
+            }
+            const visibleReactions = hoverReactions.slice(-3);
+            return (
+              <div className="text-[10.5px] bg-[#ffd700]/10 border border-[#ffd700]/30 rounded px-1.5 py-1 space-y-0.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#ffd700] font-semibold">
+                    ⚡ تعداد واکنش به گره:
+                  </span>
+                  <span className="px-1.5 py-0.2 rounded bg-[#ffd700]/20 text-white font-bold">
+                    {hoverReactionCount} بار واکنش
+                  </span>
+                </div>
+                {visibleReactions.length > 0 ? (
+                  <div className="space-y-0.5 text-[9.5px] text-[#d1d4dc]">
+                    {visibleReactions.map((r, idx) => (
+                      <div
+                        key={`${r.timestampMs}_${idx}`}
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <bdi dir="ltr" className="font-mono text-[#ffd700]">
+                          {r.pivotLabel} ·{' '}
+                          {new Date(r.timestampMs)
+                            .toISOString()
+                            .slice(5, 16)
+                            .replace('T', ' ')}
+                        </bdi>
+                        <bdi dir="ltr" className="font-mono text-white">
+                          {r.movePips}p
+                        </bdi>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-[9.5px] text-[#d1d4dc]">
+                    برگشت {hoveredBox.box.lastReactionMovePips ?? 0} پیپ
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* 3 Structural Chains */}
           {passport ? (
@@ -1014,46 +1120,68 @@ export const FlagProChartHud: React.FC<{
             </div>
           )}
 
-          {hoveredBox.trade && (
-            <div className="pt-1 mt-1 border-t border-[#2a2e39] space-y-0.5">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1 font-semibold text-[#2962ff]">
-                  {hoveredBox.trade.isGoldenKing && (
-                    <Crown className="w-3 h-3 text-[#ffd700]" />
-                  )}
-                  ستاپ {hoveredBox.trade.isBuy ? 'خرید (BUY)' : 'فروش (SELL)'}
-                </span>
-                <span className="text-[10px] text-[#f59e0b]">
-                  امتیاز: {hoveredBox.trade.smartScore}/100
-                </span>
+          {hoveredBox.trade && (() => {
+            const tr = hoveredBox.trade;
+            const netR = tr.rResult ?? tr.scaleOutAvgR;
+            const outcomeClass = !tr.isClosed
+              ? 'text-[#2962ff] font-bold'
+              : netR > 1e-6
+              ? 'text-[#089981] font-bold'
+              : Math.abs(netR) <= 1e-6
+              ? 'text-amber-300 font-bold'
+              : 'text-[#f23645] font-bold';
+            const outcomeText = !tr.isClosed
+              ? 'OPEN'
+              : tr.exitReason ||
+                (tr.hitTP > 0 ? `TP${tr.hitTP} (${netR >= 0 ? `+${netR}` : netR}R)` : `SL (${netR}R)`);
+            return (
+              <div className="pt-1 mt-1 border-t border-[#2a2e39] space-y-0.5">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1 font-semibold text-[#2962ff]">
+                    {tr.isGoldenKing && (
+                      <Crown className="w-3 h-3 text-[#ffd700]" />
+                    )}
+                    ستاپ {tr.isBuy ? 'خرید (BUY)' : 'فروش (SELL)'}
+                  </span>
+                  <span className="text-[10px] text-[#f59e0b]">
+                    امتیاز: {tr.smartScore}/100
+                  </span>
+                </div>
+                {(tr.matchedRuleLabel || tr.appliedSlMode || tr.appliedExitModel) && (
+                  <div className="flex flex-wrap items-center gap-1 text-[9.5px]">
+                    {tr.matchedRuleLabel && (
+                      <span className="px-1 py-0.2 rounded bg-violet-500/20 border border-violet-400/50 text-violet-200 font-semibold">
+                        {tr.matchedRuleLabel}
+                      </span>
+                    )}
+                    {tr.appliedSlMode && (
+                      <span className="px-1 py-0.2 rounded bg-[#1e222d] border border-[#2a2e39] text-[#cbd5e1]">
+                        {SL_MODE_SHORT_LABELS_FA[tr.appliedSlMode]}
+                      </span>
+                    )}
+                    {tr.appliedExitModel && (
+                      <span dir="ltr" className="px-1 py-0.2 rounded bg-[#1e293b] border border-[#38bdf8]/40 text-[#7dd3fc]">
+                        {EXIT_MODEL_SHORT_LABELS[tr.appliedExitModel] ?? tr.appliedExitModel}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="flex justify-between text-[10.5px]">
+                  <span className="text-[#9598a1]">نتیجه شبیه‌سازی:</span>
+                  <span dir="ltr" className={outcomeClass}>
+                    {outcomeText}
+                  </span>
+                </div>
               </div>
-              <div className="flex justify-between text-[10.5px]">
-                <span className="text-[#9598a1]">نتیجه شبیه‌سازی:</span>
-                <span
-                  dir="ltr"
-                  className={
-                    hoveredBox.trade.hitTP > 0
-                      ? 'text-[#089981] font-bold'
-                      : hoveredBox.trade.isClosed
-                      ? 'text-[#f23645] font-bold'
-                      : 'text-[#2962ff] font-bold'
-                  }
-                >
-                  {hoveredBox.trade.hitTP > 0
-                    ? `TP${hoveredBox.trade.hitTP} (+${hoveredBox.trade.hitTP}R)`
-                    : hoveredBox.trade.isClosed
-                    ? 'SL (-1R)'
-                    : 'OPEN'}
-                </span>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="text-[9.5px] text-[#787b86] pt-0.5">
             کلیک روی لبه باکس = نمایش خطوط معامله (Entry/SL/TP1..6) و شناسنامه
           </div>
         </div>
-      )}
+        );
+      })()}
     </>
   );
 };

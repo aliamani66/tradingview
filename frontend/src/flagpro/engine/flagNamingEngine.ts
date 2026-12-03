@@ -458,15 +458,15 @@ export function finalizeBoxLabelsAndStyles(
           drawColor = isBull ? settings.swapBullColor : settings.swapBearColor;
         }
         drawWidth = 2;
-        drawStyle = 'dotted';
+        drawStyle = 'dash_dot_dot';
       } else if (isLS && isRS) {
         drawColor = isBull ? settings.comboBullColor : settings.comboBearColor;
         drawWidth = 2.5;
-        drawStyle = 'dashed';
+        drawStyle = 'dash_dot_dot';
       } else if (isOI && isRS) {
         drawColor = isBull ? settings.rsBullColor : settings.rsBearColor;
         drawWidth = 2.5;
-        drawStyle = 'dashed';
+        drawStyle = 'dash_dot_dot';
       } else if (isLS) {
         drawColor = isBull ? settings.lsBullColor : settings.lsBearColor;
         drawWidth = 2;
@@ -476,7 +476,7 @@ export function finalizeBoxLabelsAndStyles(
           ? settings.oInnerBullColor
           : settings.oInnerBearColor;
         drawWidth = 2.5;
-        drawStyle = 'dashed';
+        drawStyle = 'long_dash';
       } else if (isRS) {
         drawColor = isBull ? settings.rsBullColor : settings.rsBearColor;
         drawWidth = 2.5;
@@ -488,7 +488,7 @@ export function finalizeBoxLabelsAndStyles(
     if (settings.enableDP && box.dpLinks && box.dpLinks.length > 0 && !isOI && !isSwap) {
       drawColor = resolveTradeDirection(box, settings) ? settings.dpBullColor : settings.dpBearColor;
       drawWidth = 2;
-      drawStyle = 'dashed';
+      drawStyle = 'dash_dot';
     }
 
     const baseRole = box.isBullish ? 'Flag-BU' : 'Flag-BE';

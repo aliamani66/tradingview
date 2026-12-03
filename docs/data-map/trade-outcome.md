@@ -14,10 +14,11 @@ Not covered by this rule (own R-sign rule via `summarizeTradeStats`, see win-rat
 
 | File | Role | Where | Note |
 |---|---|---|---|
-| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | define, compute, use | `classifyOutcome`, `TradeOutcome`, `computePortfolioSimulation`, `buildPatternKingsLeaderboard`, `buildAntiSlFilterAudit`, `buildPeriodBreakdowns`, `buildChainAnalytics` | Defines the rule and applies it in the portfolio simulation, kings, anti-SL audit (saved stops = loss, missed wins = win), period and chain breakdowns. |
+| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use | `classifyOutcome`, `TradeOutcome`, `computePortfolioSimulation`, `buildPatternKingsLeaderboard`, `buildAntiSlFilterAudit`, `buildPeriodBreakdowns`, `buildChainAnalytics` | Re-exports and applies the rule in the portfolio simulation, kings, anti-SL audit (saved stops = loss, missed wins = win), period and chain breakdowns. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use | `classifyOutcome`, `analyzeBacktestRun`, `searchStrategies` | Counts wins and losses in the analyzer report, what-if block, hour and direction summaries, and the optimizer. |
 | `frontend/src/flagpro/dashboard/mouthDpTable.ts` | use | `classifyOutcome`, `addTrade` | Counts wins and losses per mouth-DP bucket for closed trades only. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `classifyOutcome`, `buildTimeframeSummary`, `buildNodeTypeTable` | Counts wins and losses per timeframe, zone and 70/30 split bucket for closed trades only. |
+| `frontend/src/flagpro/engine/exitModelEvaluator.ts` | define | `classifyOutcome`, `TradeOutcome`, `evaluateTradeWithExitModel` | Defines `TradeOutcome` and `classifyOutcome` once as the single shared win/loss/breakeven rule. |
 
 ## Inconsistencies
 

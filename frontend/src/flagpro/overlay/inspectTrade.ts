@@ -1,10 +1,14 @@
 import { BacktestTrade } from '../backtest/tradePass';
 import {
+  evaluateTradeWithExitModel,
+  getActiveTpConfigForExitModel,
+} from '../engine/exitModelEvaluator';
+import {
   ExitStrategyModel,
-  FIXED_EXIT_CONFIGS,
-  resolveEffectiveRForExitModel,
-} from '../dashboard/analyticsEngine';
-import { StopLossMode, TP_R_MULTIPLIERS } from '../types';
+  SimulatedTradeSetup,
+  StopLossMode,
+  TP_R_MULTIPLIERS,
+} from '../types';
 
 const HOUR_MS = 3_600_000;
 const PADDING_MS = 12 * HOUR_MS;
@@ -21,7 +25,7 @@ export function inspectWindowFor(trade: BacktestTrade): {
 } {
   const boxStart = trade.boxGeometry?.t1Ms || trade.boxStartTimeMs || trade.entryTimeMs;
   const rawExit =
-    !trade.isOpen && trade.exitTimeMs && trade.exitTimeMs > trade.entryTimeMs
+    !trade.isOpen && trade.exitTimeMs && trade.exitTimeMs >= trade.entryTimeMs
       ? trade.exitTimeMs
       : trade.entryTimeMs;
 
@@ -66,6 +70,11 @@ export interface InspectOverlayShape {
   }>;
   entry: { timeMs: number; price: number };
   exit: { timeMs: number; price: number; reason: string; isWin: boolean } | null;
+  activeTpLevels?: number[];
+  maxTargetR?: number;
+  matchedRuleLabel?: string;
+  appliedSlMode?: StopLossMode;
+  appliedExitModel?: ExitStrategyModel;
 }
 
 export interface BuildInspectOverlayOptions {
@@ -77,14 +86,15 @@ export function buildInspectOverlay(
   trade: BacktestTrade,
   opts?: BuildInspectOverlayOptions
 ): InspectOverlayShape {
-  const tradeWithMeta = trade as BacktestTrade & {
-    inspectExitModel?: ExitStrategyModel;
-    inspectSlMode?: StopLossMode;
-  };
+  const tradeWithMeta = trade as BacktestTrade &
+    Partial<SimulatedTradeSetup> & {
+      inspectExitModel?: ExitStrategyModel;
+      inspectSlMode?: StopLossMode;
+    };
   const slMode: StopLossMode =
-    opts?.slMode ?? tradeWithMeta.inspectSlMode ?? 'atr_buffer';
+    opts?.slMode ?? tradeWithMeta.inspectSlMode ?? tradeWithMeta.appliedSlMode ?? 'atr_buffer';
   const exitModel: ExitStrategyModel | undefined =
-    opts?.exitModel ?? tradeWithMeta.inspectExitModel;
+    opts?.exitModel ?? tradeWithMeta.inspectExitModel ?? tradeWithMeta.appliedExitModel;
   const modeRes = trade.slModes?.[slMode];
 
   const slPrice = modeRes ? modeRes.slPrice : trade.slPrice;
@@ -118,57 +128,40 @@ export function buildInspectOverlay(
     confirmationTimeMs: trade.confirmTimeMs,
   };
 
+  const effectiveExitModel: ExitStrategyModel = exitModel ?? 'scale_out_be';
+  const tpConfig = getActiveTpConfigForExitModel(effectiveExitModel);
+
   let exit: InspectOverlayShape['exit'] = null;
   if (exitModel) {
-    const resolved = resolveEffectiveRForExitModel(trade, exitModel, slMode);
-    if (!trade.isOpen && resolved.effectiveIsClosed && resolved.effectiveExitTimeMs > 0) {
-      let exitPrice = slPrice;
-      let reason = 'SL (-1R)';
-      const isWin = resolved.effectiveR >= 0;
-      const fixedCfg = FIXED_EXIT_CONFIGS[exitModel];
-
-      if (resolved.effectiveR < 0) {
-        exitPrice = slPrice;
-        reason = 'SL (-1R)';
-      } else if (fixedCfg) {
-        const lvl = fixedCfg.targetLevel;
-        exitPrice = tps[lvl - 1] ?? slPrice;
-        reason = `TP${lvl} ✓ (+${resolved.effectiveR}R)`;
-      } else if (resolved.outcomeLabel === 'BreakEven_TP1') {
-        exitPrice = trade.entryPrice;
-        reason = 'TP1 ✓ → برگشت به BE (+0R)';
-      } else if (resolved.outcomeLabel.startsWith('Win_1:')) {
-        const lvl = Math.max(1, Math.min(6, resolved.hitTP));
-        exitPrice = tps[lvl - 1] ?? slPrice;
-        reason = `TP${lvl} ✓ (+${resolved.effectiveR}R)`;
-      } else if (resolved.hitTP > 0) {
-        exitPrice = trade.entryPrice;
-        reason = `TP${resolved.hitTP} ✓ → برگشت به SL/BE (+${resolved.effectiveR}R)`;
-      }
-
+    const ev = evaluateTradeWithExitModel(trade, slMode, exitModel);
+    if (!trade.isOpen && ev.isClosed && ev.exitTimeMs > 0 && ev.exitTimeMs >= trade.entryTimeMs) {
       exit = {
-        timeMs: resolved.effectiveExitTimeMs,
-        price: exitPrice,
-        reason,
-        isWin,
+        timeMs: ev.exitTimeMs,
+        price: ev.exitPrice,
+        reason: ev.exitReason,
+        isWin: ev.rResult >= 0,
       };
     }
-  } else if (!trade.isOpen && trade.isClosed && trade.exitTimeMs > 0) {
+  } else if (!trade.isOpen && trade.isClosed && trade.exitTimeMs > 0 && trade.exitTimeMs >= trade.entryTimeMs) {
     const activeSlMode = trade.slModes
       ? Object.values(trade.slModes).find(
           (m) => m && Math.abs(m.slPrice - trade.slPrice) < 1e-8,
         )
       : undefined;
     const exitPrice =
+      tradeWithMeta.exitPrice ??
       activeSlMode?.exitPrice ??
       (trade.hitTP >= 1 && trade.hitTP <= 6 ? tps[trade.hitTP - 1] : slPrice);
 
-    let reason = 'SL (-1R)';
-    const isWin = trade.hitTP > 0 || trade.scaleOutAvgR > 0;
-    if (trade.hitTP >= 6) {
-      reason = `TP6 ✓ (+${trade.scaleOutAvgR}R)`;
-    } else if (trade.hitTP > 0) {
-      reason = `TP${trade.hitTP} ✓ → برگشت به SL/BE (+${trade.scaleOutAvgR}R)`;
+    const netR = tradeWithMeta.rResult ?? trade.scaleOutAvgR;
+    let reason = tradeWithMeta.exitReason || 'SL (-1R)';
+    const isWin = trade.hitTP > 0 || netR > 0;
+    if (!tradeWithMeta.exitReason) {
+      if (trade.hitTP >= 6) {
+        reason = `TP6 ✓ (+${netR}R)`;
+      } else if (trade.hitTP > 0) {
+        reason = `TP${trade.hitTP} ✓ → برگشت به SL/BE (+${netR}R)`;
+      }
     }
 
     exit = {
@@ -203,5 +196,10 @@ export function buildInspectOverlay(
       price: trade.entryPrice,
     },
     exit,
+    activeTpLevels: tpConfig.activeTpLevels,
+    maxTargetR: tpConfig.maxTargetR,
+    matchedRuleLabel: tradeWithMeta.matchedRuleLabel,
+    appliedSlMode: tradeWithMeta.appliedSlMode ?? (opts?.slMode ? slMode : undefined),
+    appliedExitModel: exitModel,
   };
 }

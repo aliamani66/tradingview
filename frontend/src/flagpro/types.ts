@@ -1,7 +1,39 @@
 import { Candle } from '../types/chart';
 import type { NodeIdentity } from './engine/nodeIdentity';
 import type { NodeGroupingMode } from './dashboard/nodeTypeTable';
-import type { ExitStrategyModel } from './dashboard/analyticsEngine';
+
+export type ExitStrategyModel =
+  | 'scale_out_be'
+  | 'scale_25_tp1_75_tp2'
+  | 'scale_50_tp1_50_tp2'
+  | 'scale_25_tp1_75_tp3'
+  | 'scale_50_tp1_50_tp3'
+  | 'scale_25_tp1_75_tp5'
+  | 'scale_50_tp1_50_tp5'
+  | 'scale_25_tp1_75_tp6'
+  | 'scale_50_tp1_50_tp6'
+  | 'be_tp1_full_tp2'
+  | 'be_tp1_full_tp5'
+  | 'be_tp1_full_tp6'
+  | 'fixed_1r'
+  | 'fixed_2r'
+  | 'fixed_3r'
+  | 'fixed_4r'
+  | 'fixed_6r'
+  | 'fixed_10r';
+
+export interface ZoneFilterRule {
+  id: string;
+  label?: string;
+  allowedTfs: string[]; // tfTag values, e.g. 'M5'
+  allowedHours: number[]; // 0..23, UTC hour of entry
+  side: 'ALL' | 'BUY' | 'SELL';
+  selectedZoneKeys: string[]; // empty = every zone matching TF/hour/side
+  grouping: NodeGroupingMode;
+  slMode?: StopLossMode;
+  exitModel?: ExitStrategyModel;
+  profileKeys?: string[];
+}
 
 export interface ZoneFilterFields {
   allowedTfs: string[]; // tfTag values, e.g. 'M5'
@@ -9,6 +41,8 @@ export interface ZoneFilterFields {
   side: 'ALL' | 'BUY' | 'SELL';
   selectedZoneKeys: string[]; // empty = every zone matching TF/hour/side
   grouping: NodeGroupingMode;
+  /** Optional independent rules (OR'd); each keeps its own hours, TFs, side, and zones without cross-leaking. */
+  rules?: ZoneFilterRule[];
 }
 
 export interface ZoneLockSettings extends ZoneFilterFields {
@@ -55,7 +89,22 @@ export const FLAGPRO_TF_LABELS: Record<FlagProTimeframe, string> = {
 
 export type ZigZagCalcMode = 'tv_standard' | 'flagpro_swing';
 export type StructureTag = 'HH' | 'HL' | 'LH' | 'LL' | 'H' | 'L';
-export type FlagLineStyle = 'solid' | 'dashed' | 'dotted';
+export type FlagLineStyle =
+  | 'solid'
+  | 'long_dash'
+  | 'dashed'
+  | 'dash_dot'
+  | 'dash_dot_dot'
+  | 'dotted';
+
+export const FLAG_LINE_STYLES_ORDER: FlagLineStyle[] = [
+  'solid',
+  'long_dash',
+  'dashed',
+  'dash_dot',
+  'dash_dot_dot',
+  'dotted',
+];
 
 export type BoxDisplayFilter = 'all' | 'setups_only' | 'traded_only' | 'none';
 export type BoxExtensionMode = 'until_mitigated' | 'confirm_only' | 'live_infinite';
@@ -190,6 +239,15 @@ export interface FractalParentNode {
   aligned: boolean;
 }
 
+export interface BoxReactionEvent {
+  timestampMs: number;
+  price: number;
+  pivotLabel: string; // e.g. 'IP-H(H1)' or 'HL'
+  movePips: number;
+  isIp: boolean;
+  isFlip?: boolean;
+}
+
 export interface IpReactionLink {
   ipId: string;
   tfTags: string[];
@@ -220,6 +278,9 @@ export interface BoxNodePassport {
   } | null;
   /** Which checked Independent Pivots (`IP-H` / `IP-L`) reacted to THIS node (all the way down to 1m!) */
   reactedByIps?: IpReactionLink[];
+  /** Deduplicated reaction count and chronological bounce events */
+  reactionCount: number;
+  reactions: BoxReactionEvent[];
   /** Higher-timeframe edge breaks this node is the DP of */
   dpLinks?: EdgeBreakLink[];
   /** Higher-timeframe edge breaks this node is the mouth of */
@@ -336,6 +397,7 @@ export interface FlagBoxItem {
   /** Structural Pivot Reaction Telemetry (`HH / LH / HL / LL` bounce off this box) */
   hasReaction?: boolean;
   reactionCount?: number;
+  reactions?: BoxReactionEvent[];
   lastReactionTimeMs?: number;
   lastReactionPrice?: number;
   lastReactionPivotLabel?: string;
@@ -497,6 +559,15 @@ export interface SimulatedTradeSetup {
   color: string;
   /** Set when the trade's node was removed by the engine after the trade had entered (market time of the removal) */
   nodeRemovedAtMs?: number;
+  /** Optional per-rule execution metadata populated ONLY on cloned active/ledger chart trades */
+  matchedRuleId?: string;
+  matchedRuleLabel?: string;
+  appliedSlMode?: StopLossMode;
+  appliedExitModel?: ExitStrategyModel;
+  rResult?: number;
+  outcome?: 'win' | 'loss' | 'be' | 'open';
+  exitReason?: string;
+  exitPrice?: number;
 }
 
 export interface FlagProSettings {
@@ -584,6 +655,7 @@ export interface FlagProSettings {
   uniqueTradeColors: boolean;
   tradeMacroTFs: boolean;
   slMode: StopLossMode;
+  exitModel: ExitStrategyModel;
   slFixedPips: number;
   slAtrPeriod: number;
   slAtrMultiplier: number;
@@ -642,23 +714,23 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
     '1W': {
       tf: '1W',
       showBoxes: false,
-      useAsIndepPivot: false,
+      useAsIndepPivot: true,
       showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#2962ff',
-      lineStyle: 'dashed',
+      lineStyle: 'solid',
       lineWidth: 2,
     },
     '1D': {
       tf: '1D',
       showBoxes: false,
-      useAsIndepPivot: false,
+      useAsIndepPivot: true,
       showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#e040fb',
-      lineStyle: 'dashed',
+      lineStyle: 'long_dash',
       lineWidth: 2,
     },
     '4h': {
@@ -669,24 +741,24 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#ffffff',
-      lineStyle: 'dotted',
+      lineStyle: 'dash_dot',
       lineWidth: 2,
     },
     '1h': {
       tf: '1h',
       showBoxes: false,
-      useAsIndepPivot: false,
+      useAsIndepPivot: true,
       showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#f59e0b',
-      lineStyle: 'dashed',
+      lineStyle: 'long_dash',
       lineWidth: 1.5,
     },
     '15m': {
       tf: '15m',
       showBoxes: true,
-      useAsIndepPivot: false,
+      useAsIndepPivot: true,
       showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
@@ -697,12 +769,12 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
     '5m': {
       tf: '5m',
       showBoxes: true,
-      useAsIndepPivot: false,
-      showMouth: false,
+      useAsIndepPivot: true,
+      showMouth: true,
       visibleRoles: { ...ALL_ROLES_VISIBLE },
       originIpSource: 'auto_htf',
       color: '#00e5ff',
-      lineStyle: 'dotted',
+      lineStyle: 'dash_dot',
       lineWidth: 1.2,
     },
     '1m': {
@@ -773,6 +845,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   uniqueTradeColors: true,
   tradeMacroTFs: true,
   slMode: 'atr_buffer',
+  exitModel: 'scale_out_be',
   slFixedPips: 3.0,
   slAtrPeriod: 14,
   slAtrMultiplier: 0.5,

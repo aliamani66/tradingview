@@ -16,6 +16,12 @@ export interface DashboardEquityTabProps {
   onSaveScenario: () => void;
   onApplyScenario: (sc: SavedDashboardScenario) => void;
   onDeleteScenario: (id: string) => void;
+  basketSummaryInfo?: {
+    ruleCount: number;
+    overrideMode: 'per_rule' | 'global_override';
+    onRestorePerRule: () => void;
+    onApplyBasketToChart?: () => void;
+  };
 }
 
 /**
@@ -33,6 +39,7 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
   onSaveScenario,
   onApplyScenario,
   onDeleteScenario,
+  basketSummaryInfo,
 }) => {
   return (
     <div className="space-y-4">
@@ -48,6 +55,32 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            {basketSummaryInfo && basketSummaryInfo.ruleCount > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 font-bold">
+                  سبد فعال: {basketSummaryInfo.ruleCount} قانون ·{' '}
+                  {basketSummaryInfo.overrideMode === 'per_rule' ? 'مستقل هر ردیف' : 'حالت سراسری'}
+                </span>
+                {basketSummaryInfo.overrideMode === 'global_override' && (
+                  <button
+                    type="button"
+                    onClick={basketSummaryInfo.onRestorePerRule}
+                    className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+                  >
+                    بازگشت به مدل مستقل هر ردیف
+                  </button>
+                )}
+                {basketSummaryInfo.onApplyBasketToChart && (
+                  <button
+                    type="button"
+                    onClick={basketSummaryInfo.onApplyBasketToChart}
+                    className="px-2 py-0.5 rounded bg-violet-600 hover:bg-violet-500 text-white font-bold cursor-pointer"
+                  >
+                    اعمال سبد روی چارت
+                  </button>
+                )}
+              </div>
+            )}
             {equityDateSpan.start && equityDateSpan.end && (
               <span dir="ltr" className="fp-badge fp-badge-accent fp-num">
                 {equityDateSpan.start} → {equityDateSpan.end}

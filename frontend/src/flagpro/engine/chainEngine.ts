@@ -236,6 +236,17 @@ export function buildBoxPassportsAndChains(params: {
       }
     }
 
+    if (box.reactions && box.reactions.length > 0) {
+      for (const r of box.reactions) {
+        if (r.isIp) continue;
+        evoSteps.push({
+          role: `⚡ واکنش ${r.pivotLabel}`,
+          timestampMs: r.timestampMs,
+          noteFa: `واکنش ساختاری ${r.pivotLabel} (@ ${r.price.toFixed(digits)}، برگشت ${r.movePips}p)`,
+        });
+      }
+    }
+
     evoSteps.sort((a, b) => a.timestampMs - b.timestampMs);
     const evolutionChainText = evoSteps
       .map((s) => `${s.role} (${fmtTimeShort(s.timestampMs)})`)
@@ -424,6 +435,8 @@ export function buildBoxPassportsAndChains(params: {
       descriptionFa: descParts.join(' — '),
       anchorIp,
       reactedByIps: box.reactedByIps ? [...box.reactedByIps] : undefined,
+      reactionCount: box.reactions?.length ?? (box.reactionCount ?? 0),
+      reactions: box.reactions ? box.reactions.map((r) => ({ ...r })) : [],
       dpLinks: dpLinks.length > 0 ? dpLinks.map((l) => ({ ...l })) : undefined,
       mouthLinks: mouthLinks.length > 0 ? mouthLinks.map((l) => ({ ...l })) : undefined,
       evolutionChain: evoSteps,

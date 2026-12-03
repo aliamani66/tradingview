@@ -246,6 +246,48 @@ def test_local_hcc_ignores_disconnected_mt5_to_avoid_mock_candles(store, cache, 
     assert store.data_range("XAUUSD")["bars"] == 0
 
 
+def test_local_hcc_picks_archive_covering_12_year_range_over_partial_server(store, cache, monkeypatch):
+    import backtest_import_service as mod
+
+    seen_files = []
+    d_old = day_start_ms(dt.date(2014, 1, 2))
+    monkeypatch.setattr(
+        mod, "discover_local_mt5_hcc_sources",
+        lambda: {
+            "XAUUSD": [
+                {
+                    "server": "Opogroup-Server1",
+                    "raw_symbol": "XAUUSD!",
+                    "files": ["opo.hcc"],
+                    "years": list(range(2018, 2027)),
+                    "size_mb": 100.0,
+                    "score": 2026500,
+                },
+                {
+                    "server": "MetaQuotes-Demo",
+                    "raw_symbol": "XAUUSD",
+                    "files": ["mq_full.hcc"],
+                    "years": list(range(2004, 2027)),
+                    "size_mb": 410.0,
+                    "score": 2026070,
+                },
+            ]
+        },
+    )
+
+    def fake_decode(files, y0, y1, digits, spread):
+        seen_files.append(list(files))
+        return ([d_old], [1.0], [2.0], [0.5], [1.5], [5.0], [3])
+
+    monkeypatch.setattr(mod, "decode_mt5_hcc_files_for_symbol", fake_decode)
+    svc = make_service(store, cache)
+    svc.start("XAUUSD", "2014-01-01", "2025-12-31", source="local_hcc")
+    st = wait_done(svc)
+    assert st["error"] == ""
+    assert seen_files == [["mq_full.hcc"]]
+    assert store.data_range("XAUUSD")["bars"] == 1
+
+
 # ---- yahoo source ----
 
 def test_yahoo_imports_only_into_store(store, cache):

@@ -1,16 +1,24 @@
 import { registerIndicator, KLineData } from 'klinecharts';
 import { Candle } from '../../types/chart';
 import type { BacktestTrade } from '../backtest/tradePass';
+import {
+  evaluateTradeWithExitModel,
+  getActiveTpConfigForExitModel,
+} from '../engine/exitModelEvaluator';
 import { findBarIndexMs } from '../engine/pivotTimeMapper';
+import { cloneTradeWithExecution } from '../engine/tradeSimulator';
 import {
   FlagBoxItem,
   FlagLineStyle,
   FlagProComputedSnapshot,
   FlagProSettings,
 } from '../types';
-import { resolveBoxDrawExtent } from './boxDrawExtent';
+import {
+  computeStaggeredLiveRightEdges,
+  resolveBoxDrawExtent,
+} from './boxDrawExtent';
 import { buildInspectOverlay } from './inspectTrade';
-import { tradesToInspectForBox } from '../engine/zoneLock';
+import { resolveTradeExecutionSpec, tradesToInspectForBox } from '../engine/zoneLock';
 
 export const FLAGPRO_INDICATOR_NAME = 'FLAGPRO_CANVAS_ENGINE';
 
@@ -96,14 +104,26 @@ function hexToRgba(color: string, alpha: number): string {
   return `rgba(41, 98, 255, ${alpha})`;
 }
 
-function applyDashStyle(ctx: CanvasRenderingContext2D, style: FlagLineStyle): void {
-  if (style === 'dashed') {
-    ctx.setLineDash([6, 4]);
-  } else if (style === 'dotted') {
-    ctx.setLineDash([2, 3]);
-  } else {
-    ctx.setLineDash([]);
+export function getLineDashPattern(style: FlagLineStyle): number[] {
+  switch (style) {
+    case 'long_dash':
+      return [11, 5];
+    case 'dashed':
+      return [6, 4];
+    case 'dash_dot':
+      return [9, 3, 2, 3];
+    case 'dash_dot_dot':
+      return [9, 3, 2, 3, 2, 3];
+    case 'dotted':
+      return [2, 3];
+    case 'solid':
+    default:
+      return [];
   }
+}
+
+function applyDashStyle(ctx: CanvasRenderingContext2D, style: FlagLineStyle): void {
+  ctx.setLineDash(getLineDashPattern(style));
 }
 
 function tsToPixelX(
@@ -272,8 +292,8 @@ export function ensureFlagProIndicatorRegistered(): void {
       // =========================================================================
       if (settings.boxesVisible && (snapshot.visibleBoxes.length > 0 || focusedBoxId)) {
         const liveCandleTs = candles[candles.length - 1]?.timestamp ?? 0;
-        const liveRightPixel =
-          xAxis.convertToPixel(candles.length - 1) + barSpace * 3.5;
+        const liveCandleX = xAxis.convertToPixel(candles.length - 1);
+        const liveRightPixel = liveCandleX + barSpace * 3.5;
         const placedBadges: Array<{ x: number; y: number; w: number; h: number }> = [];
 
         const boxesToRender =
@@ -284,7 +304,35 @@ export function ensureFlagProIndicatorRegistered(): void {
               })()
             : snapshot.visibleBoxes;
 
-        for (const box of boxesToRender) {
+        const boxRenderItems = boxesToRender.map((box) => {
+          const extent = resolveBoxDrawExtent({
+            box,
+            extensionMode: settings.extensionMode,
+            liveCandleTs,
+            snapshotMaxTimeMs: snapshot.maxTimeMs,
+          });
+          const yTop = yAxis.convertToPixel(box.top);
+          const yBot = yAxis.convertToPixel(box.bottom);
+          const rectTop = Math.min(yTop, yBot);
+          const rectHeight = Math.max(2, Math.abs(yBot - yTop));
+          const inViewport =
+            (extent.extendInfinite || extent.effectiveT2Ms >= visStartTs) &&
+            box.t1Ms <= visEndTs &&
+            rectTop <= viewBottom &&
+            rectTop + rectHeight >= viewTop;
+          return { box, ...extent, rectTop, rectHeight, inViewport };
+        });
+
+        const staggeredRightMap = computeStaggeredLiveRightEdges({
+          items: boxRenderItems.filter((it) => it.inViewport),
+          liveCandleX,
+          viewRight,
+          barSpace,
+        });
+
+        for (const item of boxRenderItems) {
+          if (!item.inViewport) continue;
+          const { box, effectiveT2Ms, extendInfinite, reachesLiveCandle, rectTop, rectHeight } = item;
           const isFocused = focusedBoxId === box.id;
           // In Focus Mode, dim non-focused boxes subtly so user keeps context without clutter
           // A frozen trade node (kept only because a trade entered on it) is always drawn faint
@@ -297,23 +345,15 @@ export function ensureFlagProIndicatorRegistered(): void {
           const isReactedBox = Boolean(box.hasReaction && box.lastReactionTimeMs);
           const isMouthBox = Boolean(box.mouthLinks && box.mouthLinks.length > 0);
 
-          const { effectiveT2Ms, extendInfinite, reachesLiveCandle } = resolveBoxDrawExtent({
-            box,
-            extensionMode: settings.extensionMode,
-            liveCandleTs,
-            snapshotMaxTimeMs: snapshot.maxTimeMs,
-          });
-
-          if (!extendInfinite && effectiveT2Ms < visStartTs) continue;
-          if (box.t1Ms > visEndTs) continue;
-
           const rawX1 = tsToPixelX(box.t1Ms, candles, xAxis, barSpace);
           let rawX2 = extendInfinite
-            ? viewRight
+            ? viewRight - 4
             : tsToPixelX(effectiveT2Ms, candles, xAxis, barSpace);
 
-          // Give unmitigated zones reaching live bar a crisp 3.5-bar forward lip; NEVER push a broken box past its break candle!
-          if (reachesLiveCandle) {
+          const staggeredX2 = staggeredRightMap.get(box.id);
+          if (staggeredX2 !== undefined) {
+            rawX2 = Math.max(rawX1 + 6, staggeredX2);
+          } else if (reachesLiveCandle) {
             rawX2 = Math.max(rawX2, Math.min(viewRight - 4, liveRightPixel));
           } else if (!box.isMitigated && isReactedBox && !extendInfinite) {
             rawX2 = Math.max(
@@ -324,13 +364,6 @@ export function ensureFlagProIndicatorRegistered(): void {
           }
 
           if (rawX2 < viewLeft || rawX1 > viewRight) continue;
-
-          const yTop = yAxis.convertToPixel(box.top);
-          const yBot = yAxis.convertToPixel(box.bottom);
-          const rectTop = Math.min(yTop, yBot);
-          const rectHeight = Math.max(2, Math.abs(yBot - yTop));
-
-          if (rectTop > viewBottom || rectTop + rectHeight < viewTop) continue;
 
           const originOffScreenLeft = rawX1 < viewLeft - 4;
           const clampedX1 = Math.max(viewLeft - 2, rawX1);
@@ -371,7 +404,7 @@ export function ensureFlagProIndicatorRegistered(): void {
             isFocused || isMouthBox
               ? 'solid'
               : (isIpSourceBox || isReactedBox) && box.drawStyle === 'dotted'
-              ? 'dashed'
+              ? 'dash_dot'
               : box.drawStyle
           );
           ctx.strokeRect(
@@ -592,12 +625,28 @@ export function ensureFlagProIndicatorRegistered(): void {
         if (focusedBoxId) {
           tradesToDraw = snapshot.trades.filter((t) => t.boxId === focusedBoxId);
           if (tradesToDraw.length === 0) {
-            tradesToDraw = tradesToInspectForBox(
+            const rawInspect = tradesToInspectForBox(
               snapshot.trades,
               snapshot.allEvaluatedTrades,
               focusedBoxId,
               settings.zoneLock
             );
+            tradesToDraw = rawInspect.map((raw) => {
+              const spec = resolveTradeExecutionSpec(
+                raw,
+                settings.zoneLock,
+                settings.slMode,
+                settings.exitModel,
+                true
+              );
+              const ev = evaluateTradeWithExitModel(
+                raw,
+                spec ? spec.slMode : settings.slMode,
+                spec ? spec.exitModel : settings.exitModel,
+                spec?.rule ?? null
+              );
+              return cloneTradeWithExecution(raw, ev);
+            });
           }
         } else if (settings.autoDrawTrades) {
           tradesToDraw = snapshot.trades;
@@ -607,10 +656,14 @@ export function ensureFlagProIndicatorRegistered(): void {
         const liveLastTs = candles[candles.length - 1].timestamp;
 
         for (const tr of tradesToDraw) {
-          const endTs =
-            tr.isClosed && tr.exitTimeMs > tr.entryTimeMs
+          const rawEndTs =
+            tr.isClosed && tr.exitTimeMs > 0 && tr.exitTimeMs >= tr.entryTimeMs
               ? tr.exitTimeMs
               : liveLastTs;
+          const endTs =
+            replayTimeMs && replayTimeMs > 0
+              ? Math.min(rawEndTs, replayTimeMs)
+              : rawEndTs;
           if (endTs < visStartTs || tr.entryTimeMs > visEndTs) continue;
 
           const x1 = Math.max(
@@ -624,11 +677,15 @@ export function ensureFlagProIndicatorRegistered(): void {
           if (x2 < viewLeft || x1 > viewRight) continue;
 
           const sign = tr.isBuy ? 1 : -1;
+          const activeExitModel = tr.appliedExitModel ?? settings.exitModel ?? 'scale_out_be';
+          const { activeTpLevels, maxTargetR } = getActiveTpConfigForExitModel(activeExitModel);
+          const activeTpSet = new Set(activeTpLevels);
           const tp5Price = tr.tp5 ?? tr.entryPrice + sign * tr.risk * 6;
           const tp6Price = tr.tp6 ?? tr.entryPrice + sign * tr.risk * 10;
+          const maxTargetPrice = tr.entryPrice + sign * tr.risk * maxTargetR;
           const yEntry = yAxis.convertToPixel(tr.entryPrice);
           const ySL = yAxis.convertToPixel(tr.slPrice);
-          const yTP6 = yAxis.convertToPixel(tp6Price);
+          const yMaxTarget = yAxis.convertToPixel(maxTargetPrice);
 
           if (settings.showTradeShading || focusedBoxId) {
             // Loss zone
@@ -643,9 +700,9 @@ export function ensureFlagProIndicatorRegistered(): void {
             ctx.fillStyle = 'rgba(8, 153, 129, 0.11)';
             ctx.fillRect(
               x1,
-              Math.min(yEntry, yTP6),
+              Math.min(yEntry, yMaxTarget),
               x2 - x1,
-              Math.max(1, Math.abs(yTP6 - yEntry))
+              Math.max(1, Math.abs(yMaxTarget - yEntry))
             );
           }
 
@@ -687,7 +744,11 @@ export function ensureFlagProIndicatorRegistered(): void {
 
           ctx.font = 'bold 9.5px "Segoe UI", sans-serif';
           for (const tp of tps) {
-            const tpEndTs = tp.hitTs > tr.entryTimeMs ? tp.hitTs : endTs;
+            if (!activeTpSet.has(tp.level)) continue;
+            const tpEndTs =
+              tp.hitTs > 0 && tp.hitTs >= tr.entryTimeMs
+                ? Math.min(endTs, tp.hitTs)
+                : endTs;
             const tpX2 = Math.min(
               viewRight,
               Math.max(x1 + 18, tsToPixelX(tpEndTs, candles, xAxis, barSpace))
@@ -715,11 +776,12 @@ export function ensureFlagProIndicatorRegistered(): void {
           }
 
           // Entry & SL labels
+          const ruleBadge = tr.matchedRuleLabel ? ` · ${tr.matchedRuleLabel}` : '';
           ctx.fillStyle = '#ffffff';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'bottom';
           ctx.fillText(
-            `${tr.isGoldenKing ? '👑 ' : ''}${tr.isBuy ? 'BUY' : 'SELL'} @ ${tr.entryPrice.toFixed(digits)} [${tr.nodeName ?? tr.roleTag}]`,
+            `${tr.isGoldenKing ? '👑 ' : ''}${tr.isBuy ? 'BUY' : 'SELL'} @ ${tr.entryPrice.toFixed(digits)} [${tr.nodeName ?? tr.roleTag}${ruleBadge}]`,
             x1 + 4,
             yEntry - 2
           );
@@ -772,10 +834,11 @@ export function ensureFlagProIndicatorRegistered(): void {
           ctx.fillStyle = '#fef08a';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'bottom';
-          ctx.fillText(`🔍 ${ov.box.label}`, bxLeft + 4, rectY - 3);
+          const inspectRuleSuffix = ov.matchedRuleLabel ? ` · ${ov.matchedRuleLabel}` : '';
+          ctx.fillText(`🔍 ${ov.box.label}${inspectRuleSuffix}`, bxLeft + 4, rectY - 3);
         }
 
-        // Draw Entry / SL / TP1..TP6 lines from `entry.timeMs` up to `min(clockMs, exit.timeMs)`
+        // Draw Entry / SL / active TP lines from `entry.timeMs` up to `min(clockMs, exit.timeMs)`
         // (while waiting before entry, show a 6-bar preview to the right of `entry.timeMs` so levels are readable)
         const barStepMs =
           candles.length >= 2
@@ -793,8 +856,16 @@ export function ensureFlagProIndicatorRegistered(): void {
         );
 
         if (lx2 >= viewLeft && lx1 <= viewRight) {
+          const activeTpSet = ov.activeTpLevels ? new Set(ov.activeTpLevels) : null;
           ctx.font = 'bold 10px "Segoe UI", sans-serif';
           for (const ln of ov.lines) {
+            if (
+              activeTpSet &&
+              ln.kind.startsWith('tp') &&
+              !activeTpSet.has(Number(ln.kind.slice(2)))
+            ) {
+              continue;
+            }
             const ly = yAxis.convertToPixel(ln.price);
             const hitReached = Boolean(ln.hitTimeMs && ln.hitTimeMs > 0 && clockMs >= ln.hitTimeMs);
             const segEndTs = hitReached ? Math.min(lineEndTs, ln.hitTimeMs!) : lineEndTs;

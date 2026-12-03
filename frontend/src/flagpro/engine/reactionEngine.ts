@@ -1,5 +1,6 @@
 import { Candle, getTimeframeSeconds } from '../../types/chart';
 import {
+  BoxReactionEvent,
   FLAGPRO_TF_LABELS,
   FLAGPRO_TF_SECONDS,
   FlagBoxItem,
@@ -193,26 +194,82 @@ function evaluateDirectNodeReaction(params: {
   return { ok: true, score, isSurgical };
 }
 
+export function resetBoxReactionTelemetry(boxes: FlagBoxItem[]): void {
+  for (const b of boxes) {
+    b.hasReaction = false;
+    b.reactionCount = 0;
+    b.reactions = undefined;
+    b.lastReactionTimeMs = undefined;
+    b.lastReactionPrice = undefined;
+    b.lastReactionPivotLabel = undefined;
+    b.lastReactionMovePips = undefined;
+    b.isFlipReaction = undefined;
+    b.reactedByIps = undefined;
+  }
+}
+
 function attachReactionToBox(params: {
   box: FlagBoxItem;
   timestampMs: number;
   price: number;
   pivotLabel: string;
   movePips: number;
+  isIp?: boolean;
   isFlip?: boolean;
 }) {
-  const { box, timestampMs, price, pivotLabel, movePips, isFlip = false } =
-    params;
-  box.hasReaction = true;
-  box.reactionCount = (box.reactionCount || 0) + 1;
-  if (!box.lastReactionTimeMs || timestampMs >= box.lastReactionTimeMs) {
-    box.lastReactionTimeMs = timestampMs;
-    box.lastReactionPrice = price;
-    box.lastReactionPivotLabel = pivotLabel;
-    box.lastReactionMovePips = movePips;
-    if (isFlip) {
-      box.isFlipReaction = true;
+  const {
+    box,
+    timestampMs,
+    price,
+    pivotLabel,
+    movePips,
+    isIp = false,
+    isFlip = false,
+  } = params;
+
+  if (!box.reactions) {
+    box.reactions = [];
+  }
+
+  const dedupWindowMs = Math.max(60_000, FLAGPRO_TF_SECONDS[box.tf] * 1000);
+  const existing = box.reactions.find(
+    (r) => Math.abs(r.timestampMs - timestampMs) <= dedupWindowMs
+  );
+
+  if (existing) {
+    if (isIp && !existing.isIp) {
+      existing.isIp = true;
+      existing.pivotLabel = pivotLabel;
+      existing.timestampMs = timestampMs;
+      existing.price = price;
     }
+    existing.movePips = Math.max(existing.movePips, movePips);
+    if (isFlip) {
+      existing.isFlip = true;
+    }
+  } else {
+    const event: BoxReactionEvent = {
+      timestampMs,
+      price,
+      pivotLabel,
+      movePips,
+      isIp,
+      ...(isFlip ? { isFlip: true } : {}),
+    };
+    box.reactions.push(event);
+  }
+
+  box.reactions.sort((a, b) => a.timestampMs - b.timestampMs);
+  box.hasReaction = box.reactions.length > 0;
+  box.reactionCount = box.reactions.length;
+
+  const latest = box.reactions[box.reactions.length - 1];
+  box.lastReactionTimeMs = latest.timestampMs;
+  box.lastReactionPrice = latest.price;
+  box.lastReactionPivotLabel = latest.pivotLabel;
+  box.lastReactionMovePips = latest.movePips;
+  if (box.reactions.some((r) => r.isFlip)) {
+    box.isFlipReaction = true;
   }
 }
 
@@ -245,8 +302,8 @@ export function resolveIndepPivotSourceNodes(params: {
     pipSize,
   } = params;
 
-  for (const b of activeBoxes) b.reactedByIps = undefined;
-  for (const b of backgroundBoxes) b.reactedByIps = undefined;
+  resetBoxReactionTelemetry(activeBoxes);
+  resetBoxReactionTelemetry(backgroundBoxes);
 
   if (
     !settings.showIndepPivotSourceNodes ||
@@ -280,7 +337,12 @@ export function resolveIndepPivotSourceNodes(params: {
   );
 
   const activeIds = new Set(activeBoxes.map((b) => b.id));
-  const combinedStandardPool = [...activeBoxes, ...backgroundBoxes];
+  // Never promote macro timeframes (`4h`, `1D`, `1W`) from `backgroundBoxes` when their `showBoxes` is off;
+  // IP source-node discovery only auto-reveals intraday lower-TF source nodes (`1m`, `5m`, `15m`, `1h`).
+  const eligibleBackgroundPool = backgroundBoxes.filter(
+    (b) => FLAGPRO_TF_SECONDS[b.tf] <= FLAGPRO_TF_SECONDS['1h']
+  );
+  const combinedStandardPool = [...activeBoxes, ...eligibleBackgroundPool];
   const promotedMap = new Map<string, FlagBoxItem>();
 
   // Measure post-IP displacement using the finest series covering `ip.timestampMs` onward
@@ -327,7 +389,17 @@ export function resolveIndepPivotSourceNodes(params: {
       matchType: IpReactionLink['matchType'];
     } | null = null;
 
+    const checkedSourceTfs = ip.sourceTfs.filter((t) => checkedIpTfs.has(t));
+    const maxIpSec = checkedSourceTfs.reduce(
+      (mx, t) => Math.max(mx, FLAGPRO_TF_SECONDS[t] ?? 0),
+      0
+    );
+
     for (const b of combinedStandardPool) {
+      // A hidden (`showBoxes=false`) intraday box can only be promoted as the source of a strictly higher-TF IP.
+      if (!activeIds.has(b.id) && maxIpSec > 0 && FLAGPRO_TF_SECONDS[b.tf] >= maxIpSec) {
+        continue;
+      }
       const res = evaluateDirectNodeReaction({
         box: b,
         pivotPrice: ip.price,
@@ -396,6 +468,7 @@ export function resolveIndepPivotSourceNodes(params: {
         price: ip.price,
         pivotLabel: ipLabelStr,
         movePips: moveAfterPips,
+        isIp: true,
         isFlip: winner.matchType === 'flip_swap',
       });
 
@@ -414,6 +487,7 @@ export function resolveIndepPivotSourceNodes(params: {
  */
 export function detectBoxStructuralReactions(params: {
   activeBoxes: FlagBoxItem[];
+  extraTrackedBoxes?: FlagBoxItem[];
   backgroundMicroBoxes: FlagBoxItem[];
   chartZigZag: ZigZagPivot[];
   chartCandles: Candle[];
@@ -425,6 +499,7 @@ export function detectBoxStructuralReactions(params: {
 }): FlagBoxItem[] {
   const {
     activeBoxes,
+    extraTrackedBoxes = [],
     backgroundMicroBoxes,
     chartZigZag,
     chartCandles,
@@ -449,17 +524,28 @@ export function detectBoxStructuralReactions(params: {
     pointSize
   );
 
+  const trackedBoxes: FlagBoxItem[] = [];
+  const trackedIds = new Set<string>();
+  for (const b of activeBoxes) {
+    if (!trackedIds.has(b.id)) {
+      trackedIds.add(b.id);
+      trackedBoxes.push(b);
+    }
+  }
+  for (const b of extraTrackedBoxes) {
+    if (!trackedIds.has(b.id)) {
+      trackedIds.add(b.id);
+      trackedBoxes.push(b);
+    }
+  }
+
   const promotedBgIds = new Set<string>();
   const promotedBgList: FlagBoxItem[] = [];
 
-  const maxRecentPivotsToScan = 24;
+  const maxRecentPivotsToScan = 60;
   let significantEvaluated = 0;
 
-  for (
-    let i = chartZigZag.length - 1;
-    i >= 0 && significantEvaluated < maxRecentPivotsToScan;
-    i--
-  ) {
+  for (let i = chartZigZag.length - 1; i >= 0; i--) {
     const p = chartZigZag[i];
 
     let reversalMove = 0;
@@ -488,7 +574,7 @@ export function detectBoxStructuralReactions(params: {
 
     let hasFineM1Match = false;
 
-    for (const b of activeBoxes) {
+    for (const b of trackedBoxes) {
       const res = evaluateDirectNodeReaction({
         box: b,
         pivotPrice: p.price,
@@ -513,9 +599,14 @@ export function detectBoxStructuralReactions(params: {
       }
     }
 
-    if (!hasFineM1Match && backgroundMicroBoxes.length > 0) {
+    if (
+      significantEvaluated <= maxRecentPivotsToScan &&
+      !hasFineM1Match &&
+      backgroundMicroBoxes.length > 0
+    ) {
       let bestBgMatch: { box: FlagBoxItem; score: number } | null = null;
       for (const bg of backgroundMicroBoxes) {
+        if (trackedIds.has(bg.id)) continue;
         const res = evaluateDirectNodeReaction({
           box: bg,
           pivotPrice: p.price,

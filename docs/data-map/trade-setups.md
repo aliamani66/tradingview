@@ -29,13 +29,17 @@
 | `frontend/src/flagpro/dashboard/mouthDpTable.ts` | use | `buildMouthDpTable` | Groups evaluated trades by mouth and DP bucket. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `nodeTypeKeyOf`, `roleFamilyOf`, `isTradeStillOpen`, `buildNodeTypeTable` | Groups evaluated trades by node type and counts wins and losses per group. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | carry, show | `trades` | Receives evaluated trades and shows the node type table. |
+| `frontend/src/flagpro/engine/exitModelEvaluator.ts` | use | `evaluateTradeWithExitModel`, `resolveEffectiveRForExitModel`, `SimulatedTradeSetup` | Evaluates any `SimulatedTradeSetup` under a chosen `StopLossMode` and `ExitStrategyModel` without mutating raw setups. |
 | `frontend/src/flagpro/engine/singleNodeSim.ts` | compute | `simulateSingleNodeTrade` | Creates the trade setup of one node: departure, entry, SL, TPs, outcome in every SL mode. |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | compute, carry | `applyTradeLedger`, `withFreshOutcome` | Keeps the first recorded entry of each trade and updates only its outcome from fresh simulation; recomputes snapshot stats with `summarizeTradeStats`. |
 | `frontend/src/flagpro/engine/tradeSimulator.ts` | compute | `simulateFlagProTrades`, `advanceEnteredTrade` | Simulates a trade per box into activeTrades and allEvaluatedTrades; advances a recorded trade on new candles. |
 | `frontend/src/flagpro/engine/zoneLock.ts` | use | `tradeMatchesZoneFilter`, `tradeAllowedByZoneLock`, `tradesToInspectForBox` | Filters setups by timeframe, hour, side and zone key. |
+| `frontend/src/flagpro/overlay/inspectTrade.ts` | use | `buildInspectOverlay`, `SimulatedTradeSetup` | Reads `SimulatedTradeSetup` execution metadata and builds the replay inspection overlay. |
 | `frontend/src/flagpro/overlay/useFlagProChartMount.tsx` | carry, show | `FlagProChartHud` | Passes the snapshot trades to the chart and shows a trade in the hover HUD. |
 | `frontend/src/flagpro/store/useFlagProStore.ts` | carry | `HoveredFlagBoxState` | Holds the trade of the hovered box. |
 | `frontend/src/flagpro/types.ts` | define | `SimulatedTradeSetup`, `FlagProComputedSnapshot` | Defines the setup shape and the snapshot lists trades and allEvaluatedTrades. |
+| `frontend/src/flagpro/ui/ZoneLockRulesCard.tsx` | use | `ZoneLockRulesCard`, `SimulatedTradeSetup` | Passes evaluated trades into `collectAvailableBoxChoices` for rule box picking. |
+| `frontend/src/flagpro/ui/zoneLockSummary.ts` | use | `collectAvailableBoxChoices`, `SimulatedTradeSetup` | Aggregates box counts from boxes and `SimulatedTradeSetup[]` for rule picking. |
 
 ## Inconsistencies
 

@@ -20,6 +20,7 @@ import {
   computeLiveProximityMetrics,
   findUnmitigatedHistoricalFrontierCenters,
 } from './smartProximityEngine';
+import { collectZoneLockRequiredTfs } from './zoneLock';
 
 interface CacheEntry {
   candles: Candle[];
@@ -321,15 +322,16 @@ export function getRequiredTimeframes(
   chartTf: string
 ): FlagProTimeframe[] {
   const needed = new Set<FlagProTimeframe>();
+  const requiredLockTfs = new Set(collectZoneLockRequiredTfs(settings.zoneLock));
 
   for (const tf of TF_TOP_DOWN_ORDER) {
     const cfg = settings.timeframes[tf];
     if (!cfg) continue;
-    if (cfg.showBoxes || cfg.useAsIndepPivot) {
+    if (cfg.showBoxes || cfg.useAsIndepPivot || requiredLockTfs.has(tf)) {
       needed.add(tf);
     }
     if (
-      cfg.showBoxes &&
+      (cfg.showBoxes || requiredLockTfs.has(tf)) &&
       cfg.originIpSource !== 'auto_htf' &&
       cfg.originIpSource !== 'self'
     ) {
@@ -573,11 +575,17 @@ export async function loadMtfCandleBundle(params: {
         pointSize
       );
       const fineTfs: FlagProTimeframe[] = ['5m', '1m'];
+      const requiredLockTfs = new Set(collectZoneLockRequiredTfs(settings.zoneLock));
 
       await Promise.all(
         fineTfs.map(async (fineTf) => {
           const tfCfg = settings.timeframes[fineTf];
-          if (!tfCfg || (!tfCfg.showBoxes && !tfCfg.useAsIndepPivot)) return;
+          if (
+            !tfCfg ||
+            (!tfCfg.showBoxes && !tfCfg.useAsIndepPivot && !requiredLockTfs.has(fineTf))
+          ) {
+            return;
+          }
 
           const tail = map[fineTf];
           if (!tail || tail.length === 0) return;

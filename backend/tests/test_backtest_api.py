@@ -177,6 +177,34 @@ def test_import_start_rejects_range_over_three_years(env):
     assert len(stub.calls) == 1
 
 
+def test_import_start_allows_multi_decade_range_for_local_hcc(env):
+    client, _, stub = env
+    ok = client.post(
+        "/api/backtest/import/start",
+        json={
+            "symbol": "XAUUSD",
+            "start_date": "2014-01-01",
+            "end_date": "2026-12-01",
+            "source": "local_hcc",
+        },
+    )
+    assert ok.status_code == 200
+    assert len(stub.calls) == 1
+    assert stub.calls[0][3] == "local_hcc"
+
+    too_long = client.post(
+        "/api/backtest/import/start",
+        json={
+            "symbol": "XAUUSD",
+            "start_date": "1995-01-01",
+            "end_date": "2026-12-01",
+            "source": "local_hcc",
+        },
+    )
+    assert too_long.status_code == 400
+    assert "25 years" in too_long.json()["detail"]
+
+
 @pytest.mark.parametrize("source", ["dukascopy", "local_hcc", "yahoo"])
 def test_import_start_passes_source_through(env, source):
     client, _, stub = env

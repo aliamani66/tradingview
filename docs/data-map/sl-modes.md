@@ -20,20 +20,25 @@
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, carry | `BacktestAnalyzerView`, `onChangeSlMode` | Applies the SL mode of a chosen optimizer profile to the dashboard. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show, carry | `DashboardHeaderKpis`, `slModeOverride`, `onChangeSlMode` | Select box for the dashboard SL mode. |
 | `frontend/src/flagpro/dashboard/DashboardKingsTab.tsx` | carry | `DashboardKingsTab`, `slMode` | Passes the SL mode down to the node-type table. |
+| `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show | `DashboardMonitoringTabs`, `slModes`, `appliedSlMode` | Shows each trade's resolved SL mode badge and rule SL comparison in the journal table. |
 | `frontend/src/flagpro/dashboard/DashboardOptimizationTabs.tsx` | show, carry | `DashboardOptimizationTabs`, `onApplySlModeToChart` | Shows the SL battle and a button that applies a mode to the chart. |
 | `frontend/src/flagpro/dashboard/dashboardTypes.ts` | define | `SL_BATTLE_COLORS` | Colour per SL mode for the battle charts. |
 | `frontend/src/flagpro/dashboard/dataSource.ts` | carry | `normalizeStoredTrade`, `slModes` | Keeps slModes of stored runs; undefined for old runs so the battle skips them. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry, use | `FlagProDashboardApp`, `slModeOverride`, `setSlModeOverride` | Holds the dashboard SL mode state (default atr_buffer), feeds money config, anti-SL filters, tables, inspect and push-to-chart. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `buildNodeTypeTable`, `slMode` | Reads hit TP and MFE of the chosen mode (default atr_buffer) for node-type rows and runs the zone drawdown simulation with it as `slModeOverride`. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | carry | `NodeTypeTableView`, `slMode` | Passes the chosen SL mode into buildNodeTypeTable. |
+| `frontend/src/flagpro/engine/exitModelEvaluator.ts` | use, compute | `resolveEffectiveRForExitModel`, `evaluateTradeWithExitModel`, `StopLossMode`, `slModes` | Reads `slModes[slMode]` for risk, SL price, hit TP, MAE, and exit outcomes. |
 | `frontend/src/flagpro/engine/singleNodeSim.ts` | compute | `simulateSingleNodeTrade`, `simulateSingleModeLifecycle`, `slModesMap` | Simulates every SL mode and builds the slModes map; the active mode feeds the top-level setup fields. |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | carry | `withFreshOutcome` | Replaces slModes of an unclosed recorded trade with the fresh ones. |
 | `frontend/src/flagpro/engine/tradeSimulator.ts` | carry, compute | `advanceEnteredTrade`, `slModes` | Re-simulates each stored mode from its saved SL price and rewrites slModes. |
 | `frontend/src/flagpro/engine/tradeStopLoss.ts` | compute | `calculateSetupStopLoss` | Implements the four stop placement formulas via the mode switch and overrideMode. |
+| `frontend/src/flagpro/engine/zoneLock.ts` | carry, use | `resolveTradeExecutionSpec`, `STOP_LOSS_MODES_ORDER`, `StopLossMode` | Validates per-rule `slMode` values and resolves which stop-loss mode applies per zone rule. |
 | `frontend/src/flagpro/overlay/inspectTrade.ts` | use, show | `buildInspectOverlay`, `inspectSlMode` | Draws SL, TP lines and exit of the chosen mode (default atr_buffer). |
 | `frontend/src/flagpro/sync/flagProSyncBus.ts` | carry | `FlagProBroadcastMessage`, `sendDashboardCommandToChart` | Optional slMode field in the inspect-trade command from dashboard to chart. |
 | `frontend/src/flagpro/types.ts` | define | `StopLossMode`, `STOP_LOSS_MODES_ORDER`, `SingleSlModeOutcome`, `SimulatedTradeSetup`, `FlagProSettings` | Defines the mode type and order, the per-mode outcome, the slModes record and the settings fields. |
 | `frontend/src/flagpro/ui/FlagProSidebarPanel.tsx` | show, carry | `FlagProSidebarPanel`, `StopLossMode` | Select that changes settings.slMode for the chart. |
+| `frontend/src/flagpro/ui/ZoneLockRulesCard.tsx` | show, carry | `ZoneLockRulesCard`, `StopLossMode` | Per-rule stop-loss mode picker inside the ZoneLock rule editor card. |
+| `frontend/src/flagpro/ui/zoneLockSummary.ts` | show | `SL_MODE_SHORT_LABELS_FA`, `StopLossMode` | Defines short Persian SL mode labels used in sidebar cards, hover HUD, and journal badges. |
 
 ## Inconsistencies
 

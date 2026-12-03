@@ -10,6 +10,8 @@
 export interface TradeStatsInput {
   isClosed: boolean;
   scaleOutAvgR: number;
+  rResult?: number;
+  outcome?: 'win' | 'loss' | 'be' | 'open';
 }
 
 export interface TradeStatsSummary {
@@ -31,9 +33,10 @@ export function summarizeTradeStats(trades: readonly TradeStatsInput[]): TradeSt
       openTrades++;
       continue;
     }
-    if (t.scaleOutAvgR > 0) wins++;
-    else if (t.scaleOutAvgR < 0) losses++;
-    netR += t.scaleOutAvgR;
+    const r = t.rResult ?? t.scaleOutAvgR;
+    if (r > 0) wins++;
+    else if (r < 0) losses++;
+    netR += r;
   }
   const decided = wins + losses;
   return {

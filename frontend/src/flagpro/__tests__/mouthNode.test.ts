@@ -106,10 +106,14 @@ describe('mouth timing', () => {
 });
 
 describe('mouth settings and parents', () => {
-  it('default showMouth is true except 1m and 5m', () => {
+  it('default showMouth and useAsIndepPivot are true except 1m', () => {
     const tfs = DEFAULT_FLAGPRO_SETTINGS.timeframes;
-    expect([tfs['1W'], tfs['1D'], tfs['4h'], tfs['1h'], tfs['15m']].every((t) => t.showMouth)).toBe(true);
-    expect(tfs['5m'].showMouth || tfs['1m'].showMouth).toBe(false);
+    expect(
+      [tfs['1W'], tfs['1D'], tfs['4h'], tfs['1h'], tfs['15m'], tfs['5m']].every(
+        (t) => t.useAsIndepPivot && t.showMouth
+      )
+    ).toBe(true);
+    expect(tfs['1m'].useAsIndepPivot || tfs['1m'].showMouth).toBe(false);
   });
 
   it('is not computed when the chart timeframe is above the parent', () => {
@@ -141,7 +145,8 @@ describe('mouth settings and parents', () => {
     saved.timeframes['5m'].showBoxes = false;
     const merged = mergeLoadedSettings(JSON.parse(JSON.stringify(saved)));
     expect(merged.timeframes['4h'].showMouth).toBe(true);
-    expect(merged.timeframes['5m'].showMouth).toBe(false);
+    expect(merged.timeframes['5m'].showMouth).toBe(true);
+    expect(merged.timeframes['1m'].showMouth).toBe(false);
     expect(merged.timeframes['4h'].color).toBe('#123456');
     expect(merged.timeframes['5m'].showBoxes).toBe(false);
   });

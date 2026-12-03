@@ -69,6 +69,11 @@ export interface DashboardHeaderKpisProps {
   onChangeExitModel: (v: ExitStrategyModel) => void;
   onExportCsv: () => void;
   kpis: PortfolioKpis;
+  basketOverrideNotice?: {
+    ruleCount: number;
+    overrideMode: 'per_rule' | 'global_override';
+    onRestorePerRule: () => void;
+  };
 }
 
 /**
@@ -108,6 +113,7 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
   onChangeExitModel,
   onExportCsv,
   kpis,
+  basketOverrideNotice,
 }) => {
   const isProfitable = kpis.netProfit >= 0;
 
@@ -268,6 +274,14 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
                 {analyzerFilter.side !== 'ALL' ? ` · ${analyzerFilter.side}` : ''}
               </span>
             )}
+            {basketOverrideNotice && basketOverrideNotice.ruleCount > 0 && (
+              <span className="fp-badge fp-badge-neutral">
+                سبد {basketOverrideNotice.ruleCount} قانون:{' '}
+                {basketOverrideNotice.overrideMode === 'per_rule'
+                  ? 'مستقل هر ردیف'
+                  : 'سراسری'}
+              </span>
+            )}
             {enabledAntiSlFilters.size > 0 && (
               <span className="fp-badge fp-badge-neutral">
                 {enabledAntiSlFilters.size} فیلتر ضد استاپ فعال
@@ -275,6 +289,17 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
             )}
           </div>
           <div className="flex items-center gap-1.5">
+            {basketOverrideNotice &&
+              basketOverrideNotice.ruleCount > 0 &&
+              basketOverrideNotice.overrideMode === 'global_override' && (
+                <button
+                  type="button"
+                  onClick={basketOverrideNotice.onRestorePerRule}
+                  className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10.5px] font-bold cursor-pointer"
+                >
+                  بازگشت به مدل مستقل هر ردیف
+                </button>
+              )}
             {analyzerFilter && (
               <button
                 type="button"

@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Candle } from '../../types/chart';
-import { emptyFlagProSnapshot } from '../engine/pipeline';
-import { applyTradeLedger, createTradeLedger, tradeLedgerScopeKey } from '../engine/tradeLedger';
+import { emptyFlagProSnapshot, runFlagProPipeline } from '../engine/pipeline';
+import {
+  applyTradeLedger,
+  createTradeLedger,
+  LEDGER_LOCK_PART_SEPARATOR,
+  tradeLedgerScopeKey,
+} from '../engine/tradeLedger';
 import {
   DEFAULT_FLAGPRO_SETTINGS,
   FlagBoxItem,
@@ -9,6 +14,7 @@ import {
   SimulatedTradeSetup,
   SingleSlModeOutcome,
 } from '../types';
+import { makeSyntheticTrendWithFlags } from './fixtures/legacyPipelines';
 
 const T = 1_700_006_400_000;
 const MIN = 60_000;
@@ -420,5 +426,118 @@ describe('trade ledger', () => {
     const c = tradeLedgerScopeKey('XAUUSD', '1m', { ...settings, slMode: settings.slMode === 'fixed_pips' ? 'pure_atr' : 'fixed_pips' }, false);
     expect(a).toBe(b);
     expect(a).not.toBe(c);
+  });
+
+  it('rebuilds per-rule execution fields on runFlagProPipeline snapshots and re-evaluates maintained trades when exitModel changes in keep mode', () => {
+    const candles = makeSyntheticTrendWithFlags(T, 900_000, [
+      { target: 1975, bars: 10 },
+      { target: 2030, bars: 14 },
+      { target: 2016, bars: 10 },
+      { target: 2048, bars: 12 },
+      { target: 2029, bars: 8 },
+      { target: 2095, bars: 18 },
+    ]);
+    const lock = {
+      allowedTfs: ['M15'],
+      allowedHours: Array.from({ length: 24 }, (_, i) => i),
+      side: 'ALL' as const,
+      selectedZoneKeys: [],
+      grouping: 'exact' as const,
+      exitModel: 'fixed_1r' as const,
+      appliedAtMs: 1,
+      rules: [
+        {
+          id: 'r-m15',
+          label: 'M15 Rule',
+          allowedTfs: ['M15'],
+          allowedHours: Array.from({ length: 24 }, (_, i) => i),
+          side: 'ALL' as const,
+          selectedZoneKeys: [],
+          grouping: 'exact' as const,
+          slMode: 'fixed_pips' as const,
+          exitModel: 'fixed_1r' as const,
+        },
+      ],
+    };
+    const s1 = {
+      ...settings,
+      historyDaysBack: 0,
+      zoneLockApplyMode: 'keep' as const,
+      zoneLock: lock,
+      zigzag: { ...settings.zigzag, depth: 8, backstep: 2 },
+      timeframes: {
+        ...settings.timeframes,
+        '4h': { ...settings.timeframes['4h'], useAsIndepPivot: false },
+        '15m': { ...settings.timeframes['15m'], showBoxes: true },
+      },
+    };
+    const snap1 = runFlagProPipeline({
+      symbol: 'XAUUSD',
+      chartTf: '15m',
+      chartCandles: candles,
+      mtfCandles: { '15m': candles },
+      settings: s1,
+      pointSize: 0.01,
+      digits: 2,
+    });
+    expect(snap1.trades.length).toBeGreaterThan(0);
+
+    const ledger = createTradeLedger();
+    const out1 = applyTradeLedger({
+      ledger,
+      snapshot: snap1,
+      nowMs: snap1.maxTimeMs,
+      scopeKey: tradeLedgerScopeKey('XAUUSD', '15m', s1, false),
+      exitCandles: candles,
+      settings: s1,
+      pointSize: 0.01,
+      pipSize: 0.1,
+    });
+    expect(out1.trades[0].matchedRuleLabel).toBe('M15 Rule');
+    expect(out1.trades[0].appliedSlMode).toBe('fixed_pips');
+    expect(out1.trades[0].appliedExitModel).toBe('fixed_1r');
+    expect(out1.trades[0].exitPrice).toBeGreaterThan(0);
+
+    // exitModel sits in the lock-part of the scope key: reset clears ledger on exitModel change, keep preserves & re-evaluates!
+    const scope1 = tradeLedgerScopeKey('XAUUSD', '15m', { ...s1, zoneLock: null, exitModel: 'fixed_1r' }, false);
+    const scope2 = tradeLedgerScopeKey('XAUUSD', '15m', { ...s1, zoneLock: null, exitModel: 'fixed_2r' }, false);
+    expect(scope1.split(LEDGER_LOCK_PART_SEPARATOR)[0]).toBe(scope2.split(LEDGER_LOCK_PART_SEPARATOR)[0]);
+    expect(scope1).not.toBe(scope2);
+
+    // Keep mode with unlocked exitModel change from fixed_1r to fixed_2r re-evaluates maintained trades
+    const sFree1 = { ...s1, zoneLock: null, exitModel: 'fixed_1r' as const };
+    const sFree2 = { ...s1, zoneLock: null, exitModel: 'fixed_2r' as const };
+    const snapFree = runFlagProPipeline({
+      symbol: 'XAUUSD',
+      chartTf: '15m',
+      chartCandles: candles,
+      mtfCandles: { '15m': candles },
+      settings: sFree1,
+      pointSize: 0.01,
+      digits: 2,
+    });
+    const keepLedger = createTradeLedger();
+    const k1 = applyTradeLedger({
+      ledger: keepLedger,
+      snapshot: snapFree,
+      nowMs: snapFree.maxTimeMs,
+      scopeKey: tradeLedgerScopeKey('XAUUSD', '15m', sFree1, false),
+      exitCandles: candles,
+      settings: sFree1,
+      pointSize: 0.01,
+      pipSize: 0.1,
+    });
+    const k2 = applyTradeLedger({
+      ledger: keepLedger,
+      snapshot: snapFree,
+      nowMs: snapFree.maxTimeMs,
+      scopeKey: tradeLedgerScopeKey('XAUUSD', '15m', sFree2, false),
+      exitCandles: candles,
+      settings: sFree2,
+      pointSize: 0.01,
+      pipSize: 0.1,
+    });
+    expect(k2.trades).toHaveLength(k1.trades.length);
+    expect(k2.trades[0].appliedExitModel).toBe('fixed_2r');
   });
 });

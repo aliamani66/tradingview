@@ -27,11 +27,13 @@ import { IndependentPivotRegistry } from './independentPivots';
 import { assignMouthLinks, getMouthCandidateTimeframes } from './mouthEngine';
 import {
   detectBoxStructuralReactions,
+  resetBoxReactionTelemetry,
   resolveIndepPivotSourceNodes,
 } from './reactionEngine';
 import { selectSmartVisibleBoxes } from './smartProximityEngine';
 import { simulateFlagProTrades } from './tradeSimulator';
 import { summarizeTradeStats } from './tradeStatsSummary';
+import { collectZoneLockRequiredTfs } from './zoneLock';
 import { buildAlternatingPivots } from './zigzagEngine';
 
 export function emptyFlagProSnapshot(
@@ -122,12 +124,15 @@ export function runFlagProPipeline(params: {
       ? latestChartTs - settings.historyDaysBack * 86_400_000
       : 0;
 
-  // Check which timeframes are explicitly referenced as `originIpSource` by any `showBoxes` timeframe
+  const requiredLockTfs = new Set(collectZoneLockRequiredTfs(settings.zoneLock));
+
+  // Check which timeframes are explicitly referenced as `originIpSource` by any `showBoxes` or locked timeframe
   const referencedIpTfs = new Set<FlagProTimeframe>();
   for (const tf of TF_TOP_DOWN_ORDER) {
     const cfg = settings.timeframes[tf];
     if (
-      cfg?.showBoxes &&
+      (cfg?.showBoxes || requiredLockTfs.has(tf)) &&
+      cfg &&
       cfg.originIpSource !== 'auto_htf' &&
       cfg.originIpSource !== 'self'
     ) {
@@ -162,6 +167,7 @@ export function runFlagProPipeline(params: {
     if (!tfCfg) continue;
 
     const isChartTf = tf === chartTf;
+    const isLockRequired = requiredLockTfs.has(tf);
     const isReferencedAsIp = referencedIpTfs.has(tf);
     const isMicroReactionCandidate =
       (isIntradayChartForMicroReactions &&
@@ -171,6 +177,7 @@ export function runFlagProPipeline(params: {
       mouthCandidateTfs.has(tf);
     const needsCompute =
       tfCfg.showBoxes ||
+      isLockRequired ||
       tfCfg.useAsIndepPivot ||
       isReferencedAsIp ||
       isMicroReactionCandidate ||
@@ -203,6 +210,7 @@ export function runFlagProPipeline(params: {
 
     if (
       !tfCfg.showBoxes &&
+      !isLockRequired &&
       !tfCfg.useAsIndepPivot &&
       !isReferencedAsIp &&
       !isMicroReactionCandidate
@@ -271,7 +279,7 @@ export function runFlagProPipeline(params: {
       }
     }
 
-    if (tfCfg.showBoxes) {
+    if (tfCfg.showBoxes || isLockRequired) {
       activeBoxes.push(...tfBoxesCombined);
     } else {
       backgroundBoxes.push(...tfBoxesCombined);
@@ -370,6 +378,10 @@ export function runFlagProPipeline(params: {
 
   // 5.5. Structural Independent-Pivot Source Node Resolution (`پیوت مستقل ➔ گره واکنش تا 1m`)
   // Resolved BEFORE Passports so every box's Node Passport & Chains include IP reactions!
+  if (!labelsOnly) {
+    resetBoxReactionTelemetry(activeBoxes);
+    resetBoxReactionTelemetry(backgroundBoxes);
+  }
   const promotedIpSourceBoxes = labelsOnly
     ? []
     : resolveIndepPivotSourceNodes({
@@ -402,6 +414,7 @@ export function runFlagProPipeline(params: {
     ? []
     : detectBoxStructuralReactions({
         activeBoxes,
+        extraTrackedBoxes: [...mouthBoxes, ...promotedIpSourceBoxes],
         backgroundMicroBoxes: microReactionPool,
         chartZigZag: reactionZigZag,
         chartCandles,
@@ -526,9 +539,20 @@ export function runFlagProPipeline(params: {
       focusedBoxId,
     });
 
-  // Ensure any newly promoted background proximity boxes also get full Node Passports!
+  // Ensure any newly promoted background proximity boxes get full reaction telemetry and Node Passports!
   const missingPassportBoxes = visibleBoxes.filter((b) => !b.passport);
   if (missingPassportBoxes.length > 0) {
+    detectBoxStructuralReactions({
+      activeBoxes: missingPassportBoxes,
+      backgroundMicroBoxes: [],
+      chartZigZag: reactionZigZag,
+      chartCandles,
+      chartTf,
+      mtfCandles,
+      settings,
+      pointSize: safePoint,
+      pipSize,
+    });
     buildBoxPassportsAndChains({
       activeBoxes: missingPassportBoxes,
       allComputedBoxes,

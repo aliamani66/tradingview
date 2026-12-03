@@ -137,8 +137,12 @@ export function scenarioSettings(settingsPatch: Partial<FlagProSettings> = {}): 
     historyDaysBack: 0,
     timeframes: {
       ...d.timeframes,
+      '1W': { ...d.timeframes['1W'], useAsIndepPivot: false },
+      '1D': { ...d.timeframes['1D'], useAsIndepPivot: false },
       '4h': { ...d.timeframes['4h'], useAsIndepPivot: true },
-      '5m': { ...d.timeframes['5m'], showBoxes: true },
+      '1h': { ...d.timeframes['1h'], useAsIndepPivot: false },
+      '15m': { ...d.timeframes['15m'], useAsIndepPivot: false },
+      '5m': { ...d.timeframes['5m'], showBoxes: true, useAsIndepPivot: false },
     },
     ...settingsPatch,
   };

@@ -7,13 +7,44 @@ import {
   isToxicPattern,
 } from '../engine/tradeFilters';
 import {
+  ExitStrategyModel,
   SimulatedTradeSetup,
   STOP_LOSS_MODES_ORDER,
   StopLossMode,
-  TP_COUNT,
   tpLevelToR,
+  ZoneFilterFields,
 } from '../types';
-import { isTradeStillOpen, nodeTypeKeyOf } from './nodeTypeTable';
+import {
+  classifyOutcome,
+  EXIT_STRATEGY_MODELS,
+  ExitStrategyMeta,
+  FIXED_EXIT_CONFIGS,
+  FixedExitConfig,
+  isTradeStillOpen,
+  PARTIAL_EXIT_CONFIGS,
+  PartialExitConfig,
+  resolveEffectiveRForExitModel,
+  resolveExitPriceAndReason,
+  TradeOutcome,
+} from '../engine/exitModelEvaluator';
+import { resolveTradeExecutionSpec, TradeExecutionSpec } from '../engine/zoneLock';
+import { nodeTypeKeyOf } from './nodeTypeTable';
+
+export type {
+  ExitStrategyMeta,
+  ExitStrategyModel,
+  FixedExitConfig,
+  PartialExitConfig,
+  TradeOutcome,
+};
+export {
+  classifyOutcome,
+  EXIT_STRATEGY_MODELS,
+  FIXED_EXIT_CONFIGS,
+  isTradeStillOpen,
+  PARTIAL_EXIT_CONFIGS,
+  resolveEffectiveRForExitModel,
+};
 
 class MinNumberHeap {
   private data: number[] = [];
@@ -146,159 +177,6 @@ const r2 = (v: number): number =>
 const r1 = (v: number): number =>
   Math.round((v + (v >= 0 ? 1e-12 : -1e-12)) * 10) / 10;
 
-export type ExitStrategyModel =
-  | 'scale_out_be'
-  | 'scale_25_tp1_75_tp2'
-  | 'scale_50_tp1_50_tp2'
-  | 'scale_25_tp1_75_tp3'
-  | 'scale_50_tp1_50_tp3'
-  | 'scale_25_tp1_75_tp5'
-  | 'scale_50_tp1_50_tp5'
-  | 'scale_25_tp1_75_tp6'
-  | 'scale_50_tp1_50_tp6'
-  | 'be_tp1_full_tp2'
-  | 'be_tp1_full_tp5'
-  | 'be_tp1_full_tp6'
-  | 'fixed_1r'
-  | 'fixed_2r'
-  | 'fixed_3r'
-  | 'fixed_4r'
-  | 'fixed_6r'
-  | 'fixed_10r';
-
-export interface PartialExitConfig {
-  tp1Frac: number;
-  runnerLevel: 2 | 3 | 5 | 6;
-  runnerR: number;
-}
-
-export const PARTIAL_EXIT_CONFIGS: Partial<Record<ExitStrategyModel, PartialExitConfig>> = {
-  scale_25_tp1_75_tp2: { tp1Frac: 0.25, runnerLevel: 2, runnerR: 2 },
-  scale_50_tp1_50_tp2: { tp1Frac: 0.5, runnerLevel: 2, runnerR: 2 },
-  scale_25_tp1_75_tp3: { tp1Frac: 0.25, runnerLevel: 3, runnerR: 3 },
-  scale_50_tp1_50_tp3: { tp1Frac: 0.5, runnerLevel: 3, runnerR: 3 },
-  scale_25_tp1_75_tp5: { tp1Frac: 0.25, runnerLevel: 5, runnerR: 6 },
-  scale_50_tp1_50_tp5: { tp1Frac: 0.5, runnerLevel: 5, runnerR: 6 },
-  scale_25_tp1_75_tp6: { tp1Frac: 0.25, runnerLevel: 6, runnerR: 10 },
-  scale_50_tp1_50_tp6: { tp1Frac: 0.5, runnerLevel: 6, runnerR: 10 },
-  be_tp1_full_tp2: { tp1Frac: 0, runnerLevel: 2, runnerR: 2 },
-  be_tp1_full_tp5: { tp1Frac: 0, runnerLevel: 5, runnerR: 6 },
-  be_tp1_full_tp6: { tp1Frac: 0, runnerLevel: 6, runnerR: 10 },
-};
-
-export interface FixedExitConfig {
-  targetLevel: 1 | 2 | 3 | 4 | 5 | 6;
-  targetR: number;
-}
-
-export const FIXED_EXIT_CONFIGS: Partial<Record<ExitStrategyModel, FixedExitConfig>> = {
-  fixed_1r: { targetLevel: 1, targetR: 1 },
-  fixed_2r: { targetLevel: 2, targetR: 2 },
-  fixed_3r: { targetLevel: 3, targetR: 3 },
-  fixed_4r: { targetLevel: 4, targetR: 4 },
-  fixed_6r: { targetLevel: 5, targetR: 6 },
-  fixed_10r: { targetLevel: 6, targetR: 10 },
-};
-
-export interface ExitStrategyMeta {
-  model: ExitStrategyModel;
-  title: string;
-  shortDesc: string;
-}
-
-export const EXIT_STRATEGY_MODELS: ExitStrategyMeta[] = [
-  {
-    model: 'scale_out_be',
-    title: '💎 پلکانی ۶ پله (۲۵/۲۵/۱۵/۱۵/۱۰/۱۰ در TP1..TP6 + تریلینگ SL)',
-    shortDesc: '۲۵٪ TP1 (+BE)، ۲۵٪ TP2 (SL→TP1)، ۱۵٪ TP3 (SL→TP2)، ۱۵٪ TP4 (SL→TP3)، ۱۰٪ TP5 (SL→TP4)، ۱۰٪ TP6 (حداکثر +3.40R).',
-  },
-  {
-    model: 'scale_25_tp1_75_tp2',
-    title: '📊 پلکانی ۲۵٪ TP1 + ریسک‌فری / ۷۵٪ TP2',
-    shortDesc: 'در TP1 معادل ۲۵٪ حجم بسته (+0.25R) و استاپ به نقطه ورود می‌آید؛ ۷۵٪ باقی‌مانده روی TP2 بسته می‌شود (حداکثر +1.75R).',
-  },
-  {
-    model: 'scale_50_tp1_50_tp2',
-    title: '⚖️ پلکانی کلاسیک ۵۰٪ TP1 + ریسک‌فری / ۵۰٪ TP2',
-    shortDesc: 'در TP1 معادل ۵۰٪ حجم بسته (+0.50R) و استاپ به نقطه ورود می‌آید؛ ۵۰٪ باقی‌مانده روی TP2 بسته می‌شود (حداکثر +1.50R).',
-  },
-  {
-    model: 'scale_25_tp1_75_tp3',
-    title: '🚀 پلکانی ۲۵٪ TP1 + ریسک‌فری / ۷۵٪ رانر TP3',
-    shortDesc: 'در TP1 معادل ۲۵٪ حجم بسته (+0.25R) و ریسک‌فری می‌شود؛ ۷۵٪ رانر تا TP3 نگه داشته می‌شود (حداکثر +2.50R).',
-  },
-  {
-    model: 'scale_50_tp1_50_tp3',
-    title: '🔥 پلکانی ۵۰٪ TP1 + ریسک‌فری / ۵۰٪ رانر TP3',
-    shortDesc: 'در TP1 معادل ۵۰٪ حجم بسته (+0.50R) و ریسک‌فری می‌شود؛ ۵۰٪ رانر تا TP3 نگه داشته می‌شود (حداکثر +2.00R).',
-  },
-  {
-    model: 'scale_25_tp1_75_tp5',
-    title: '⚡ پلکانی ۲۵٪ TP1 + ریسک‌فری / ۷۵٪ رانر TP5 (1:6)',
-    shortDesc: 'در TP1 معادل ۲۵٪ حجم بسته (+0.25R) و ریسک‌فری می‌شود؛ ۷۵٪ رانر تا TP5 (نسبت 6R) نگه داشته می‌شود (حداکثر +4.75R).',
-  },
-  {
-    model: 'scale_50_tp1_50_tp5',
-    title: '⚡ پلکانی ۵۰٪ TP1 + ریسک‌فری / ۵۰٪ رانر TP5 (1:6)',
-    shortDesc: 'در TP1 معادل ۵۰٪ حجم بسته (+0.50R) و ریسک‌فری می‌شود؛ ۵۰٪ رانر تا TP5 (نسبت 6R) نگه داشته می‌شود (حداکثر +3.50R).',
-  },
-  {
-    model: 'scale_25_tp1_75_tp6',
-    title: '🛸 پلکانی ۲۵٪ TP1 + ریسک‌فری / ۷۵٪ رانر TP6 (1:10)',
-    shortDesc: 'در TP1 معادل ۲۵٪ حجم بسته (+0.25R) و ریسک‌فری می‌شود؛ ۷۵٪ رانر تا TP6 (نسبت 10R) نگه داشته می‌شود (حداکثر +7.75R).',
-  },
-  {
-    model: 'scale_50_tp1_50_tp6',
-    title: '🛸 پلکانی ۵۰٪ TP1 + ریسک‌فری / ۵۰٪ رانر TP6 (1:10)',
-    shortDesc: 'در TP1 معادل ۵۰٪ حجم بسته (+0.50R) و ریسک‌فری می‌شود؛ ۵۰٪ رانر تا TP6 (نسبت 10R) نگه داشته می‌شود (حداکثر +5.50R).',
-  },
-  {
-    model: 'be_tp1_full_tp2',
-    title: '🛡️ فقط ریسک‌فری روی TP1 (۰٪ خروج) / ۱۰۰٪ TP2',
-    shortDesc: 'در TP1 حجمی بسته نمی‌شود و فقط استاپ به نقطه ورود منتقل می‌شود؛ خروج کامل روی TP2 (+2.00R یا 0R در BE).',
-  },
-  {
-    model: 'be_tp1_full_tp5',
-    title: '🛡️ فقط ریسک‌فری روی TP1 (۰٪ خروج) / ۱۰۰٪ TP5 (1:6)',
-    shortDesc: 'در TP1 حجمی بسته نمی‌شود و استاپ روی BE قفل می‌شود؛ شکار حرکت بزرگ تا TP5 (+6.00R یا 0R در BE).',
-  },
-  {
-    model: 'be_tp1_full_tp6',
-    title: '🛡️ فقط ریسک‌فری روی TP1 (۰٪ خروج) / ۱۰۰٪ TP6 (1:10)',
-    shortDesc: 'در TP1 حجمی بسته نمی‌شود و استاپ روی BE قفل می‌شود؛ شکار حرکت انفجاری تا TP6 (+10.00R یا 0R در BE).',
-  },
-  {
-    model: 'fixed_1r',
-    title: '🎯 خروج یکجا روی TP1 (نسبت 1:1)',
-    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت اول (+1.00R).',
-  },
-  {
-    model: 'fixed_2r',
-    title: '🎯 خروج یکجا روی TP2 (نسبت 1:2)',
-    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت دوم (+2.00R).',
-  },
-  {
-    model: 'fixed_3r',
-    title: '🎯 خروج یکجا روی TP3 (نسبت 1:3)',
-    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت سوم (+3.00R).',
-  },
-  {
-    model: 'fixed_4r',
-    title: '🎯 خروج یکجا روی TP4 (نسبت 1:4)',
-    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت چهارم (+4.00R).',
-  },
-  {
-    model: 'fixed_6r',
-    title: '🎯 خروج یکجا روی TP5 (نسبت 1:6)',
-    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت پنجم (+6.00R).',
-  },
-  {
-    model: 'fixed_10r',
-    title: '🎯 خروج یکجا روی TP6 (نسبت 1:10)',
-    shortDesc: 'خروج ۱۰۰٪ حجم بدون ریسک‌فری روی تارگت ششم (+10.00R).',
-  },
-];
-
 export function defaultPipValuePerStdLot(symbol: string): number {
   const sym = (symbol || '').trim().toUpperCase();
   if (
@@ -322,6 +200,8 @@ export interface DashboardMoneyConfig {
   commissionPerLot: number;  // default $6 per 1.00 lot
   exitModel: ExitStrategyModel;
   slModeOverride?: StopLossMode;
+  zoneFilter?: ZoneFilterFields | null;
+  usePerRuleModels?: boolean;
 }
 
 export interface EvaluatedMoneyTrade {
@@ -341,6 +221,14 @@ export interface EvaluatedMoneyTrade {
   outcomeLabel: string;
   isClosed?: boolean;
   exitTimeMs?: number;
+  matchedRuleId?: string;
+  matchedRuleLabel?: string;
+  appliedSlMode?: StopLossMode;
+  appliedExitModel?: ExitStrategyModel;
+  resolvedSlPrice?: number;
+  resolvedExitPrice?: number;
+  resolvedExitReason?: string;
+  resolvedR?: number;
 }
 
 export interface EquityPoint {
@@ -456,201 +344,56 @@ export interface PeriodBreakdownRow {
   profitFactor: number;
 }
 
-export type TradeOutcome = 'win' | 'loss' | 'breakeven';
-
-/**
- * Single win/loss rule for the dashboard. A trade that ended at 0R (stopped at entry) is break-even
- * even though commission makes its net money slightly negative; any other trade is decided by net
- * money after commission. Open trades carry 0R and so fall in 'breakeven' (outside win-rate).
- */
-export function classifyOutcome(netMoney: number, effectiveR?: number): TradeOutcome {
-  if (effectiveR === 0) return 'breakeven';
-  if (netMoney > 0) return 'win';
-  if (netMoney < 0) return 'loss';
-  return 'breakeven';
-}
-
-export function resolveEffectiveRForExitModel(
-  setup: SimulatedTradeSetup,
-  exitModel: ExitStrategyModel,
-  slMode: StopLossMode
-): {
-  effectiveR: number;
-  hitTP: number;
-  riskPips: number;
-  outcomeLabel: string;
-  maeR: number;
-  effectiveIsClosed: boolean;
-  effectiveExitTimeMs: number;
-} {
-  const modeRes = setup.slModes?.[slMode];
-  const hitTP = modeRes ? modeRes.hitTP : setup.hitTP ?? 0;
-  const isClosed = modeRes ? modeRes.isClosed : Boolean(setup.isClosed);
-  const baseExitMs = modeRes ? modeRes.exitTimeMs : setup.exitTimeMs ?? 0;
-  const scaleAvgR = modeRes
-    ? modeRes.scaleOutAvgR
-    : setup.scaleOutAvgR ?? setup.realizedR ?? 0;
-  const scaleHit = modeRes ? modeRes.scaleOutHitTP : hitTP;
-  const riskPips = modeRes ? modeRes.riskPips : setup.riskPips ?? 5;
-  const outcomeLabel = modeRes
-    ? modeRes.outcomeLabel
-    : hitTP > 0
-    ? `Win_1:${hitTP}`
-    : isClosed
-    ? 'Loss_SL'
-    : 'Open_Trade';
-
-  if (exitModel === 'scale_out_be') {
-    const rawMae = modeRes?.scaleOutMaeR ?? modeRes?.maeR;
-    const maeR =
-      rawMae !== undefined
-        ? scaleAvgR < 0
-          ? Math.max(rawMae, 1)
-          : rawMae
-        : scaleAvgR < 0
-        ? 1
-        : 0;
-    return {
-      effectiveR: scaleAvgR,
-      hitTP: scaleHit,
-      riskPips,
-      outcomeLabel,
-      maeR,
-      effectiveIsClosed: modeRes?.scaleOutClosed ?? (isClosed || scaleHit >= TP_COUNT || scaleAvgR < 0),
-      effectiveExitTimeMs: modeRes?.scaleOutExitTimeMs || baseExitMs,
-    };
-  }
-
-  const partial = PARTIAL_EXIT_CONFIGS[exitModel];
-  if (partial) {
-    const hasBeOnlyTrack = modeRes?.beOnlyHitTP !== undefined;
-    const trackHit = hasBeOnlyTrack ? modeRes!.beOnlyHitTP! : scaleHit;
-    const trackClosed = hasBeOnlyTrack
-      ? Boolean(modeRes!.beOnlyClosed)
-      : modeRes?.scaleOutClosed ?? isClosed;
-    const trackExitMs = hasBeOnlyTrack
-      ? modeRes!.beOnlyExitTimeMs || baseExitMs
-      : modeRes?.scaleOutExitTimeMs || baseExitMs;
-    const rawMae = hasBeOnlyTrack
-      ? modeRes!.beOnlyMaeR
-      : modeRes?.scaleOutMaeR ?? modeRes?.maeR;
-
-    // Without dedicated Track 3, never extrapolate `scaleHit === 2 && hitTP >= 3` as safe BE-runner
-    const reachedRunner = hasBeOnlyTrack
-      ? trackHit >= partial.runnerLevel
-      : scaleHit >= partial.runnerLevel || (scaleHit === 0 && hitTP >= partial.runnerLevel);
-
-    if (reachedRunner) {
-      const r = Number(
-        (partial.tp1Frac * 1 + (1 - partial.tp1Frac) * partial.runnerR).toFixed(2)
-      );
-      return {
-        effectiveR: r,
-        hitTP: partial.runnerLevel,
-        riskPips,
-        outcomeLabel: `Win_1:${partial.runnerR}`,
-        // The BE track keeps running after the runner TP; the win is booked when the TP is touched.
-        maeR: modeRes?.maeBeforeTp?.[0] ?? rawMae ?? 0,
-        effectiveIsClosed: true,
-        effectiveExitTimeMs: modeRes?.tpTimes?.[partial.runnerLevel - 1] || trackExitMs,
-      };
-    }
-
-    if (trackHit >= 1 || (!hasBeOnlyTrack && hitTP >= 1)) {
-      return {
-        effectiveR: partial.tp1Frac,
-        hitTP: 1,
-        riskPips,
-        outcomeLabel: partial.tp1Frac > 0 ? 'Win_Partial_BE' : 'BreakEven_TP1',
-        maeR: rawMae ?? 0,
-        effectiveIsClosed: trackClosed,
-        effectiveExitTimeMs: trackExitMs,
-      };
-    }
-
-    if (trackClosed || isClosed) {
-      return {
-        effectiveR: -1,
-        hitTP: 0,
-        riskPips,
-        outcomeLabel: 'Loss_SL',
-        maeR: rawMae !== undefined ? Math.max(rawMae, 1) : 1,
-        effectiveIsClosed: true,
-        effectiveExitTimeMs: trackExitMs,
-      };
-    }
-
-    return {
-      effectiveR: 0,
-      hitTP: 0,
-      riskPips,
-      outcomeLabel: 'Open_Trade',
-      maeR: rawMae ?? 0,
-      effectiveIsClosed: false,
-      effectiveExitTimeMs: 0,
-    };
-  }
-
-  const fixedCfg = FIXED_EXIT_CONFIGS[exitModel] ?? { targetLevel: 4, targetR: 4 };
-  const targetLevel = fixedCfg.targetLevel;
-  const targetR = fixedCfg.targetR;
-
-  const fixedMaeRaw = modeRes?.maeR;
-  if (hitTP >= targetLevel) {
-    const tpTimes = [
-      setup.tp1TimeMs,
-      setup.tp2TimeMs,
-      setup.tp3TimeMs,
-      setup.tp4TimeMs,
-      setup.tp5TimeMs ?? 0,
-      setup.tp6TimeMs ?? 0,
-    ];
-    const tpTs =
-      modeRes?.tpTimes?.[targetLevel - 1] || tpTimes[targetLevel - 1] || 0;
-    return {
-      effectiveR: targetR,
-      hitTP,
-      riskPips,
-      outcomeLabel: `Win_1:${targetR}`,
-      maeR: modeRes?.maeBeforeTp?.[targetLevel - 1] ?? 0,
-      effectiveIsClosed: true,
-      effectiveExitTimeMs: tpTs > setup.entryTimeMs ? tpTs : baseExitMs,
-    };
-  }
-  if (isClosed) {
-    return {
-      effectiveR: -1,
-      hitTP,
-      riskPips,
-      outcomeLabel: 'Loss_SL',
-      maeR: fixedMaeRaw !== undefined ? Math.max(fixedMaeRaw, 1) : 1,
-      effectiveIsClosed: true,
-      effectiveExitTimeMs: baseExitMs,
-    };
-  }
-  return {
-    effectiveR: 0,
-    hitTP,
-    riskPips,
-    outcomeLabel: 'Open_Trade',
-    maeR: fixedMaeRaw ?? 0,
-    effectiveIsClosed: false,
-    effectiveExitTimeMs: 0,
-  };
+function setupExecutionKey(s: SimulatedTradeSetup): string {
+  return s.id || `${s.tf}|${s.isBuy ? 1 : 0}|${s.entryTimeMs}|${s.entryPrice}`;
 }
 
 export function computePortfolioSimulation(
   rawSetups: SimulatedTradeSetup[],
   cfg: DashboardMoneyConfig,
-  opts?: { kpisOnly?: boolean; alreadySorted?: boolean; collectTrades?: boolean }
+  opts?: {
+    kpisOnly?: boolean;
+    alreadySorted?: boolean;
+    collectTrades?: boolean;
+    perTradeSpecs?: Map<string, { slMode: StopLossMode; exitModel: ExitStrategyModel }>;
+  }
 ): {
   kpis: PortfolioKpis;
   curve: EquityPoint[];
   evaluatedTrades: EvaluatedMoneyTrade[];
 } {
-  const sorted = opts?.alreadySorted
+  const baseSorted = opts?.alreadySorted
     ? rawSetups
     : [...rawSetups].sort((a, b) => a.entryTimeMs - b.entryTimeMs);
+
+  let sorted = baseSorted;
+  let specsByIdx: Array<TradeExecutionSpec | null> | null = null;
+  if (cfg.zoneFilter) {
+    const filtered: SimulatedTradeSetup[] = [];
+    const specs: Array<TradeExecutionSpec | null> = [];
+    const overrideGlobals = !(cfg.usePerRuleModels ?? true);
+    for (let i = 0; i < baseSorted.length; i++) {
+      const s = baseSorted[i];
+      const fallbackSl =
+        cfg.slModeOverride ??
+        (s.slModes?.atr_buffer
+          ? 'atr_buffer'
+          : (Object.keys(s.slModes || {})[0] as StopLossMode | undefined)) ??
+        'atr_buffer';
+      const spec = resolveTradeExecutionSpec(
+        s,
+        cfg.zoneFilter,
+        fallbackSl,
+        cfg.exitModel,
+        overrideGlobals
+      );
+      if (spec === null) continue;
+      filtered.push(s);
+      specs.push(spec);
+    }
+    sorted = filtered;
+    specsByIdx = specs;
+  }
   const startBal = Math.max(10, cfg.startingBalance || 100);
   const lot = Math.max(0.01, cfg.lotSize || 0.04);
   const pipVal = Math.max(0.1, cfg.pipValuePerStdLot || 10);
@@ -763,20 +506,32 @@ export function computePortfolioSimulation(
     flushClosedBefore(s.entryTimeMs);
     liveOpen++;
 
-    const chosenSlMode =
+    const spec = specsByIdx ? specsByIdx[i] : null;
+    const perTradeOverride =
+      !spec && opts?.perTradeSpecs
+        ? opts.perTradeSpecs.get(setupExecutionKey(s))
+        : undefined;
+    const defaultSlMode =
       cfg.slModeOverride ??
       (s.slModes?.atr_buffer
         ? 'atr_buffer'
         : (Object.keys(s.slModes || {})[0] as StopLossMode | undefined)) ??
       'atr_buffer';
-    const resolvedMode = s.slModes?.[chosenSlMode] ? chosenSlMode : 'atr_buffer';
-    const resolved = resolveEffectiveRForExitModel(
-      s,
-      cfg.exitModel,
-      resolvedMode
-    );
+    const chosenSlMode = spec?.slMode ?? perTradeOverride?.slMode ?? defaultSlMode;
+    const activeExitModel = spec?.exitModel ?? perTradeOverride?.exitModel ?? cfg.exitModel;
+    const resolvedMode = s.slModes
+      ? s.slModes[chosenSlMode]
+        ? chosenSlMode
+        : 'atr_buffer'
+      : chosenSlMode;
+    const modeRes = s.slModes?.[resolvedMode];
+    const effectiveSlPrice = modeRes ? modeRes.slPrice : s.slPrice;
+    const resolved = resolveEffectiveRForExitModel(s, activeExitModel, resolvedMode);
 
-    const safeRiskPips = Math.max(1.5, resolved.riskPips || s.riskPips || 5);
+    const safeRiskPips = Math.max(
+      1.5,
+      (modeRes ? modeRes.riskPips : resolved.riskPips) || s.riskPips || 5
+    );
     const riskMoney = safeRiskPips * pipVal * lot;
     const isTradeClosed = resolved.effectiveIsClosed;
     const grossMoney = isTradeClosed ? resolved.effectiveR * riskMoney : 0;
@@ -792,9 +547,9 @@ export function computePortfolioSimulation(
     if (ePct > maxEquityDdPct) maxEquityDdPct = ePct;
 
     const effectiveExitTs =
-      resolved.effectiveExitTimeMs > s.entryTimeMs
+      isTradeClosed && resolved.effectiveExitTimeMs > 0 && resolved.effectiveExitTimeMs >= s.entryTimeMs
         ? resolved.effectiveExitTimeMs
-        : s.exitTimeMs > s.entryTimeMs
+        : isTradeClosed && s.exitTimeMs > 0 && s.exitTimeMs >= s.entryTimeMs
         ? s.exitTimeMs
         : 0;
 
@@ -844,12 +599,23 @@ export function computePortfolioSimulation(
 
     if (!opts?.kpisOnly || opts?.collectTrades) {
       const pointMaeR = r2(Math.max(0, resolved.maeR));
-      const modeRes = s.slModes?.[resolvedMode];
       const rawHitTP = modeRes ? modeRes.hitTP : s.hitTP ?? 0;
       const mfeR = r2(Math.max(0, modeRes?.mfeR ?? s.mfeR ?? tpLevelToR(rawHitTP)));
+      const resolvedR = isTradeClosed ? r2(resolved.effectiveR) : 0;
+      const { exitPrice: resolvedExitPrice, exitReason: resolvedExitReason } =
+        resolveExitPriceAndReason({
+          setup: s,
+          slMode: resolvedMode,
+          exitModel: activeExitModel,
+          effectiveSlPrice,
+          isClosed: isTradeClosed,
+          rResult: resolved.effectiveR,
+          hitTP: resolved.hitTP,
+          outcomeLabel: resolved.outcomeLabel,
+        });
       const evTrade: EvaluatedMoneyTrade = {
         setup: s,
-        effectiveR: isTradeClosed ? r2(resolved.effectiveR) : 0,
+        effectiveR: resolvedR,
         riskPips: safeRiskPips,
         riskMoney: r2(riskMoney),
         grossMoney: r2(grossMoney),
@@ -861,7 +627,15 @@ export function computePortfolioSimulation(
         mfeR,
         outcomeLabel: resolved.outcomeLabel,
         isClosed: isTradeClosed,
-        exitTimeMs: isTradeClosed ? resolved.effectiveExitTimeMs : 0,
+        exitTimeMs: isTradeClosed ? effectiveExitTs : 0,
+        matchedRuleId: spec?.rule?.id,
+        matchedRuleLabel: spec?.rule?.label,
+        appliedSlMode: resolvedMode,
+        appliedExitModel: activeExitModel,
+        resolvedSlPrice: effectiveSlPrice,
+        resolvedExitPrice,
+        resolvedExitReason,
+        resolvedR,
       };
       evaluatedTrades.push(evTrade);
 

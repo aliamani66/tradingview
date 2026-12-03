@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { evaluateTradeWithExitModel } from '../engine/exitModelEvaluator';
+import { getRequiredTimeframes } from '../engine/mtfDataManager';
 import { runFlagProPipeline } from '../engine/pipeline';
 import { LEDGER_LOCK_PART_SEPARATOR, tradeLedgerScopeKey } from '../engine/tradeLedger';
 import { tradeMatchesZoneFilter } from '../engine/zoneLock';
@@ -63,25 +65,44 @@ describe('zone lock on the live chart', () => {
     expect(run(null).trades.length).toBeGreaterThan(0);
   });
 
-  it('a lock matching nothing empties trades but keeps boxes and evaluated trades', () => {
+  it('a lock matching nothing empties trades AND hides non-matching visibleBoxes while keeping allEvaluatedTrades', () => {
     const base = run(null);
     const snap = run(makeLock({ allowedTfs: ['W1'] }));
     expect(snap.trades).toEqual([]);
+    expect(snap.visibleBoxes).toEqual([]);
     expect(snap.allEvaluatedTrades.length).toBe(base.allEvaluatedTrades.length);
     expect(snap.boxes.length).toBe(base.boxes.length);
-    // hasTradeEntered means "a trade entered on this box, lock ignored", so the lock does not change it
-    const entered = (x: typeof snap) => x.boxes.filter((b) => b.hasTradeEntered).map((b) => b.id).sort();
-    expect(entered(snap)).toEqual(entered(base));
-    expect(entered(base).length).toBeGreaterThan(0);
   });
 
-  it('smart display mode draws the same boxes with and without the lock', () => {
+  it('smart display mode hides boxes outside the zone lock and restores them when unlocked', () => {
     const smart = (s: FlagProSettings): FlagProSettings => ({ ...s, smartDisplayMode: true });
     const base = run(null, smart);
-    const locked = run(makeLock({ allowedTfs: ['W1'] }), smart);
-    const ids = (bs: { id: string }[]) => bs.map((b) => b.id).sort();
-    expect(ids(locked.visibleBoxes)).toEqual(ids(base.visibleBoxes));
-    expect(ids(locked.boxes)).toEqual(ids(base.boxes));
+    expect(base.visibleBoxes.length).toBeGreaterThan(0);
+
+    // Non-matching lock clears all visibleBoxes
+    const emptyLocked = run(makeLock({ allowedTfs: ['W1'] }), smart);
+    expect(emptyLocked.visibleBoxes).toEqual([]);
+
+    // Lock matching one specific box keeps only boxes matching that TF/side/zone
+    const targetBox = base.visibleBoxes[0];
+    const targetIsBull = targetBox.identity?.isBullish ?? targetBox.isBullish;
+    const targetKey = targetBox.nodeTypeKey || `${targetBox.tfTag} | ${targetBox.conciseRoleTag}`;
+    const locked = run(
+      makeLock({
+        allowedTfs: [targetBox.tfTag],
+        side: targetIsBull ? 'BUY' : 'SELL',
+        selectedZoneKeys: [targetKey],
+        grouping: 'exact',
+      }),
+      smart
+    );
+    expect(locked.visibleBoxes.length).toBeGreaterThan(0);
+    expect(locked.visibleBoxes.length).toBeLessThanOrEqual(base.visibleBoxes.length);
+    for (const b of locked.visibleBoxes) {
+      expect(b.tfTag).toBe(targetBox.tfTag);
+      expect(b.identity?.isBullish ?? b.isBullish).toBe(targetIsBull);
+      expect(b.nodeTypeKey || `${b.tfTag} | ${b.conciseRoleTag}`).toBe(targetKey);
+    }
   });
 
   it('a lock built from one trade keeps only trades of that zone, including that trade', () => {
@@ -126,5 +147,131 @@ describe('zone lock on the live chart', () => {
     // Any other trade setting still changes the trade scope
     const keyOther = tradeLedgerScopeKey('XAUUSD', '5m', { ...keep, limitExpirationBars: 30 }, false);
     expect(scope(keyOther)).not.toBe(scope(keyNone));
+  });
+
+  it('unlocks showBoxes:false TFs (1m), bypasses tradeMacroTFs/role/night filters, and annotates cloned trades without mutating allEvaluatedTrades', () => {
+    // Build a 1m trend series and a 15m chart series spanning the same time
+    const tBase = Date.UTC(2026, 5, 1, 22, 0, 0); // 22:00 UTC -> night hours!
+    const m1Candles = makeSyntheticTrendWithFlags(tBase, 60_000, [
+      { target: 1975, bars: 10 },
+      { target: 2030, bars: 14 },
+      { target: 2016, bars: 10 },
+      { target: 2048, bars: 12 },
+      { target: 2029, bars: 8 },
+      { target: 2095, bars: 18 },
+    ]);
+    const h1Candles = makeSyntheticTrendWithFlags(tBase - 120 * 3_600_000, 3_600_000, [
+      { target: 1975, bars: 10 },
+      { target: 2030, bars: 14 },
+      { target: 2016, bars: 10 },
+      { target: 2048, bars: 12 },
+      { target: 2029, bars: 8 },
+      { target: 2095, bars: 18 },
+    ]);
+
+    const lock: ZoneLockSettings = makeLock({
+      allowedTfs: ['M1', 'H1'],
+      allowedHours: ALL_HOURS,
+      side: 'ALL',
+      selectedZoneKeys: [],
+      grouping: 'exact',
+      exitModel: 'fixed_2r',
+      rules: [
+        {
+          id: 'rule-m1',
+          label: 'M1 PerRule',
+          allowedTfs: ['M1'],
+          allowedHours: ALL_HOURS,
+          side: 'ALL',
+          selectedZoneKeys: [],
+          grouping: 'exact',
+          slMode: 'fixed_pips',
+          exitModel: 'fixed_2r',
+        },
+        {
+          id: 'rule-h1',
+          label: 'H1 PerRule',
+          allowedTfs: ['H1'],
+          allowedHours: ALL_HOURS,
+          side: 'ALL',
+          selectedZoneKeys: [],
+          grouping: 'exact',
+          slMode: 'atr_buffer',
+          exitModel: 'fixed_1r',
+        },
+      ],
+    });
+
+    const lockedSettings: FlagProSettings = {
+      ...d,
+      historyDaysBack: 0,
+      tradeMacroTFs: false,
+      filterNightHours: true,
+      smartDisplayMode: true,
+      zigzag: { ...d.zigzag, depth: 8, backstep: 2 },
+      zoneLock: lock,
+      timeframes: {
+        ...d.timeframes,
+        '4h': { ...d.timeframes['4h'], useAsIndepPivot: false },
+        '1h': {
+          ...d.timeframes['1h'],
+          showBoxes: false,
+          visibleRoles: { origin: false, ls: false, rs: false, dp: false, swap: false, flag: false },
+        },
+        '15m': { ...d.timeframes['15m'], showBoxes: false },
+        '5m': { ...d.timeframes['5m'], showBoxes: false },
+        '1m': {
+          ...d.timeframes['1m'],
+          showBoxes: false,
+          visibleRoles: { origin: false, ls: false, rs: false, dp: false, swap: false, flag: false },
+        },
+      },
+    };
+
+    // mtfDataManager must require both 1m and 1h even when showBoxes is false
+    const reqTfs = getRequiredTimeframes(lockedSettings, '15m');
+    expect(reqTfs).toContain('1m');
+    expect(reqTfs).toContain('1h');
+
+    const snap = runFlagProPipeline({
+      symbol: 'XAUUSD',
+      chartTf: '15m',
+      chartCandles: h1Candles,
+      mtfCandles: { '1m': m1Candles, '1h': h1Candles },
+      settings: lockedSettings,
+      pointSize: 0.01,
+      digits: 2,
+    });
+
+    // 1m and 1h boxes must appear in boxes, visibleBoxes, and trades despite showBoxes:false, tradeMacroTFs:false, passesRoleFilter:false, and filterNightHours:true!
+    expect(snap.boxes.some((b) => b.tf === '1m')).toBe(true);
+    expect(snap.visibleBoxes.some((b) => b.tf === '1m')).toBe(true);
+    expect(snap.trades.some((t) => t.tf === '1m')).toBe(true);
+
+    for (const tr of snap.trades) {
+      const raw = snap.allEvaluatedTrades.find((r) => r.id === tr.id)!;
+      expect(raw).toBeDefined();
+      // Raw allEvaluatedTrades remains unmutated
+      expect(raw.appliedSlMode).toBeUndefined();
+      expect(raw.appliedExitModel).toBeUndefined();
+      expect(raw.matchedRuleId).toBeUndefined();
+
+      if (tr.tfTag === 'M1') {
+        const expected = evaluateTradeWithExitModel(raw, 'fixed_pips', 'fixed_2r', lock.rules![0]);
+        expect(tr.matchedRuleId).toBe('rule-m1');
+        expect(tr.appliedSlMode).toBe('fixed_pips');
+        expect(tr.appliedExitModel).toBe('fixed_2r');
+        expect(tr.rResult).toBe(expected.rResult);
+        expect(tr.outcome).toBe(expected.outcome);
+        expect(tr.exitPrice).toBe(expected.exitPrice);
+        expect(tr.exitReason).toBe(expected.exitReason);
+      } else if (tr.tfTag === 'H1') {
+        const expected = evaluateTradeWithExitModel(raw, 'atr_buffer', 'fixed_1r', lock.rules![1]);
+        expect(tr.matchedRuleId).toBe('rule-h1');
+        expect(tr.appliedSlMode).toBe('atr_buffer');
+        expect(tr.appliedExitModel).toBe('fixed_1r');
+        expect(tr.rResult).toBe(expected.rResult);
+      }
+    }
   });
 });

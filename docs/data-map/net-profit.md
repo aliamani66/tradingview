@@ -41,6 +41,7 @@ These three worlds (FlagPro dashboard, paper/backtest session, MT5 journal) are 
 | `frontend/src/flagpro/dashboard/MouthDpTableView.tsx` | show, use | `netMoney` | Shows and sorts mouth/DP rows by net money. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute | `buildNodeTypeTable`, `buildTimeframeSummary`, `netMoney` | Sums closed-trade `netMoney` per node type and per timeframe; open trades skipped. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show, use | `netMoney` | Shows and sorts node-type rows by net money. |
+| `frontend/src/flagpro/engine/exitModelEvaluator.ts` | define | `classifyOutcome`, `netMoney` | Uses `netMoney` in `classifyOutcome(netMoney, effectiveR)` to decide win vs loss vs breakeven. |
 | `frontend/src/flagpro/engine/tradeFilters.ts` | unrelated | — | `minNetProfitRatioTP1` is a friction setting (reward vs spread plus commission in pips), not a money result. |
 | `frontend/src/flagpro/types.ts` | define, unrelated | `netMoney`, `metricsSummary` | Defines `metricsSummary.netMoney` of a saved scenario; also holds the unrelated `minNetProfitRatioTP1` setting. |
 | `frontend/src/services/replayEngine.ts` | compute | `simulatePaperBarTick`, `pnlMoney`, `pnl_money` | Paper trade money = R multiple times `risk_amount` at close and floating; no commission. |

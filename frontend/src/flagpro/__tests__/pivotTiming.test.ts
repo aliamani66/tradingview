@@ -195,8 +195,8 @@ function finalStateRuns() {
       ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
       '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: false, showBoxes: false },
       '1h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1h'], useAsIndepPivot: true, showBoxes: false },
-      '15m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'], showBoxes: true, visibleRoles: { ...ONLY_ORIGIN_VISIBLE }, originIpSource: '1h' },
-      '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], showBoxes: true, visibleRoles: { ...ALL_ROLES_VISIBLE }, originIpSource: '1h' },
+      '15m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'], showBoxes: true, useAsIndepPivot: false, visibleRoles: { ...ONLY_ORIGIN_VISIBLE }, originIpSource: '1h' },
+      '5m': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'], showBoxes: true, useAsIndepPivot: false, visibleRoles: { ...ALL_ROLES_VISIBLE }, originIpSource: '1h' },
     },
   };
   const run5 = runFlagProPipeline({

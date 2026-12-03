@@ -45,6 +45,11 @@ export interface DashboardOptimizationTabsProps {
     byWaitBucket: PeriodBreakdownRow[];
     byHour: PeriodBreakdownRow[];
   };
+  basketSummaryInfo?: {
+    ruleCount: number;
+    overrideMode: 'per_rule' | 'global_override';
+    onRestorePerRule: () => void;
+  };
 }
 
 /**
@@ -64,10 +69,31 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
   onToggleSlSort,
   slSortArrow,
   breakdowns,
+  basketSummaryInfo,
 }) => {
+  const basketPill =
+    basketSummaryInfo && basketSummaryInfo.ruleCount > 0 ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-violet-950/35 border border-violet-500/40 text-[11px]">
+        <span className="text-violet-200 font-bold">
+          سبد فعال: {basketSummaryInfo.ruleCount} قانون · حالت فعلی:{' '}
+          {basketSummaryInfo.overrideMode === 'per_rule' ? 'مستقل هر ردیف' : 'سراسری'} (این جدول برای مقایسهٔ یک مدل سراسری روی معاملات سبد است)
+        </span>
+        {basketSummaryInfo.overrideMode === 'global_override' && (
+          <button
+            type="button"
+            onClick={basketSummaryInfo.onRestorePerRule}
+            className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+          >
+            بازگشت به مدل مستقل هر ردیف
+          </button>
+        )}
+      </div>
+    ) : null;
+
   if (activeTab === 'scaleout') {
     return (
       <div className="fp-card p-4 space-y-3">
+        {basketPill}
         <div>
           <h2 className="text-[14.5px] font-bold text-cyan-300 flex items-center gap-2">
             <Layers className="w-4 h-4 shrink-0" />
@@ -152,6 +178,7 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
   if (activeTab === 'sl_battle') {
     return (
       <div className="fp-card p-4 space-y-3">
+        {basketPill}
         <h2 className="text-[14.5px] font-bold text-purple-300 flex items-center gap-2">
           <Swords className="w-4 h-4 shrink-0" />
           <span>نبرد هم‌زمان ۴ مدل استاپ‌لاس روی معاملات یکسان</span>

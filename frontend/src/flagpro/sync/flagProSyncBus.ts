@@ -1,6 +1,6 @@
 import type { BacktestTrade } from '../backtest/tradePass';
-import type { ExitStrategyModel } from '../dashboard/analyticsEngine';
 import {
+  ExitStrategyModel,
   FlagProComputedSnapshot,
   FlagProSettings,
   SavedDashboardScenario,
@@ -10,6 +10,87 @@ import {
 const API_FLAGPRO = 'http://localhost:8000/api/flagpro';
 const CHANNEL_NAME = 'flagpro_live_sync_v1';
 const LS_FALLBACK_SNAPSHOT_KEY = 'flagpro_latest_snapshot_cache_v1';
+export const LS_PENDING_SETTINGS_CMD_KEY = 'flagpro_pending_chart_settings_cmd_v1';
+export const LAST_APPLIED_CMD_TS_KEY = 'pro_charts_flagpro_last_applied_cmd_ts_v1';
+
+export interface PendingChartSettingsCommand {
+  type: 'apply_settings_to_chart';
+  settingsPatch: Partial<FlagProSettings>;
+  appliedAtMs: number;
+}
+
+export function readPendingChartSettingsCommand(): PendingChartSettingsCommand | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(LS_PENDING_SETTINGS_CMD_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingChartSettingsCommand>;
+    if (
+      parsed?.type !== 'apply_settings_to_chart' ||
+      !parsed.settingsPatch ||
+      typeof parsed.settingsPatch !== 'object' ||
+      typeof parsed.appliedAtMs !== 'number'
+    ) {
+      return null;
+    }
+    return parsed as PendingChartSettingsCommand;
+  } catch {
+    return null;
+  }
+}
+
+export function writeMergedPendingChartSettingsCommand(
+  patch: Partial<FlagProSettings>,
+  nowMs = Date.now()
+): PendingChartSettingsCommand {
+  const existing = readPendingChartSettingsCommand();
+  let lastAppliedTs = 0;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const rawTs = Number(localStorage.getItem(LAST_APPLIED_CMD_TS_KEY) ?? 0);
+      if (Number.isFinite(rawTs)) lastAppliedTs = rawTs;
+    }
+  } catch {}
+
+  const prevPatch = existing?.settingsPatch ?? {};
+  const mergedPatch: Partial<FlagProSettings> = {
+    ...prevPatch,
+    ...patch,
+    ...(prevPatch.zigzag || patch.zigzag
+      ? {
+          zigzag: {
+            ...(prevPatch.zigzag ?? {}),
+            ...(patch.zigzag ?? {}),
+          } as FlagProSettings['zigzag'],
+        }
+      : {}),
+    ...(prevPatch.timeframes || patch.timeframes
+      ? {
+          timeframes: {
+            ...(prevPatch.timeframes ?? {}),
+            ...(patch.timeframes ?? {}),
+          } as FlagProSettings['timeframes'],
+        }
+      : {}),
+  };
+
+  const appliedAtMs = Math.max(
+    nowMs,
+    (existing?.appliedAtMs ?? 0) + 1,
+    lastAppliedTs + 1
+  );
+  const cmd: PendingChartSettingsCommand = {
+    type: 'apply_settings_to_chart',
+    settingsPatch: mergedPatch,
+    appliedAtMs,
+  };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LS_PENDING_SETTINGS_CMD_KEY, JSON.stringify(cmd));
+    }
+  } catch {}
+  return cmd;
+}
 
 export type FlagProBroadcastMessage =
   | {
@@ -136,6 +217,15 @@ export function sendDashboardCommandToChart(
         slMode?: StopLossMode;
       }
 ): void {
+  if (msg.type === 'apply_settings_to_chart') {
+    const cmd = writeMergedPendingChartSettingsCommand(msg.settingsPatch);
+    postToBroadcast({
+      type: 'apply_settings_to_chart',
+      settingsPatch: msg.settingsPatch,
+      sentAtMs: cmd.appliedAtMs,
+    });
+    return;
+  }
   const payload: FlagProBroadcastMessage = {
     ...msg,
     sentAtMs: Date.now(),

@@ -16,7 +16,7 @@ import { resampleCandles } from '../engine/mtfDataManager';
 import { runFlagProPipeline } from '../engine/pipeline';
 import { detectBoxStructuralReactions } from '../engine/reactionEngine';
 import { simulateFlagProTrades } from '../engine/tradeSimulator';
-import { buildOriginScenario } from './fixtures/originScenario';
+import { buildOriginScenario, scenarioSettings } from './fixtures/originScenario';
 import {
   DEFAULT_FLAGPRO_SETTINGS,
   STOP_LOSS_MODES_ORDER,
@@ -408,7 +408,7 @@ describe('Direction consistency guarantees (Bullish=BUY, Bearish=SELL)', () => {
   it('simulates BUY for M1 ▲ Mouth(H4) and SELL for M1 ▼ Mouth(H4) even when 1m showBoxes is false', () => {
     for (const bearish of [false, true]) {
       const s = buildOriginScenario({ mouthAtBreak: true, bearish });
-      const d = DEFAULT_FLAGPRO_SETTINGS;
+      const d = scenarioSettings();
       const settings: FlagProSettings = {
         ...d,
         smartDisplayMode: true,

@@ -64,17 +64,21 @@ export function runVisibleRolesPipeline(): FlagProComputedSnapshot {
     zigzag: { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, depth: 6, backstep: 2 },
     timeframes: {
       ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
+      '1W': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1W'], useAsIndepPivot: false },
+      '1D': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1D'], useAsIndepPivot: false },
       '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: false, showBoxes: false },
       '1h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['1h'], useAsIndepPivot: true, showBoxes: false },
       '15m': {
         ...DEFAULT_FLAGPRO_SETTINGS.timeframes['15m'],
         showBoxes: true,
+        useAsIndepPivot: false,
         visibleRoles: { ...ONLY_ORIGIN_VISIBLE },
         originIpSource: '1h',
       },
       '5m': {
         ...DEFAULT_FLAGPRO_SETTINGS.timeframes['5m'],
         showBoxes: true,
+        useAsIndepPivot: false,
         visibleRoles: { ...ALL_ROLES_VISIBLE },
         originIpSource: '1h',
       },

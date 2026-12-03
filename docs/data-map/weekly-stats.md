@@ -17,6 +17,7 @@
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computeWeeklyStats`, `WeeklyStats`, `weekStartMsUtc` | Sums closed-trade `netMoney` per entry week and derives the five fields; no trade filtering by range. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | carry, use, define | `computeWeeklyStats`, `OptimizerProfile`, `searchStrategies`, `sortCategoryProfiles`, `pctDesc` | Calls it per optimizer candidate, copies results into `OptimizerProfile`, uses them for risk class and ranking. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | show | `profitableWeeks`, `worstWeekMoney`, `worst_week` | Shows profitable weeks and worst week of a strategy and offers the worst-week sort. |
+| `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `DashboardMonitoringTabs`, `computeWeeklyStats`, `weeklyStats`, `profitableWeeks`, `profitableWeeksPct` | Displays the live filtered weekly KPI strip (`activeWeeks`, `profitableWeeks`, `worstWeekMoney`) in the Weekly tab. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | carry, use, define | `buildNodeTypeTable`, `NodeTypeRow`, `computeWeeklyStats`, `profitableWeeksPct` | Calls it per zone on its closed trades and stores the five fields on the row; weeks feed `classifyRisk`. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show, use | `renderWorstWeekCell`, `zoneSortValue`, `profitableWeeksPct`, `worstWeekMoney` | Shows weekly columns and sorts them; zones with no active week sort last. |
 

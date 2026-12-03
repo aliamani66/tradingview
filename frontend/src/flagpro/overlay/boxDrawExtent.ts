@@ -1,4 +1,4 @@
-import { BoxExtensionMode, FlagBoxItem } from '../types';
+import { BoxExtensionMode, FLAGPRO_TF_SECONDS, FlagBoxItem } from '../types';
 
 export interface BoxDrawExtent {
   /** Right edge of the box in market time */
@@ -80,4 +80,70 @@ export function resolveBoxDrawExtent(params: {
       !snapshotBehindChart &&
       effectiveT2Ms >= liveCandleTs,
   };
+}
+
+export interface StaggeredRightEdgeInput {
+  box: FlagBoxItem;
+  reachesLiveCandle: boolean;
+  extendInfinite: boolean;
+}
+
+/**
+ * Returns a Map<boxId, rightPixelX> for boxes whose right edge reaches the live chart end
+ * (`reachesLiveCandle || extendInfinite`). Mitigated or historical-stopped boxes are omitted from the map.
+ * Ordering: largest price height `(top - bottom)` gets the leftmost end; smallest height gets the rightmost end.
+ * Tie-breakers: coarser `FLAGPRO_TF_SECONDS[box.tf]` first, then earlier `t1Ms`, then `box.id`.
+ */
+export function computeStaggeredLiveRightEdges(params: {
+  items: StaggeredRightEdgeInput[];
+  liveCandleX: number;
+  viewRight: number;
+  barSpace: number;
+}): Map<string, number> {
+  const { items, liveCandleX, viewRight, barSpace } = params;
+  const result = new Map<string, number>();
+
+  const eligible = items.filter(
+    (it) => !it.box.isMitigated && (it.reachesLiveCandle || it.extendInfinite)
+  );
+  if (eligible.length === 0) return result;
+
+  eligible.sort((a, b) => {
+    const hA = Math.max(0, a.box.top - a.box.bottom);
+    const hB = Math.max(0, b.box.top - b.box.bottom);
+    if (hB !== hA) return hB - hA;
+
+    const tfA = FLAGPRO_TF_SECONDS[a.box.tf] ?? 0;
+    const tfB = FLAGPRO_TF_SECONDS[b.box.tf] ?? 0;
+    if (tfB !== tfA) return tfB - tfA;
+
+    if (a.box.t1Ms !== b.box.t1Ms) return a.box.t1Ms - b.box.t1Ms;
+    return a.box.id.localeCompare(b.box.id);
+  });
+
+  const maxRight = viewRight - 4;
+  const minStart = Math.min(maxRight - 4, liveCandleX + Math.max(8, barSpace * 2));
+  const idealStep = Math.max(12, Math.min(20, barSpace * 1.75));
+  const anyExtendInfinite = eligible.some((it) => it.extendInfinite);
+  const n = eligible.length;
+
+  if (n === 1) {
+    const singleX = anyExtendInfinite
+      ? maxRight
+      : Math.min(maxRight, liveCandleX + barSpace * 3.5);
+    result.set(eligible[0].box.id, singleX);
+    return result;
+  }
+
+  const avail = Math.max(0, maxRight - minStart);
+  const step = (n - 1) * idealStep <= avail ? idealStep : avail / (n - 1);
+
+  for (let i = 0; i < n; i++) {
+    const x = anyExtendInfinite
+      ? maxRight - (n - 1 - i) * step
+      : Math.min(maxRight, minStart + i * step);
+    result.set(eligible[i].box.id, x);
+  }
+
+  return result;
 }

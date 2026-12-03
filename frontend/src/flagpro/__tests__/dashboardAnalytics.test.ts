@@ -874,3 +874,165 @@ describe('M-03 — breakdown tables keep open trades out of the trade count', ()
     expect(c.byFractalChain[0].openTrades).toBe(1);
   });
 });
+
+describe('Strategy Basket per-rule simulation, same-bar SL & nodeTypeTable sync', () => {
+  it('executes each rule own slMode & exitModel with first-match-wins single entry per node and honors usePerRuleModels=false', () => {
+    const t0 = Date.UTC(2026, 5, 8, 9, 0, 0);
+    // Setup 1 matches BOTH rule1 (M5 Origin) and rule2 (all M5/M1) -> rule1 MUST win once
+    const overlapSetup: SimulatedTradeSetup = {
+      ...makeSyntheticSetup(101, t0, t0 + 300_000, 2, true),
+      id: 'overlap_1',
+      tf: '5m',
+      tfTag: 'M5',
+      nodeTypeKey: 'M5 Origin(H4) BU',
+      conciseRole: 'Origin-BU',
+      slModes: {
+        fixed_pips: { ...makeSlOutcome('fixed_pips', true, t0 + 120_000, 3, 1.9), slPrice: 1998, riskPrice: 2, riskPips: 20, tpTimes: [t0 + 60_000, t0 + 120_000, t0 + 180_000, 0] },
+        atr_buffer: { ...makeSlOutcome('atr_buffer', true, t0 + 300_000, 0, -1), slPrice: 1995, riskPrice: 5, riskPips: 50, outcomeLabel: 'Loss_SL' },
+        pure_atr: makeSlOutcome('pure_atr', true, t0 + 300_000, 1, 0.25),
+        box_percent: makeSlOutcome('box_percent', true, t0 + 300_000, 1, 0.25),
+      },
+    };
+    // Setup 2 matches ONLY rule2 (M1 Flag) -> atr_buffer + fixed_1r -> +1R
+    const m1Setup: SimulatedTradeSetup = {
+      ...makeSyntheticSetup(102, t0 + 600_000, t0 + 900_000, 1, true),
+      id: 'm1_only_2',
+      tf: '1m',
+      tfTag: 'M1',
+      nodeTypeKey: 'M1 Flag-BU',
+      conciseRole: 'Flag-BU',
+      slModes: {
+        fixed_pips: { ...makeSlOutcome('fixed_pips', true, t0 + 900_000, 0, -1), slPrice: 1998, riskPrice: 2, riskPips: 20, outcomeLabel: 'Loss_SL' },
+        atr_buffer: { ...makeSlOutcome('atr_buffer', true, t0 + 700_000, 1, 0.25), slPrice: 1995, riskPrice: 5, riskPips: 50, tpTimes: [t0 + 700_000, 0, 0, 0] },
+        pure_atr: makeSlOutcome('pure_atr', true, t0 + 900_000, 0, -1),
+        box_percent: makeSlOutcome('box_percent', true, t0 + 900_000, 0, -1),
+      },
+    };
+    // Setup 3 matches NO rule -> skipped when zoneFilter is active
+    const excludedSetup: SimulatedTradeSetup = {
+      ...makeSyntheticSetup(103, t0 + 1_200_000, t0 + 1_500_000, 2, true),
+      id: 'excluded_3',
+      tf: '15m',
+      tfTag: 'M15',
+      nodeTypeKey: 'M15 DP BU',
+      conciseRole: 'DP-BU',
+    };
+
+    const filter = {
+      allowedTfs: ['M1', 'M5'],
+      allowedHours: [9],
+      side: 'ALL' as const,
+      selectedZoneKeys: [],
+      grouping: 'exact' as const,
+      rules: [
+        {
+          id: 'rule-1',
+          label: 'M5 Origin',
+          allowedTfs: ['M5'],
+          allowedHours: [9],
+          side: 'ALL' as const,
+          selectedZoneKeys: ['M5 Origin(H4) BU'],
+          grouping: 'exact' as const,
+          slMode: 'fixed_pips' as const,
+          exitModel: 'fixed_2r' as const,
+        },
+        {
+          id: 'rule-2',
+          label: 'M1+M5 CatchAll',
+          allowedTfs: ['M1', 'M5'],
+          allowedHours: [9],
+          side: 'ALL' as const,
+          selectedZoneKeys: [],
+          grouping: 'exact' as const,
+          slMode: 'atr_buffer' as const,
+          exitModel: 'fixed_1r' as const,
+        },
+      ],
+    };
+
+    const perRuleSim = computePortfolioSimulation([overlapSetup, m1Setup, excludedSetup], {
+      ...BASE_CFG,
+      slModeOverride: 'pure_atr',
+      exitModel: 'fixed_4r',
+      zoneFilter: filter,
+      usePerRuleModels: true,
+    });
+
+    expect(perRuleSim.kpis.totalTrades).toBe(2);
+    expect(perRuleSim.evaluatedTrades).toHaveLength(2);
+    expect(perRuleSim.evaluatedTrades[0].matchedRuleId).toBe('rule-1');
+    expect(perRuleSim.evaluatedTrades[0].appliedSlMode).toBe('fixed_pips');
+    expect(perRuleSim.evaluatedTrades[0].appliedExitModel).toBe('fixed_2r');
+    expect(perRuleSim.evaluatedTrades[0].resolvedR).toBe(2);
+    expect(perRuleSim.evaluatedTrades[0].riskPips).toBe(20);
+    expect(perRuleSim.evaluatedTrades[0].resolvedSlPrice).toBe(1998);
+    expect(perRuleSim.evaluatedTrades[0].resolvedExitPrice).toBe(2004);
+
+    expect(perRuleSim.evaluatedTrades[1].matchedRuleId).toBe('rule-2');
+    expect(perRuleSim.evaluatedTrades[1].appliedSlMode).toBe('atr_buffer');
+    expect(perRuleSim.evaluatedTrades[1].appliedExitModel).toBe('fixed_1r');
+    expect(perRuleSim.evaluatedTrades[1].resolvedR).toBe(1);
+    expect(perRuleSim.evaluatedTrades[1].riskPips).toBe(50);
+
+    // Global override mode forces pure_atr + fixed_4r onto both matched rules
+    const globalSim = computePortfolioSimulation([overlapSetup, m1Setup, excludedSetup], {
+      ...BASE_CFG,
+      slModeOverride: 'pure_atr',
+      exitModel: 'fixed_4r',
+      zoneFilter: filter,
+      usePerRuleModels: false,
+    });
+    expect(globalSim.evaluatedTrades).toHaveLength(2);
+    expect(globalSim.evaluatedTrades[0].appliedSlMode).toBe('pure_atr');
+    expect(globalSim.evaluatedTrades[0].appliedExitModel).toBe('fixed_4r');
+    expect(globalSim.evaluatedTrades[1].appliedSlMode).toBe('pure_atr');
+    expect(globalSim.evaluatedTrades[1].appliedExitModel).toBe('fixed_4r');
+
+    // nodeTypeTable honors per-trade appliedSlMode/appliedExitModel in mixed pool & zoneDdPct
+    const rows = buildNodeTypeTable(perRuleSim.evaluatedTrades, {
+      minSample: 1,
+      slMode: 'pure_atr',
+      moneyCfg: {
+        ...BASE_CFG,
+        slModeOverride: 'pure_atr',
+        exitModel: 'fixed_4r',
+        zoneFilter: filter,
+        usePerRuleModels: true,
+      },
+    });
+    const m5Row = rows.find((r) => r.key === 'M5 Origin(H4) BU');
+    const m1Row = rows.find((r) => r.key === 'M1 Flag-BU');
+    expect(m5Row?.netMoney).toBe(perRuleSim.evaluatedTrades[0].netMoney);
+    expect(m5Row?.tp3Pct).toBe(100); // fixed_pips hitTP=3 (whereas pure_atr had hitTP=1!)
+    expect(m1Row?.netMoney).toBe(perRuleSim.evaluatedTrades[1].netMoney);
+    expect(m1Row?.zoneDdPct).toBe(0);
+  });
+
+  it('closes same-bar stopouts (exitTimeMs === entryTimeMs) properly on equity curve and weekly breakdowns', () => {
+    const entryMs = Date.UTC(2026, 5, 10, 12, 0, 0);
+    const sameBarSl: SimulatedTradeSetup = {
+      ...makeSyntheticSetup(201, entryMs, entryMs, 0, true),
+      slModes: {
+        fixed_pips: makeSlOutcome('fixed_pips', true, entryMs, 0, -1),
+        atr_buffer: makeSlOutcome('atr_buffer', true, entryMs, 0, -1),
+        pure_atr: makeSlOutcome('pure_atr', true, entryMs, 0, -1),
+        box_percent: makeSlOutcome('box_percent', true, entryMs, 0, -1),
+      },
+    };
+    const sim = computePortfolioSimulation([sameBarSl], {
+      ...BASE_CFG,
+      exitModel: 'fixed_2r',
+    });
+    expect(sim.kpis.closedTrades).toBe(1);
+    expect(sim.kpis.losses).toBe(1);
+    expect(sim.evaluatedTrades[0].isClosed).toBe(true);
+    expect(sim.evaluatedTrades[0].exitTimeMs).toBe(entryMs);
+    const exitPoint = sim.curve.find((p) => p.event === 'exit');
+    expect(exitPoint?.timestampMs).toBe(entryMs);
+
+    const breakdowns = buildPeriodBreakdowns(sim.evaluatedTrades);
+    expect(breakdowns.byWeek).toHaveLength(1);
+    expect(breakdowns.byWeek[0].trades).toBe(1);
+    expect(breakdowns.byWeek[0].losses).toBe(1);
+  });
+});

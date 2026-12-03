@@ -20,16 +20,20 @@ import {
   Radar,
 } from 'lucide-react';
 import { useChartStore } from '../../store/useChartStore';
+import { EXIT_MODEL_SHORT_LABELS } from '../dashboard/nodeTypeTable';
+import { EXIT_STRATEGY_MODELS } from '../engine/exitModelEvaluator';
 import { TRADE_FILTERS_ACTIVE } from '../engine/tradeFilters';
 import { buildFlagProTradesCsv } from '../engine/tradeSimulator';
 import { useFlagProStore } from '../store/useFlagProStore';
-import { describeZoneLockFa, ZONE_LOCK_APPLY_MODE_LABELS_FA } from './zoneLockSummary';
+import { SL_MODE_SHORT_LABELS_FA, ZONE_LOCK_APPLY_MODE_LABELS_FA } from './zoneLockSummary';
+import { ZoneLockRulesCard } from './ZoneLockRulesCard';
 import { openFlagProDashboardTab } from '../sync/flagProSyncBus';
 import {
   ALL_ROLES_VISIBLE,
   BoxDisplayFilter,
   BoxExtensionMode,
   BoxRoleVisibility,
+  ExitStrategyModel,
   FLAGPRO_TF_LABELS,
   FlagLineStyle,
   FlagProTimeframe,
@@ -43,14 +47,20 @@ import {
 } from '../types';
 
 const NEXT_LINE_STYLE: Record<FlagLineStyle, FlagLineStyle> = {
-  solid: 'dashed',
-  dashed: 'dotted',
+  solid: 'long_dash',
+  long_dash: 'dashed',
+  dashed: 'dash_dot',
+  dash_dot: 'dash_dot_dot',
+  dash_dot_dot: 'dotted',
   dotted: 'solid',
 };
 
 const LINE_STYLE_LABEL: Record<FlagLineStyle, string> = {
   solid: '───',
+  long_dash: '── ──',
   dashed: '- - -',
+  dash_dot: '─·─',
+  dash_dot_dot: '─··─',
   dotted: '····',
 };
 
@@ -431,7 +441,7 @@ export const FlagProSidebarPanel: React.FC = () => {
                                 lineStyle: NEXT_LINE_STYLE[row.lineStyle],
                               })
                             }
-                            title="تغییر مدل خط (پیوسته / خط‌چین / نقطه‌چین)"
+                            title="تغییر مدل خط (پیوسته / خط بلند / خط‌چین / خط‌نقطه / خط‌دونقطه / نقطه‌چین)"
                             className="px-1 py-0.5 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-[9.5px] font-mono text-[#d1d4dc] cursor-pointer"
                           >
                             {LINE_STYLE_LABEL[row.lineStyle]}
@@ -922,7 +932,7 @@ export const FlagProSidebarPanel: React.FC = () => {
                 />
               </label>
 
-              {/* 4-Mode Stop Loss */}
+              {/* 4-Mode Stop Loss + Global Exit Model */}
               <div className="pt-1.5 border-t border-[#2a2e39] space-y-1.5">
                 <label className="text-[10.5px] text-[#9598a1]">مدل محاسبه حد ضرر (SL Engine):</label>
                 <select
@@ -937,6 +947,29 @@ export const FlagProSidebarPanel: React.FC = () => {
                   <option value="pure_atr">۳. ضریب خالص ATR از نقطه ورود</option>
                   <option value="box_percent">۴. شدوی الگو + درصدی از ضخامت باکس</option>
                 </select>
+
+                <label className="text-[10.5px] text-[#9598a1] block pt-0.5">
+                  مدل خروج و تارگت‌گذاری (Exit Model):
+                </label>
+                <select
+                  value={settings.exitModel}
+                  onChange={(e) =>
+                    updateSettings({ exitModel: e.target.value as ExitStrategyModel })
+                  }
+                  className="w-full px-2 py-1 rounded bg-[#131722] border border-[#2a2e39] text-white outline-none"
+                >
+                  {EXIT_STRATEGY_MODELS.map((m) => (
+                    <option key={m.model} value={m.model}>
+                      {m.title} ({EXIT_MODEL_SHORT_LABELS[m.model] ?? m.model})
+                    </option>
+                  ))}
+                </select>
+
+                {settings.zoneLock && (
+                  <div className="rounded bg-[#0f172a] border border-[#38bdf8]/40 px-2 py-1 text-[9.5px] text-[#7dd3fc]">
+                    قفل باکس فعال است: برای باکس‌های داخل قوانین سبد، مدل SL و خروج هر قانون جایگزین تنظیمات عمومی می‌شود.
+                  </div>
+                )}
 
                 <div className="grid grid-cols-3 gap-1.5">
                   <div>
@@ -993,45 +1026,15 @@ export const FlagProSidebarPanel: React.FC = () => {
                 </div>
               </div>
 
-              {/* Zone lock from the dashboard analyzer: kept outside the dimmed kings block */}
-              {settings.zoneLock ? (
-                <div className="rounded bg-[#131722] border border-[#38bdf8]/35 p-2 space-y-1.5">
-                  <div className="font-semibold text-[#38bdf8] text-[11px]">
-                    🔒 قفل نواحی فعال است
-                  </div>
-                  <div className="space-y-0.5 text-[10px] text-[#d1d4dc]">
-                    {describeZoneLockFa(settings.zoneLock, settings.zoneLockApplyMode).map((line) => (
-                      <div key={line}>{line}</div>
-                    ))}
-                    <div className="text-[#787b86]">
-                      {'زمان اعمال: '}
-                      <span dir="ltr" className="font-mono">
-                        {new Date(settings.zoneLock.appliedAtMs).toLocaleString('en-GB', {
-                          timeZone: 'Asia/Tehran',
-                          dateStyle: 'short',
-                          timeStyle: 'short',
-                        })}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="text-[9.5px] text-[#787b86]">
-                    {settings.zoneLockApplyMode === 'keep'
-                      ? 'معامله‌های جدید فقط در این نواحی باز می‌شوند؛ معامله‌های قبلی می‌مانند. بک‌تست همیشه همه نواحی را می‌زند.'
-                      : 'فقط معامله‌های این نواحی روی چارت باز می‌شوند. بک‌تست همیشه همه نواحی را می‌زند.'}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => updateSettings({ zoneLock: null })}
-                    className="w-full px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] border border-[#2a2e39] text-[10px] text-[#ff9800] font-semibold cursor-pointer transition-colors"
-                  >
-                    برداشتن قفل
-                  </button>
-                </div>
-              ) : (
-                <div className="text-[10px] text-[#787b86]">
-                  قفل نواحی خاموش است. از داشبورد ← بررسی هوشمند ← «اعمال روی اندیکاتور فلگ‌پرو» فعال می‌شود.
-                </div>
-              )}
+              {/* Zone lock & per-box trading hours editor directly inside the indicator */}
+              <ZoneLockRulesCard
+                zoneLock={settings.zoneLock}
+                applyMode={settings.zoneLockApplyMode}
+                fallbackExitModel={settings.exitModel}
+                boxes={snap?.boxes}
+                evaluatedTrades={snap?.allEvaluatedTrades}
+                onChangeZoneLock={(next) => updateSettings({ zoneLock: next })}
+              />
 
               {/* Golden Kings & Smart Anti-SL Filters */}
               {!TRADE_FILTERS_ACTIVE && (
@@ -1145,6 +1148,20 @@ export const FlagProSidebarPanel: React.FC = () => {
                       .reverse()
                       .map((tr) => {
                         const active = focusedBoxId === tr.boxId;
+                        const netR = tr.rResult ?? tr.scaleOutAvgR;
+                        const outcomeColor = !tr.isClosed
+                          ? 'text-[#2962ff]'
+                          : netR > 1e-6
+                          ? 'text-[#089981]'
+                          : Math.abs(netR) <= 1e-6
+                          ? 'text-amber-300'
+                          : 'text-[#f23645]';
+                        const outcomeLabel = !tr.isClosed
+                          ? 'OPEN'
+                          : tr.exitReason ||
+                            (tr.hitTP > 0
+                              ? `TP${tr.hitTP} (${netR >= 0 ? `+${netR}` : netR}R)`
+                              : `SL (${netR}R)`);
                         return (
                           <button
                             key={tr.id}
@@ -1152,37 +1169,48 @@ export const FlagProSidebarPanel: React.FC = () => {
                             onClick={() =>
                               setFocusedBoxId(active ? null : tr.boxId)
                             }
-                            className={`w-full px-2 py-1 rounded border text-right flex items-center justify-between transition-colors cursor-pointer ${
+                            className={`w-full px-2 py-1 rounded border text-right flex flex-col gap-0.5 transition-colors cursor-pointer ${
                               active
                                 ? 'bg-[#ffd700]/15 border-[#ffd700]'
                                 : 'bg-[#131722] border-[#2a2e39] hover:border-[#434651]'
                             }`}
                           >
-                            <div className="flex items-center gap-1 min-w-0">
-                              <Crosshair className="w-3 h-3 shrink-0 text-[#787b86]" />
+                            <div className="flex items-center justify-between gap-1 w-full">
+                              <div className="flex items-center gap-1 min-w-0">
+                                <Crosshair className="w-3 h-3 shrink-0 text-[#787b86]" />
+                                <span
+                                  dir="ltr"
+                                  className="truncate text-[10.5px] font-medium text-white"
+                                >
+                                  {tr.nodeName ?? `${tr.tfTag} ${tr.conciseRole}`}
+                                </span>
+                              </div>
                               <span
                                 dir="ltr"
-                                className="truncate text-[10.5px] font-medium text-white"
+                                className={`text-[10px] font-bold shrink-0 ${outcomeColor}`}
                               >
-                                {tr.nodeName ?? `${tr.tfTag} ${tr.conciseRole}`}
+                                {outcomeLabel}
                               </span>
                             </div>
-                            <span
-                              dir="ltr"
-                              className={`text-[10px] font-bold shrink-0 ${
-                                tr.scaleOutAvgR > 0
-                                  ? 'text-[#089981]'
-                                  : tr.isClosed
-                                  ? 'text-[#f23645]'
-                                  : 'text-[#2962ff]'
-                              }`}
-                            >
-                              {tr.scaleOutAvgR > 0
-                                ? `TP${tr.hitTP} (+${tr.scaleOutAvgR}R)`
-                                : tr.isClosed
-                                ? 'SL (-1R)'
-                                : 'OPEN'}
-                            </span>
+                            {(tr.matchedRuleLabel || tr.appliedSlMode || tr.appliedExitModel) && (
+                              <div className="flex flex-wrap items-center gap-1 text-[8.5px]">
+                                {tr.matchedRuleLabel && (
+                                  <span className="px-1 rounded bg-violet-500/20 text-violet-200">
+                                    {tr.matchedRuleLabel}
+                                  </span>
+                                )}
+                                {tr.appliedSlMode && (
+                                  <span className="px-1 rounded bg-[#1e222d] text-[#cbd5e1]">
+                                    {SL_MODE_SHORT_LABELS_FA[tr.appliedSlMode]}
+                                  </span>
+                                )}
+                                {tr.appliedExitModel && (
+                                  <span dir="ltr" className="px-1 rounded bg-[#1e293b] text-[#7dd3fc]">
+                                    {EXIT_MODEL_SHORT_LABELS[tr.appliedExitModel] ?? tr.appliedExitModel}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </button>
                         );
                       })}

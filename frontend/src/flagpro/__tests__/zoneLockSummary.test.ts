@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { ZoneLockSettings } from '../types';
-import { describeZoneLockFa, ZONE_LOCK_APPLY_MODE_LABELS_FA } from '../ui/zoneLockSummary';
+import { FlagBoxItem, SimulatedTradeSetup, ZoneFilterRule, ZoneLockSettings } from '../types';
+import {
+  buildZoneLockSummaryModel,
+  collectAvailableBoxChoices,
+  describeZoneLockFa,
+  extractZoneLockRules,
+  removeZoneLockRule,
+  upsertZoneLockRule,
+  ZONE_LOCK_APPLY_MODE_LABELS_FA,
+} from '../ui/zoneLockSummary';
 import { utcHourToIranLabel } from '../dashboard/backtestAnalyzer';
 import { EXIT_MODEL_SHORT_LABELS } from '../dashboard/nodeTypeTable';
 
@@ -72,5 +80,177 @@ describe('describeZoneLockFa', () => {
     expect(keep).toHaveLength(7);
     expect(keep[6]).toBe('معامله‌های قبلی: نگه داشتن قبلی‌ها');
     expect(describeZoneLockFa(lockWith({}), 'reset')[6]).toBe('معامله‌های قبلی: پاک کردن قبلی‌ها');
+  });
+
+  it('lists each rule on its own line when multiple isolated rules are locked', () => {
+    const multi = lockWith({
+      rules: [
+        {
+          id: 'r1',
+          label: 'کم‌ریسک #1',
+          allowedTfs: ['M5'],
+          allowedHours: [7, 8, 9],
+          side: 'BUY',
+          selectedZoneKeys: ['M5 ▲ Origin(H1)'],
+          grouping: 'exact',
+        },
+        {
+          id: 'r2',
+          label: 'پرریسک #2',
+          allowedTfs: ['M1'],
+          allowedHours: [14, 15],
+          side: 'SELL',
+          selectedZoneKeys: ['M1 ▼ Flag', 'M1 ▼ LS(H1)'],
+          grouping: 'exact',
+        },
+      ],
+      sourceLabel: '۲ ردیف (کم‌ریسک #1 + پرریسک #2)',
+    });
+    const lines = describeZoneLockFa(multi);
+    expect(lines[0]).toContain('کم‌ریسک #1: 1 ناحیه · M5');
+    expect(lines[0]).toContain(`${utcHourToIranLabel(7)} تا ${utcHourToIranLabel(9)}`);
+    expect(lines[0]).toContain('فقط خرید');
+    expect(lines[1]).toContain('پرریسک #2: 2 ناحیه · M1');
+    expect(lines[1]).toContain(`${utcHourToIranLabel(14)}، ${utcHourToIranLabel(15)}`);
+    expect(lines[1]).toContain('فقط فروش');
+    expect(lines[2]).toContain('خروج:');
+    expect(lines[3]).toBe('منبع: ۲ ردیف (کم‌ریسک #1 + پرریسک #2)');
+  });
+});
+
+describe('indicator direct zone-lock rules editor helpers', () => {
+  it('extracts editable rules from null, legacy flat lock, and multi-rule lock', () => {
+    expect(extractZoneLockRules(null)).toEqual([]);
+
+    const flat = lockWith({
+      allowedTfs: ['M5'],
+      allowedHours: [8, 9, 10],
+      side: 'BUY',
+      selectedZoneKeys: ['M5 ▲ Origin(H1)'],
+      sourceLabel: 'دستی',
+    });
+    const extractedFlat = extractZoneLockRules(flat);
+    expect(extractedFlat).toHaveLength(1);
+    expect(extractedFlat[0].allowedTfs).toEqual(['M5']);
+    expect(extractedFlat[0].allowedHours).toEqual([8, 9, 10]);
+    expect(extractedFlat[0].selectedZoneKeys).toEqual(['M5 ▲ Origin(H1)']);
+
+    const withRules = lockWith({
+      rules: [
+        {
+          id: 'r1',
+          label: 'قانون ۱',
+          allowedTfs: ['M1'],
+          allowedHours: [14],
+          side: 'SELL',
+          selectedZoneKeys: ['M1 ▼ Flag'],
+          grouping: 'exact',
+        },
+      ],
+    });
+    expect(extractZoneLockRules(withRules)).toHaveLength(1);
+    expect(extractZoneLockRules(withRules)[0].id).toBe('r1');
+  });
+
+  it('upserts and removes rules independently without losing existing exitModel or leaking hours', () => {
+    const r1: ZoneFilterRule = {
+      id: 'ind-1',
+      label: 'اوریجین صبح',
+      allowedTfs: ['M5'],
+      allowedHours: [7, 8, 9],
+      side: 'BUY',
+      selectedZoneKeys: ['M5 ▲ Origin(H1)'],
+      grouping: 'exact',
+    };
+    const r2: ZoneFilterRule = {
+      id: 'ind-2',
+      label: 'فلگ عصر',
+      allowedTfs: ['M1'],
+      allowedHours: [14, 15],
+      side: 'SELL',
+      selectedZoneKeys: ['M1 ▼ Flag'],
+      grouping: 'exact',
+    };
+
+    const first = upsertZoneLockRule(null, r1, 1000);
+    expect(first).not.toBeNull();
+    expect(first!.rules).toHaveLength(1);
+    expect(first!.allowedHours).toEqual([7, 8, 9]);
+    expect(first!.exitModel).toBe('scale_out_be');
+
+    const second = upsertZoneLockRule(first, r2, 2000);
+    expect(second!.rules).toHaveLength(2);
+    expect(second!.rules![0].allowedHours).toEqual([7, 8, 9]);
+    expect(second!.rules![0].side).toBe('BUY');
+    expect(second!.rules![1].allowedHours).toEqual([14, 15]);
+    expect(second!.rules![1].side).toBe('SELL');
+
+    // Update r1 in place
+    const updatedR1: ZoneFilterRule = { ...r1, allowedHours: [8, 9] };
+    const edited = upsertZoneLockRule(second, updatedR1, 3000);
+    expect(edited!.rules).toHaveLength(2);
+    expect(edited!.rules![0].allowedHours).toEqual([8, 9]);
+    expect(edited!.rules![1].allowedHours).toEqual([14, 15]);
+
+    // Removing r1 leaves only r2; removing r2 yields null
+    const afterDel1 = removeZoneLockRule(edited, 'ind-1', 4000);
+    expect(afterDel1!.rules).toHaveLength(1);
+    expect(afterDel1!.rules![0].id).toBe('ind-2');
+    expect(afterDel1!.allowedHours).toEqual([14, 15]);
+
+    expect(removeZoneLockRule(afterDel1, 'ind-2', 5000)).toBeNull();
+  });
+
+  it('collects real chart boxes & role families filtered by selected TF and side', () => {
+    const boxes = [
+      { tfTag: 'M5', isBullish: true, conciseRoleTag: '▲ Origin(H1)', nodeTypeKey: 'M5 ▲ Origin(H1)', identity: { isBullish: true, roles: ['Origin'] } },
+      { tfTag: 'M5', isBullish: true, conciseRoleTag: '▲ Origin(H1)', nodeTypeKey: 'M5 ▲ Origin(H1)', identity: { isBullish: true, roles: ['Origin'] } },
+      { tfTag: 'M1', isBullish: false, conciseRoleTag: '▼ Flag', nodeTypeKey: 'M1 ▼ Flag', identity: { isBullish: false, roles: [] } },
+    ] as unknown as FlagBoxItem[];
+    const evaluatedTrades = [
+      { tfTag: 'M5', isBuy: true, conciseRole: '▲ Origin(H1)', nodeTypeKey: 'M5 ▲ Origin(H1)', identity: { roles: ['Origin'] } },
+      { tfTag: 'M1', isBuy: false, conciseRole: '▼ Flag', nodeTypeKey: 'M1 ▼ Flag', identity: { roles: [] } },
+    ] as unknown as SimulatedTradeSetup[];
+
+    const exactM5Buy = collectAvailableBoxChoices({
+      boxes,
+      evaluatedTrades,
+      allowedTfs: ['M5'],
+      side: 'BUY',
+      grouping: 'exact',
+    });
+    expect(exactM5Buy).toEqual([{ key: 'M5 ▲ Origin(H1)', count: 2, tradeCount: 1 }]);
+
+    const famM5All = collectAvailableBoxChoices({
+      boxes,
+      evaluatedTrades,
+      allowedTfs: ['M5'],
+      side: 'ALL',
+      grouping: 'role_family',
+    });
+    expect(famM5All.some((c) => c.key === 'Origin' && c.count === 2 && c.tradeCount === 1)).toBe(true);
+    expect(famM5All.some((c) => c.key === 'Swap')).toBe(true);
+  });
+
+  it('uses passed fallback exitModel instead of hardcoded scale_out_be and builds per-rule summary badges', () => {
+    const rule: ZoneFilterRule = {
+      id: 'r-custom',
+      label: 'استراتژی ۱',
+      allowedTfs: ['M5'],
+      allowedHours: [8],
+      side: 'BUY',
+      selectedZoneKeys: ['M5 ▲ Origin(H1)'],
+      grouping: 'exact',
+      slMode: 'fixed_pips',
+      exitModel: 'fixed_2r',
+    };
+    const lock = upsertZoneLockRule(null, rule, 1000, 'fixed_4r');
+    expect(lock).not.toBeNull();
+    expect(lock!.exitModel).toBe('fixed_4r');
+
+    const model = buildZoneLockSummaryModel(lock!, 'fixed_4r');
+    expect(model.rules).toHaveLength(1);
+    expect(model.rules[0].slLabel).toContain('SL');
+    expect(model.rules[0].exitLabel).toBe(EXIT_MODEL_SHORT_LABELS.fixed_2r);
   });
 });

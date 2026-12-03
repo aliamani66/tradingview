@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -11,19 +11,25 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { tpLevelToR } from '../types';
+import { SL_MODE_SHORT_LABELS_FA } from '../ui/zoneLockSummary';
 import {
   AntiSlFilterId,
+  computeWeeklyStats,
   EvaluatedMoneyTrade,
   FilterAuditRow,
   PatternKingRow,
   PeriodBreakdownRow,
   PortfolioKpis,
 } from './analyticsEngine';
+import { EXIT_MODEL_SHORT_LABELS } from './nodeTypeTable';
 import { sortByKey, TableSortState } from './tableSort';
 
 export interface DashboardMonitoringTabsProps {
   activeTab: 'weekly' | 'filters' | 'loss_intel' | 'journal';
   byWeek: PeriodBreakdownRow[];
+  weeklyTrades?: EvaluatedMoneyTrade[];
+  minTimeMs?: number;
+  maxTimeMs?: number;
   weeklySort?: TableSortState;
   onToggleSort: (tbl: string, key: string) => void;
   sortArrow: (tbl: string, key: string) => string;
@@ -41,6 +47,9 @@ export interface DashboardMonitoringTabsProps {
   onChangeJournalTfFilter: (v: string) => void;
   journalOutcomeFilter: string;
   onChangeJournalOutcomeFilter: (v: string) => void;
+  journalRuleFilter?: string;
+  onChangeJournalRuleFilter?: (v: string) => void;
+  availableRuleLabels?: string[];
   journalSort?: TableSortState;
   digits: number;
   isRunSource: boolean;
@@ -54,6 +63,9 @@ export interface DashboardMonitoringTabsProps {
 export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = ({
   activeTab,
   byWeek,
+  weeklyTrades,
+  minTimeMs = 0,
+  maxTimeMs = 0,
   weeklySort,
   onToggleSort,
   sortArrow,
@@ -71,12 +83,51 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
   onChangeJournalTfFilter,
   journalOutcomeFilter,
   onChangeJournalOutcomeFilter,
+  journalRuleFilter = 'ALL',
+  onChangeJournalRuleFilter,
+  availableRuleLabels = [],
   journalSort,
   digits,
   isRunSource,
   onFocusTrade,
   onInspectTrade,
 }) => {
+  const weeklyStats = useMemo(() => {
+    const trades = weeklyTrades ?? [];
+    let from = minTimeMs;
+    let to = maxTimeMs;
+    if (trades.length > 0 && (from <= 0 || to < from)) {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const t of trades) {
+        if (t.setup.entryTimeMs < lo) lo = t.setup.entryTimeMs;
+        if (t.setup.entryTimeMs > hi) hi = t.setup.entryTimeMs;
+      }
+      from = lo;
+      to = hi;
+    }
+    return computeWeeklyStats(trades, from, to);
+  }, [weeklyTrades, minTimeMs, maxTimeMs]);
+
+  const bestWeekMoney = useMemo(() => {
+    if (byWeek.length === 0) return 0;
+    return Math.max(...byWeek.map((w) => w.netMoney));
+  }, [byWeek]);
+
+  const journalTotals = useMemo(() => {
+    let sumR = 0;
+    let netMoney = 0;
+    for (const row of filteredJournal) {
+      sumR += row.resolvedR ?? row.effectiveR;
+      netMoney += row.netMoney;
+    }
+    return {
+      count: filteredJournal.length,
+      sumR: Number(sumR.toFixed(2)),
+      netMoney: Number(netMoney.toFixed(2)),
+    };
+  }, [filteredJournal]);
+
   if (activeTab === 'weekly') {
     return (
       <div className="fp-card p-4 space-y-3">
@@ -84,6 +135,43 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
           <Calendar className="w-4 h-4 shrink-0" />
           <span>کارنامه عملکرد هفته به هفته</span>
         </h2>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div className="p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+            <div className="text-[10.5px] text-slate-400">هفته‌های فعال</div>
+            <div dir="ltr" className="fp-num text-[14px] font-extrabold text-white">
+              {weeklyStats.activeWeeks}
+              {weeklyStats.totalWeeks > 0 ? ` / ${weeklyStats.totalWeeks}` : ''}
+            </div>
+          </div>
+          <div className="p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+            <div className="text-[10.5px] text-slate-400">هفته‌های سودده</div>
+            <div dir="ltr" className="fp-num text-[14px] font-extrabold text-emerald-400">
+              {weeklyStats.profitableWeeks} ({weeklyStats.profitableWeeksPct ?? 0}%)
+            </div>
+          </div>
+          <div className="p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+            <div className="text-[10.5px] text-slate-400">بهترین هفته</div>
+            <div
+              dir="ltr"
+              className={`fp-num text-[14px] font-extrabold ${
+                bestWeekMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              }`}
+            >
+              {bestWeekMoney >= 0 ? '+' : '-'}${Math.abs(bestWeekMoney).toFixed(2)}
+            </div>
+          </div>
+          <div className="p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+            <div className="text-[10.5px] text-slate-400">بدترین هفته</div>
+            <div
+              dir="ltr"
+              className={`fp-num text-[14px] font-extrabold ${
+                weeklyStats.worstWeekMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              }`}
+            >
+              {weeklyStats.worstWeekMoney >= 0 ? '+' : '-'}${Math.abs(weeklyStats.worstWeekMoney).toFixed(2)}
+            </div>
+          </div>
+        </div>
         <div className="fp-table-wrap">
           <table className="fp-table">
             <thead>
@@ -360,7 +448,23 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
             <option value="M15">M15</option>
             <option value="H1">H1</option>
             <option value="H4">H4</option>
+            <option value="D1">D1</option>
+            <option value="W1">W1</option>
           </select>
+          {onChangeJournalRuleFilter && availableRuleLabels.length > 0 && (
+            <select
+              value={journalRuleFilter}
+              onChange={(e) => onChangeJournalRuleFilter(e.target.value)}
+              className="fp-select px-2 py-1"
+            >
+              <option value="ALL">همه قوانین</option>
+              {availableRuleLabels.map((lbl) => (
+                <option key={lbl} value={lbl}>
+                  {lbl}
+                </option>
+              ))}
+            </select>
+          )}
           <select
             value={journalOutcomeFilter}
             onChange={(e) => onChangeJournalOutcomeFilter(e.target.value)}
@@ -427,7 +531,12 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
               }
             }).map((row, idx) => {
               const rawTp = row.rawHitTP ?? row.hitTP;
-              const mfe = row.mfeR ?? row.setup.mfeR ?? tpLevelToR(rawTp);
+              const slModeMfe = row.appliedSlMode
+                ? row.setup.slModes?.[row.appliedSlMode]?.mfeR
+                : undefined;
+              const mfe = row.mfeR ?? slModeMfe ?? row.setup.mfeR ?? tpLevelToR(rawTp);
+              const slDisplayPrice = row.resolvedSlPrice ?? row.setup.slPrice;
+              const rDisplay = row.resolvedR ?? row.effectiveR;
               return (
               <tr key={row.setup.id}>
                 <td dir="ltr" className="text-center fp-num text-slate-400">
@@ -440,8 +549,25 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                   {row.setup.tfTag}
                 </td>
                 <td className="text-right space-y-0.5 max-w-[360px]">
-                  <div dir="ltr" className="font-bold text-white">
-                    {row.setup.passport?.shortChartTitle || row.setup.conciseRole}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span dir="ltr" className="font-bold text-white">
+                      {row.setup.passport?.shortChartTitle || row.setup.conciseRole}
+                    </span>
+                    {row.matchedRuleLabel && (
+                      <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 text-[10px] font-bold">
+                        {row.matchedRuleLabel}
+                      </span>
+                    )}
+                    {row.appliedSlMode && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[10px] font-bold">
+                        {SL_MODE_SHORT_LABELS_FA[row.appliedSlMode]}
+                      </span>
+                    )}
+                    {row.appliedExitModel && (
+                      <span dir="ltr" className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-[10px] font-bold fp-num">
+                        {EXIT_MODEL_SHORT_LABELS[row.appliedExitModel] ?? row.appliedExitModel}
+                      </span>
+                    )}
                   </div>
                   {row.setup.passport && (
                     <>
@@ -472,7 +598,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                 </td>
                 <td dir="ltr" className="text-center fp-num text-[11px]">
                   {row.setup.entryPrice.toFixed(digits)} /{' '}
-                  <span className="text-orange-400">{row.setup.slPrice.toFixed(digits)}</span>
+                  <span className="text-orange-400">{slDisplayPrice.toFixed(digits)}</span>
                 </td>
                 <td dir="ltr" className="text-center fp-num">
                   {row.riskPips}p
@@ -480,14 +606,14 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                 <td dir="ltr" className="text-center fp-num font-bold">
                   <span
                     className={
-                      row.effectiveR > 0
+                      rDisplay > 0
                         ? 'text-emerald-400'
-                        : row.effectiveR < 0
+                        : rDisplay < 0
                         ? 'text-rose-400'
                         : 'text-sky-400'
                     }
                   >
-                    {row.outcomeLabel} ({row.effectiveR >= 0 ? '+' : ''}{row.effectiveR}R)
+                    {row.resolvedExitReason || row.outcomeLabel} ({rDisplay >= 0 ? '+' : ''}{rDisplay}R)
                   </span>
                 </td>
                 <td dir="ltr" className="text-center fp-num text-[11px] whitespace-nowrap">
@@ -547,6 +673,31 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
               );
             })}
           </tbody>
+          <tfoot>
+            <tr className="bg-[#060911] font-extrabold text-[11.5px] border-t border-slate-700/80">
+              <td colSpan={7} className="text-right text-slate-200 px-3 py-2">
+                جمع کل فیلترشده: <span className="fp-num text-white">{journalTotals.count}</span> معامله
+              </td>
+              <td
+                dir="ltr"
+                className={`text-center fp-num ${
+                  journalTotals.sumR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {journalTotals.sumR >= 0 ? '+' : ''}{journalTotals.sumR}R
+              </td>
+              <td />
+              <td
+                dir="ltr"
+                className={`text-center fp-num ${
+                  journalTotals.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {journalTotals.netMoney >= 0 ? '+' : '-'}${Math.abs(journalTotals.netMoney).toFixed(2)}
+              </td>
+              <td />
+            </tr>
+          </tfoot>
         </table>
       </div>
     </div>

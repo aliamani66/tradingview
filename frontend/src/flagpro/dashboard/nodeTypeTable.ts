@@ -1,14 +1,17 @@
-import { SimulatedTradeSetup, StopLossMode, tpLevelToR } from '../types';
+import { ExitStrategyModel, SimulatedTradeSetup, StopLossMode, tpLevelToR } from '../types';
+import {
+  classifyOutcome,
+  EXIT_STRATEGY_MODELS,
+  isTradeStillOpen,
+  resolveEffectiveRForExitModel,
+} from '../engine/exitModelEvaluator';
 import {
   EvaluatedMoneyTrade,
-  EXIT_STRATEGY_MODELS,
-  classifyOutcome,
   computePortfolioSimulation,
   DashboardMoneyConfig,
-  ExitStrategyModel,
-  resolveEffectiveRForExitModel,
   computeWeeklyStats,
 } from './analyticsEngine';
+export { isTradeStillOpen };
 import {
   RiskClass,
   RiskThresholds,
@@ -110,8 +113,13 @@ interface NodeTypeAccumulator {
   closedTrades: EvaluatedMoneyTrade[];
   /** Setups of every trade of the zone (closed and open), for the zone drawdown. */
   setups: SimulatedTradeSetup[];
+  perTradeSpecs: Map<string, { slMode: StopLossMode; exitModel: ExitStrategyModel }>;
   first: SplitAccumulator;
   last: SplitAccumulator;
+}
+
+function setupIdentityKey(s: SimulatedTradeSetup): string {
+  return s.id || `${s.tf}|${s.isBuy ? 1 : 0}|${s.entryTimeMs}|${s.entryPrice}`;
 }
 
 function createSplitAcc(): SplitAccumulator {
@@ -166,19 +174,21 @@ const TF_TAG_ORDER: Record<string, number> = {
   M1: 7,
 };
 
-export function roleFamilyOf(setup: SimulatedTradeSetup): string {
-  const roles = setup.identity?.roles;
+export function roleFamilyFromParts(roles: readonly string[] | undefined, exactKey: string): string {
   if (roles && roles.length > 0) {
     return roles.join('/');
   }
-  const key = nodeTypeKeyOf(setup);
-  if (key.includes('Origin')) return 'Origin';
-  if (key.includes('DP')) return 'DP';
-  if (key.includes('Mouth')) return 'Mouth';
-  if (key.includes('Swap') || key.includes('S-')) return 'Swap';
-  if (key.includes('RS')) return 'RS';
-  if (key.includes('LS')) return 'LS';
+  if (exactKey.includes('Origin')) return 'Origin';
+  if (exactKey.includes('DP')) return 'DP';
+  if (exactKey.includes('Mouth')) return 'Mouth';
+  if (exactKey.includes('Swap') || exactKey.includes('S-')) return 'Swap';
+  if (exactKey.includes('RS')) return 'RS';
+  if (exactKey.includes('LS')) return 'LS';
   return 'فلگ ساده (Plain)';
+}
+
+export function roleFamilyOf(setup: SimulatedTradeSetup): string {
+  return roleFamilyFromParts(setup.identity?.roles, nodeTypeKeyOf(setup));
 }
 
 export function nodeGroupKeyOf(
@@ -189,12 +199,6 @@ export function nodeGroupKeyOf(
   const fam = roleFamilyOf(setup);
   if (mode === 'role_family') return fam;
   return `${setup.tfTag} · ${fam}`;
-}
-
-export function isTradeStillOpen(t: EvaluatedMoneyTrade): boolean {
-  if (typeof t.isClosed === 'boolean') return !t.isClosed;
-  const setup = t.setup as SimulatedTradeSetup & MaybeBacktestFields;
-  return setup.isOpen === true || setup.isClosed === false;
 }
 
 export function buildTimeframeSummary(
@@ -292,6 +296,7 @@ export function buildNodeTypeTable(
      */
     moneyCfg?: DashboardMoneyConfig;
     riskThresholds?: RiskThresholds;
+    evaluatedTrades?: EvaluatedMoneyTrade[];
   }
 ): NodeTypeRow[] {
   const hasSplit = opts.splitAtMs !== undefined;
@@ -301,6 +306,18 @@ export function buildNodeTypeTable(
   const slMode: StopLossMode = opts.slMode ?? 'atr_buffer';
   const exitCount = EXIT_STRATEGY_MODELS.length;
   const map = new Map<string, NodeTypeAccumulator>();
+  const evLookup =
+    opts.evaluatedTrades &&
+    opts.evaluatedTrades !== trades &&
+    opts.evaluatedTrades.length > 0
+      ? new Map<string, EvaluatedMoneyTrade>()
+      : null;
+  if (evLookup && opts.evaluatedTrades) {
+    for (let i = 0; i < opts.evaluatedTrades.length; i++) {
+      const ev = opts.evaluatedTrades[i];
+      evLookup.set(setupIdentityKey(ev.setup), ev);
+    }
+  }
 
   // Weekly range covers all trades, before the timeframe filter.
   let rangeFromMs = Infinity;
@@ -309,6 +326,7 @@ export function buildNodeTypeTable(
   for (let i = 0; i < trades.length; i++) {
     const t = trades[i];
     const setup = t.setup as SimulatedTradeSetup & MaybeBacktestFields;
+    const evMeta = evLookup ? (evLookup.get(setupIdentityKey(setup)) ?? t) : t;
     if (setup.entryTimeMs < rangeFromMs) rangeFromMs = setup.entryTimeMs;
     if (setup.entryTimeMs > rangeToMs) rangeToMs = setup.entryTimeMs;
     if (tfFilter && setup.tfTag !== tfFilter) continue;
@@ -339,11 +357,24 @@ export function buildNodeTypeTable(
         last: createSplitAcc(),
         closedTrades: [],
         setups: [],
+        perTradeSpecs: new Map(),
       };
       map.set(key, acc);
     }
 
-    if (opts.moneyCfg) acc.setups.push(setup);
+    if (opts.moneyCfg) {
+      acc.setups.push(setup);
+      if (
+        !opts.moneyCfg.zoneFilter &&
+        ((evMeta.appliedSlMode && evMeta.appliedSlMode !== slMode) ||
+          (evMeta.appliedExitModel && evMeta.appliedExitModel !== opts.moneyCfg.exitModel))
+      ) {
+        acc.perTradeSpecs.set(setupIdentityKey(setup), {
+          slMode: evMeta.appliedSlMode ?? slMode,
+          exitModel: evMeta.appliedExitModel ?? opts.moneyCfg.exitModel,
+        });
+      }
+    }
 
     if (isTradeStillOpen(t)) {
       acc.open += 1;
@@ -362,7 +393,8 @@ export function buildNodeTypeTable(
     acc.netMoney += t.netMoney;
     acc.sumR += t.effectiveR;
 
-    const modeRes = setup.slModes?.[slMode];
+    const tradeSlMode = evMeta.appliedSlMode ?? slMode;
+    const modeRes = setup.slModes?.[tradeSlMode];
     const rawHitTP = modeRes?.hitTP ?? setup.hitTP ?? 0;
     if (rawHitTP >= 1) acc.tp1Hits += 1;
     if (rawHitTP >= 2) acc.tp2Hits += 1;
@@ -376,11 +408,14 @@ export function buildNodeTypeTable(
     if (mfe > acc.maxMfeR) acc.maxMfeR = mfe;
 
     for (let m = 0; m < exitCount; m++) {
-      acc.exitSumR[m] += resolveEffectiveRForExitModel(
+      const res = resolveEffectiveRForExitModel(
         setup,
         EXIT_STRATEGY_MODELS[m].model,
-        slMode
-      ).effectiveR;
+        tradeSlMode
+      );
+      if (res.effectiveIsClosed) {
+        acc.exitSumR[m] += res.effectiveR;
+      }
     }
 
     if (hasSplit) {
@@ -434,10 +469,17 @@ export function buildNodeTypeTable(
     // the same simulator, money config, stop mode and exit model, over all its trades (open ones too).
     let zoneDdPct: number | null = null;
     if (opts.moneyCfg && acc.closedTrades.length > 0) {
+      const useZoneFilter = Boolean(opts.moneyCfg.zoneFilter);
       zoneDdPct = computePortfolioSimulation(
         sortLikeAnalyzer(acc.setups),
-        { ...opts.moneyCfg, slModeOverride: slMode },
-        { kpisOnly: true, alreadySorted: true }
+        useZoneFilter ? opts.moneyCfg : { ...opts.moneyCfg, slModeOverride: slMode },
+        {
+          kpisOnly: true,
+          alreadySorted: true,
+          ...(!useZoneFilter && acc.perTradeSpecs.size > 0
+            ? { perTradeSpecs: acc.perTradeSpecs }
+            : {}),
+        }
       ).kpis.maxEquityDdPct;
     }
     const riskClass: RiskClass | null =

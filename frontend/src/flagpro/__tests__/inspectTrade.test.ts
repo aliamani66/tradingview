@@ -367,4 +367,66 @@ describe('inspectTrade window, overlay and sync bus', () => {
       isWin: true,
     });
   });
+
+  it('preserves all 8 ov.lines, exposes activeTpLevels/maxTargetR/per-rule metadata, and draws same-bar SL exits', () => {
+    const t0 = Date.UTC(2026, 5, 11, 14, 0, 0);
+    const sameBarSlTrade = makeTrade({
+      entryTimeMs: t0,
+      entryPrice: 2010,
+      slPrice: 2000,
+      risk: 10,
+      hitTP: 0,
+      isClosed: true,
+      isOpen: false,
+      exitTimeMs: t0, // entryBarHitSl!
+      slModes: {
+        fixed_pips: {
+          slPrice: 2000,
+          riskPrice: 10,
+          riskPips: 100,
+          hitTP: 0,
+          isClosed: true,
+          exitTimeMs: t0,
+          exitPrice: 2000,
+          standardR: -1,
+          scaleOutHitTP: 0,
+          scaleOutAvgR: -1,
+          outcomeLabel: 'Loss_SL',
+          maeR: 1,
+          tpTimes: [0, 0, 0, 0, 0, 0],
+        },
+      } as BacktestTrade['slModes'],
+      matchedRuleLabel: 'Rule M5',
+      appliedSlMode: 'fixed_pips',
+      appliedExitModel: 'be_tp1_full_tp5',
+    } as Partial<BacktestTrade>);
+
+    const win = inspectWindowFor(sameBarSlTrade);
+    expect(win.fromMs).toBeLessThan(t0);
+    expect(win.toMs).toBeGreaterThan(t0);
+
+    const ov = buildInspectOverlay(sameBarSlTrade);
+    // All 8 lines MUST remain intact!
+    expect(ov.lines.map((l) => l.kind)).toEqual([
+      'entry',
+      'sl',
+      'tp1',
+      'tp2',
+      'tp3',
+      'tp4',
+      'tp5',
+      'tp6',
+    ]);
+    expect(ov.activeTpLevels).toEqual([1, 5]);
+    expect(ov.maxTargetR).toBe(6);
+    expect(ov.matchedRuleLabel).toBe('Rule M5');
+    expect(ov.appliedSlMode).toBe('fixed_pips');
+    expect(ov.appliedExitModel).toBe('be_tp1_full_tp5');
+    expect(ov.exit).toEqual({
+      timeMs: t0,
+      price: 2000,
+      reason: 'SL (-1R)',
+      isWin: false,
+    });
+  });
 });

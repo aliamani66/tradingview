@@ -7,7 +7,10 @@ import {
 } from '../types';
 import {
   buildZoneLockFromSelection,
+  collectZoneLockRequiredTfs,
+  findMatchingZoneLockRule,
   normalizeZoneLock,
+  resolveTradeExecutionSpec,
   tradeAllowedByZoneLock,
   tradesToInspectForBox,
   tradeMatchesZoneFilter,
@@ -274,5 +277,173 @@ describe('buildZoneLockFromSelection', () => {
     });
     expect(lock).not.toBeNull();
     expect(lock!.selectedZoneKeys).toEqual([]);
+  });
+
+  it('keeps per-rule hours & sides isolated when rules array is present (no cross-leaking)', () => {
+    const londonOriginRule = {
+      id: 'rule-low',
+      label: 'کم‌ریسک #1',
+      allowedTfs: ['M5'],
+      allowedHours: [8, 9, 10],
+      side: 'BUY' as const,
+      selectedZoneKeys: ['M5 ▲ Origin(H1)'],
+      grouping: 'exact' as const,
+    };
+    const nyFlagRule = {
+      id: 'rule-high',
+      label: 'پرریسک #2',
+      allowedTfs: ['M1'],
+      allowedHours: [14, 15, 16],
+      side: 'SELL' as const,
+      selectedZoneKeys: ['M1 ▼ Flag'],
+      grouping: 'exact' as const,
+    };
+
+    const lock = buildZoneLockFromSelection({
+      filter: {
+        allowedTfs: ['M1', 'M5'],
+        allowedHours: [8, 9, 10, 14, 15, 16],
+        side: 'ALL',
+        selectedZoneKeys: ['M5 ▲ Origin(H1)', 'M1 ▼ Flag'],
+        grouping: 'exact',
+        rules: [londonOriginRule, nyFlagRule],
+      },
+      exitModel: 'fixed_4r',
+      nowMs: 5000,
+    })!;
+
+    expect(lock.rules).toHaveLength(2);
+
+    const makeTrade = (tfTag: string, isBuy: boolean, nodeTypeKey: string, hourUtc: number) =>
+      ({
+        id: `${tfTag}_${hourUtc}`,
+        tfTag,
+        isBuy,
+        nodeTypeKey,
+        conciseRole: nodeTypeKey,
+        entryTimeMs: Date.UTC(2026, 11, 3, hourUtc, 15, 0),
+      } as any);
+
+    // Allowed in own hours & direction
+    expect(tradeMatchesZoneFilter(makeTrade('M5', true, 'M5 ▲ Origin(H1)', 9), lock)).toBe(true);
+    expect(tradeMatchesZoneFilter(makeTrade('M1', false, 'M1 ▼ Flag', 15), lock)).toBe(true);
+
+    // Blocked in the OTHER rule's hours! (no cross-leaking)
+    expect(tradeMatchesZoneFilter(makeTrade('M5', true, 'M5 ▲ Origin(H1)', 15), lock)).toBe(false);
+    expect(tradeMatchesZoneFilter(makeTrade('M1', false, 'M1 ▼ Flag', 9), lock)).toBe(false);
+    // Blocked in wrong direction even in own hour!
+    expect(tradeMatchesZoneFilter(makeTrade('M5', false, 'M5 ▲ Origin(H1)', 9), lock)).toBe(false);
+  });
+
+  it('findMatchingZoneLockRule resolves overlapping rules strictly in priority order (first-match-wins)', () => {
+    const rule0 = {
+      id: 'r0',
+      label: 'M5 Origin',
+      allowedTfs: ['M5'],
+      allowedHours: [10],
+      side: 'ALL' as const,
+      selectedZoneKeys: ['M5 Origin(H4) BU'],
+      grouping: 'exact' as const,
+      slMode: 'fixed_pips' as const,
+      exitModel: 'fixed_2r' as const,
+      profileKeys: ['k0'],
+    };
+    const rule1 = {
+      id: 'r1',
+      label: 'M5 ALL',
+      allowedTfs: ['M5'],
+      allowedHours: [10],
+      side: 'ALL' as const,
+      selectedZoneKeys: [],
+      grouping: 'exact' as const,
+      slMode: 'atr_buffer' as const,
+      exitModel: 'scale_50_tp1_50_tp5' as const,
+      profileKeys: ['k1'],
+    };
+
+    const t = setup({});
+    const filterA: ZoneFilterFields = { ...BASE_FILTER, rules: [rule0, rule1] };
+    expect(findMatchingZoneLockRule(t, filterA)?.id).toBe('r0');
+
+    const filterB: ZoneFilterFields = { ...BASE_FILTER, rules: [rule1, rule0] };
+    expect(findMatchingZoneLockRule(t, filterB)?.id).toBe('r1');
+  });
+
+  it('resolveTradeExecutionSpec applies per-rule slMode/exitModel or global override when requested', () => {
+    const rule0 = {
+      id: 'r0',
+      label: 'M5 Origin',
+      allowedTfs: ['M5'],
+      allowedHours: [10],
+      side: 'ALL' as const,
+      selectedZoneKeys: ['M5 Origin(H4) BU'],
+      grouping: 'exact' as const,
+      slMode: 'fixed_pips' as const,
+      exitModel: 'fixed_2r' as const,
+    };
+    const lock: ZoneLockSettings = {
+      ...VALID_LOCK,
+      rules: [rule0],
+    };
+
+    const t = setup({});
+    expect(resolveTradeExecutionSpec(t, lock, 'atr_buffer', 'scale_out_be')).toEqual({
+      rule: rule0,
+      slMode: 'fixed_pips',
+      exitModel: 'fixed_2r',
+    });
+
+    expect(resolveTradeExecutionSpec(t, lock, 'pure_atr', 'fixed_4r', true)).toEqual({
+      rule: rule0,
+      slMode: 'pure_atr',
+      exitModel: 'fixed_4r',
+    });
+
+    const nonMatch = setup({ tfTag: 'M1' });
+    expect(resolveTradeExecutionSpec(nonMatch, lock, 'atr_buffer', 'scale_out_be')).toBeNull();
+
+    expect(resolveTradeExecutionSpec(nonMatch, null, 'atr_buffer', 'fixed_3r')).toEqual({
+      rule: null,
+      slMode: 'atr_buffer',
+      exitModel: 'fixed_3r',
+    });
+  });
+
+  it('normalizeZoneLock preserves per-rule slMode, exitModel, and profileKeys while rejecting empty allowedTfs', () => {
+    const withRuleMeta: ZoneLockSettings = {
+      ...VALID_LOCK,
+      rules: [
+        {
+          id: 'r0',
+          label: 'R0',
+          allowedTfs: ['M5'],
+          allowedHours: [10],
+          side: 'BUY',
+          selectedZoneKeys: ['M5 Origin(H4) BU'],
+          grouping: 'exact',
+          slMode: 'fixed_pips',
+          exitModel: 'fixed_2r',
+          profileKeys: ['pk1', 'pk2'],
+        },
+      ],
+    };
+    const normalized = normalizeZoneLock(withRuleMeta);
+    expect(normalized?.rules?.[0]).toEqual(withRuleMeta.rules![0]);
+    expect(normalizeZoneLock({ ...withRuleMeta, allowedTfs: [] })).toBeNull();
+  });
+
+  it('collectZoneLockRequiredTfs maps explicit allowedTfs into canonical FlagProTimeframe values including uppercase 1D and 1W', () => {
+    expect(
+      collectZoneLockRequiredTfs({
+        ...BASE_FILTER,
+        allowedTfs: ['M1', 'D1', 'W1'],
+      })
+    ).toEqual(['1m', '1D', '1W']);
+    expect(
+      collectZoneLockRequiredTfs({
+        ...BASE_FILTER,
+        allowedTfs: [],
+      })
+    ).toEqual([]);
   });
 });

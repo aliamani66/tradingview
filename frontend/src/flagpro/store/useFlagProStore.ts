@@ -1,11 +1,19 @@
 import { create } from 'zustand';
 import type { BacktestTrade } from '../backtest/tradePass';
+import { EXIT_STRATEGY_MODELS } from '../engine/exitModelEvaluator';
 import { normalizeZoneLock, normalizeZoneLockApplyMode } from '../engine/zoneLock';
+import {
+  LAST_APPLIED_CMD_TS_KEY,
+  readPendingChartSettingsCommand,
+} from '../sync/flagProSyncBus';
 import {
   ALL_ROLES_VISIBLE,
   BoxRoleVisibility,
   DEFAULT_FLAGPRO_SETTINGS,
+  ExitStrategyModel,
+  FLAG_LINE_STYLES_ORDER,
   FlagBoxItem,
+  FlagLineStyle,
   FlagProComputedSnapshot,
   FlagProSettings,
   FlagProTimeframe,
@@ -13,6 +21,56 @@ import {
   TimeframeBoxSetting,
   ZigZagEngineConfig,
 } from '../types';
+
+export { LAST_APPLIED_CMD_TS_KEY };
+
+const VALID_EXIT_MODELS = new Set<string>(EXIT_STRATEGY_MODELS.map((m) => m.model));
+const VALID_SETTING_KEYS = new Set<string>(Object.keys(DEFAULT_FLAGPRO_SETTINGS));
+
+function normalizeExitModel(val: unknown, fallback: ExitStrategyModel): ExitStrategyModel {
+  return typeof val === 'string' && VALID_EXIT_MODELS.has(val)
+    ? (val as ExitStrategyModel)
+    : fallback;
+}
+
+function sanitizeExternalSettingsPatch(
+  incoming: Partial<FlagProSettings>
+): Partial<FlagProSettings> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(incoming as Record<string, unknown>)) {
+    if (k === 'zoneLockApplyMode') continue;
+    if (!VALID_SETTING_KEYS.has(k)) continue;
+    out[k] = v;
+  }
+  return out as Partial<FlagProSettings>;
+}
+
+function readLastAppliedCmdTs(): number {
+  try {
+    if (typeof localStorage === 'undefined') return 0;
+    const val = Number(localStorage.getItem(LAST_APPLIED_CMD_TS_KEY) ?? 0);
+    return Number.isFinite(val) ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLastAppliedCmdTs(ts: number): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(LAST_APPLIED_CMD_TS_KEY, String(ts));
+  } catch {}
+}
+
+function advanceLastAppliedCmdTs(explicitTs?: number): void {
+  const pendingTs = readPendingChartSettingsCommand()?.appliedAtMs ?? 0;
+  const nextTs = Math.max(
+    readLastAppliedCmdTs(),
+    explicitTs ?? Date.now(),
+    explicitTs === undefined ? pendingTs : 0
+  );
+  writeLastAppliedCmdTs(nextTs);
+}
 
 export interface HoveredFlagBoxState {
   box: FlagBoxItem;
@@ -24,9 +82,17 @@ export interface HoveredFlagBoxState {
 const LS_FLAGPRO_KEY = 'pro_charts_flagpro_settings_v3';
 const LS_SWING3_MIGRATED_KEY = 'pro_charts_flagpro_mig_swing3_v1';
 const LS_ULTRACLEAN_MIGRATED_KEY = 'pro_charts_flagpro_mig_ultraclean_v1';
+const LS_ALL_TF_IP_MOUTH_MIGRATED_KEY = 'pro_charts_flagpro_mig_all_tf_ip_mouth_v1';
 
 function structuredCloneSettings(s: FlagProSettings): FlagProSettings {
   return JSON.parse(JSON.stringify(s));
+}
+
+function normalizeLineStyle(val: unknown, fallback: FlagLineStyle): FlagLineStyle {
+  return typeof val === 'string' &&
+    (FLAG_LINE_STYLES_ORDER as string[]).includes(val)
+    ? (val as FlagLineStyle)
+    : fallback;
 }
 
 export function mergeLoadedSettings(raw: any): FlagProSettings {
@@ -43,6 +109,10 @@ export function mergeLoadedSettings(raw: any): FlagProSettings {
         mergedTimeframes[tf] = {
           ...mergedTimeframes[tf],
           ...raw.timeframes[tf],
+          lineStyle: normalizeLineStyle(
+            raw.timeframes[tf].lineStyle,
+            mergedTimeframes[tf].lineStyle
+          ),
           visibleRoles: {
             ...ALL_ROLES_VISIBLE,
             ...(raw.timeframes[tf].visibleRoles || {}),
@@ -53,9 +123,16 @@ export function mergeLoadedSettings(raw: any): FlagProSettings {
       }
     }
   }
+  const base: Record<string, unknown> = {};
+  for (const key of VALID_SETTING_KEYS) {
+    if (key in raw && raw[key] !== undefined) {
+      base[key] = raw[key];
+    }
+  }
   return {
     ...DEFAULT_FLAGPRO_SETTINGS,
-    ...raw,
+    ...(base as Partial<FlagProSettings>),
+    exitModel: normalizeExitModel(raw.exitModel, DEFAULT_FLAGPRO_SETTINGS.exitModel),
     zigzag: {
       ...DEFAULT_FLAGPRO_SETTINGS.zigzag,
       ...(raw.zigzag || {}),
@@ -87,6 +164,7 @@ function loadInitialSettings(): FlagProSettings {
     if (!raw) {
       localStorage.setItem(LS_SWING3_MIGRATED_KEY, '1');
       localStorage.setItem(LS_ULTRACLEAN_MIGRATED_KEY, '1');
+      localStorage.setItem(LS_ALL_TF_IP_MOUTH_MIGRATED_KEY, '1');
       return structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
     }
     const merged = mergeLoadedSettings(JSON.parse(raw));
@@ -110,8 +188,33 @@ function loadInitialSettings(): FlagProSettings {
       localStorage.setItem(LS_ULTRACLEAN_MIGRATED_KEY, '1');
       migrated = true;
     }
+    if (!localStorage.getItem(LS_ALL_TF_IP_MOUTH_MIGRATED_KEY)) {
+      for (const tf of ['1W', '1D', '4h', '1h', '15m', '5m'] as const) {
+        merged.timeframes[tf].useAsIndepPivot = true;
+        merged.timeframes[tf].showMouth = true;
+      }
+      merged.timeframes['1m'].useAsIndepPivot = false;
+      merged.timeframes['1m'].showMouth = false;
+      localStorage.setItem(LS_ALL_TF_IP_MOUTH_MIGRATED_KEY, '1');
+      migrated = true;
+    }
     if (migrated) {
       localStorage.setItem(LS_FLAGPRO_KEY, JSON.stringify(merged));
+    }
+    const pending = readPendingChartSettingsCommand();
+    if (pending && pending.appliedAtMs > readLastAppliedCmdTs()) {
+      const cleanPatch = sanitizeExternalSettingsPatch(pending.settingsPatch);
+      const hydrated = mergeLoadedSettings({
+        ...merged,
+        ...cleanPatch,
+        zigzag: { ...merged.zigzag, ...(cleanPatch.zigzag || {}) },
+        timeframes: cleanPatch.timeframes
+          ? { ...merged.timeframes, ...cleanPatch.timeframes }
+          : merged.timeframes,
+      });
+      localStorage.setItem(LS_FLAGPRO_KEY, JSON.stringify(hydrated));
+      writeLastAppliedCmdTs(pending.appliedAtMs);
+      return hydrated;
     }
     return merged;
   } catch {
@@ -134,7 +237,11 @@ interface FlagProStoreState {
   isComputingByPane: Record<string, boolean>;
 
   updateSettings: (patch: Partial<FlagProSettings>) => void;
-  applyExternalSettingsPatch: (patch: Partial<FlagProSettings>) => void;
+  applyExternalSettingsPatch: (
+    patch: Partial<FlagProSettings>,
+    cmdTs?: number
+  ) => void;
+  hydratePendingExternalSettingsPatch: () => boolean;
   updateZigZag: (patch: Partial<ZigZagEngineConfig>) => void;
   updateTimeframe: (
     tf: FlagProTimeframe,
@@ -167,13 +274,17 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
       ...patch,
     };
     persistSettings(next);
-    set({ settings: next });
+    advanceLastAppliedCmdTs();
+    set((st) => ({
+      settings: next,
+      focusedBoxId: patch.zoneLock !== undefined ? null : st.focusedBoxId,
+    }));
   },
 
-  applyExternalSettingsPatch: (incoming) => {
+  applyExternalSettingsPatch: (incoming, cmdTs) => {
     const cur = get().settings;
     // The apply mode is the chart owner's choice in the FlagPro panel; a patch from the dashboard never sets it
-    const { zoneLockApplyMode: _ignored, ...patch } = incoming;
+    const patch = sanitizeExternalSettingsPatch(incoming);
     const next = mergeLoadedSettings({
       ...cur,
       ...patch,
@@ -183,7 +294,20 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
         : cur.timeframes,
     });
     persistSettings(next);
-    set({ settings: next });
+    advanceLastAppliedCmdTs(cmdTs);
+    set((st) => ({
+      settings: next,
+      focusedBoxId: patch.zoneLock !== undefined ? null : st.focusedBoxId,
+    }));
+  },
+
+  hydratePendingExternalSettingsPatch: () => {
+    const pending = readPendingChartSettingsCommand();
+    if (!pending) return false;
+    const lastApplied = readLastAppliedCmdTs();
+    if (pending.appliedAtMs <= lastApplied) return false;
+    get().applyExternalSettingsPatch(pending.settingsPatch, pending.appliedAtMs);
+    return true;
   },
 
   updateZigZag: (patch) => {
@@ -196,6 +320,7 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
       },
     };
     persistSettings(next);
+    advanceLastAppliedCmdTs();
     set({ settings: next });
   },
 
@@ -213,6 +338,7 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
       },
     };
     persistSettings(next);
+    advanceLastAppliedCmdTs();
     set({ settings: next });
   },
 
@@ -233,6 +359,7 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
       },
     };
     persistSettings(next);
+    advanceLastAppliedCmdTs();
     set({ settings: next });
   },
 
@@ -243,12 +370,14 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
       boxesVisible: !cur.boxesVisible,
     };
     persistSettings(next);
+    advanceLastAppliedCmdTs();
     set({ settings: next });
   },
 
   resetToDefaults: () => {
     const fresh = structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
     persistSettings(fresh);
+    advanceLastAppliedCmdTs();
     set({ settings: fresh, focusedBoxId: null });
   },
 

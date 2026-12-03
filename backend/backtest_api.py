@@ -14,7 +14,8 @@ backtest_router = APIRouter(prefix="/api/backtest", tags=["backtest"])
 
 DEFAULT_CANDLE_LIMIT = 50_000
 MAX_CANDLE_LIMIT = 100_000
-MAX_IMPORT_DAYS = 3 * 365 + 1  # largest allowed end - start, in days (about 3 years)
+MAX_IMPORT_DAYS = 3 * 365 + 1  # online downloads (dukascopy/yahoo) limited to 3 years per job
+MAX_LOCAL_IMPORT_DAYS = 25 * 365 + 7  # local MT5 .hcc + terminal history supports multi-decade archives
 HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
 MAX_INSPECT_SPAN_MS = 14 * DAY_MS
@@ -77,7 +78,10 @@ def start_import(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Invalid date, expected YYYY-MM-DD.")
     if end_d < start_d:
         raise HTTPException(status_code=400, detail="end_date must not be before start_date.")
-    if (end_d - start_d).days > MAX_IMPORT_DAYS:
+    max_days = MAX_LOCAL_IMPORT_DAYS if source == "local_hcc" else MAX_IMPORT_DAYS
+    if (end_d - start_d).days > max_days:
+        if source == "local_hcc":
+            raise HTTPException(status_code=400, detail="Local MT5 import range is limited to 25 years.")
         raise HTTPException(status_code=400, detail="Import range is limited to 3 years; choose a shorter range.")
     return _get_import_service().start(
         symbol, start_date, end_date, source=source, proxy_url=str(payload.get("proxy_url") or "")
