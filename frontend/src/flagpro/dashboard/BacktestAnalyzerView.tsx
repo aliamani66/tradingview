@@ -39,6 +39,7 @@ import {
 } from './backtestAnalyzer';
 import { EquityCurveCanvas } from './EquityCurveCanvas';
 import {
+  commitRiskField,
   DEFAULT_RISK_THRESHOLDS,
   RISK_CLASS_LABELS_FA,
   RiskThresholds,
@@ -180,8 +181,17 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     saveAnalyzerRules({ excludeH4Plus, minSample, autoRunSmart, preferredGoal, risk: clean });
   };
 
-  const updateRiskField = (field: keyof RiskThresholds, value: number) => {
-    saveRiskThresholds({ ...riskThresholds, [field]: value });
+  // A limit box keeps what is being typed here; it is committed (sanitized, saved, search rerun) once, on blur or Enter.
+  const [riskDrafts, setRiskDrafts] = useState<Partial<Record<keyof RiskThresholds, string>>>({});
+  const commitRiskDraft = (field: keyof RiskThresholds) => {
+    const draft = riskDrafts[field];
+    if (draft === undefined) return;
+    setRiskDrafts((prev) => {
+      const { [field]: _gone, ...rest } = prev;
+      return rest;
+    });
+    const next = commitRiskField(riskThresholds, field, draft);
+    if (next !== riskThresholds) saveRiskThresholds(next);
   };
   const [enabledHours, setEnabledHours] = useState<Set<number>>(
     () => new Set(activeFilter?.allowedHours ?? Array.from({ length: 24 }, (_, i) => i))
@@ -233,6 +243,8 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       topNPerCategory: 20,
     });
     setCategories(next);
+    // Ranks restart with every new search, so an old selection could now point at a different strategy.
+    setSelectedStrategy(null);
     // Keep the open tab while it still has rows; otherwise move to the first tab that does.
     setActiveCategory((prev) => (prev && next[prev].length > 0 ? prev : pickDefaultCategory(next)));
   }, [moneyCfg.startingBalance, moneyCfg.lotSize, moneyCfg.pipValuePerStdLot, moneyCfg.commissionPerLot, excludeH4Plus, minSample, maxEqDdCapPct, riskThresholds, effectiveRawSetups]);
@@ -640,8 +652,12 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                       type="number"
                       min={0}
                       step={step}
-                      value={riskThresholds[key]}
-                      onChange={(e) => updateRiskField(key, Number(e.target.value))}
+                      value={riskDrafts[key] ?? String(riskThresholds[key])}
+                      onChange={(e) => setRiskDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
+                      onBlur={() => commitRiskDraft(key)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitRiskDraft(key);
+                      }}
                       dir="ltr"
                       className="fp-input fp-num w-14 px-1 py-0.5 text-center text-amber-300 font-bold"
                     />
@@ -651,7 +667,10 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
             ))}
             <button
               type="button"
-              onClick={() => saveRiskThresholds({ ...DEFAULT_RISK_THRESHOLDS })}
+              onClick={() => {
+                setRiskDrafts({});
+                saveRiskThresholds({ ...DEFAULT_RISK_THRESHOLDS });
+              }}
               className="px-2.5 py-1 rounded-lg bg-[#111a2e] hover:bg-slate-800 border border-slate-700/70 text-slate-200 cursor-pointer"
             >
               برگشت به پیش‌فرض

@@ -48,6 +48,14 @@ type SortKey =
   | 'first'
   | 'last';
 
+// The value a column sorts by. A zone with no active week shows "—" in the weekly columns, so it sorts last there.
+export function zoneSortValue(r: NodeTypeRow, sortKey: SortKey): string | number | null {
+  if (sortKey === 'first') return r.first?.winRate ?? null;
+  if (sortKey === 'last') return r.last?.winRate ?? null;
+  if ((sortKey === 'profitableWeeksPct' || sortKey === 'worstWeekMoney') && r.activeWeeks === 0) return null;
+  return r[sortKey] as string | number | null;
+}
+
 const RISK_BADGE_CLASS: Record<'low' | 'medium' | 'high', string> = {
   low: 'fp-badge-profit',
   medium: 'fp-badge-warn',
@@ -158,13 +166,8 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
     });
 
     return [...filtered].sort((a, b) => {
-      const getNumOrStr = (r: NodeTypeRow): string | number | null => {
-        if (sortKey === 'first') return r.first?.winRate ?? null;
-        if (sortKey === 'last') return r.last?.winRate ?? null;
-        return r[sortKey] as string | number | null;
-      };
-      const av = getNumOrStr(a);
-      const bv = getNumOrStr(b);
+      const av = zoneSortValue(a, sortKey);
+      const bv = zoneSortValue(b, sortKey);
       if (av === bv) return b.total - a.total || a.key.localeCompare(b.key);
       if (av === null) return 1;
       if (bv === null) return -1;

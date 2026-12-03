@@ -261,6 +261,69 @@ describe('extractStrategyCategories', () => {
     }
   });
 
+  it('lists are ordered by their own rule', () => {
+    const c = run(steadyAndLumpy());
+    const pctDesc = (list: OptimizerProfile[]) => {
+      for (let i = 1; i < list.length; i++) {
+        const a = list[i - 1].profitableWeeksPct;
+        const b = list[i].profitableWeeksPct;
+        if (b === null) continue;
+        expect(a === null ? -1 : a).toBeGreaterThanOrEqual(b);
+      }
+    };
+    const oosFirst = (list: OptimizerProfile[]) => {
+      const flags = list.map((p) => (p.oosConsistent ? 1 : 0));
+      expect(flags).toEqual([...flags].sort((x, y) => y - x));
+    };
+    expect(c.low.length).toBeGreaterThanOrEqual(2);
+    oosFirst(c.low);
+    for (const oos of [true, false]) pctDesc(c.low.filter((p) => p.oosConsistent === oos));
+    oosFirst(c.medium);
+    for (let i = 1; i < c.high.length; i++) {
+      expect(c.high[i - 1].netProfit).toBeGreaterThanOrEqual(c.high[i].netProfit);
+    }
+  });
+
+  it('topNPerCategory 1 gives one row with rank 1 per non-empty list', () => {
+    const c = run(steadyAndLumpy(), { topNPerCategory: 1 });
+    for (const list of [c.low, c.medium, c.high, c.topProfit]) {
+      if (list.length === 0) continue;
+      expect(list.length).toBe(1);
+      expect(list[0].rank).toBe(1);
+    }
+    expect(c.low.length).toBe(1);
+  });
+
+  it('quota proof: a steady small zone among 40 bigger zones is found as low risk', () => {
+    // 40 bigger zones (win, loss, win, loss) compete with one steady small zone (one small win a week).
+    // Not provable against the old function: extractTopStrategies still returns this zone (index 18 of 20) in every
+    // fixture tried, so only the new guarantee is asserted.
+    const setups: SimulatedTradeSetup[] = [];
+    const mkKey = (tf: 'M1' | 'M5' | 'M15', k: number) => `${tf} Zone${k} BU`;
+    for (let k = 0; k < 40; k++) {
+      const tf = (['M1', 'M5', 'M15'] as const)[k % 3];
+      for (let w = 0; w < 8; w++) {
+        [4, 0, 4, 0].forEach((hit, d) => {
+          const entry = WEEK1_MS + (w * 7 + d) * DAY_MS + (1 + (k % 20)) * 3_600_000 + k * 60_000;
+          setups.push(
+            makeSetup({ id: `big_${k}_${w}_${d}`, tfTag: tf, nodeTypeKey: mkKey(tf, k), entryTimeMs: entry, slModes: allModes(entry, hit, true) })
+          );
+        });
+      }
+    }
+    for (let w = 0; w < 8; w++) {
+      for (let d = 0; d < 1; d++) {
+        const entry = WEEK1_MS + (w * 7 + d) * DAY_MS + 22 * 3_600_000;
+        setups.push(
+          makeSetup({ id: `small_${w}_${d}`, tfTag: 'M5', nodeTypeKey: 'M5 Small BU', entryTimeMs: entry, slModes: allModes(entry, 1, true) })
+        );
+      }
+    }
+    const c = run(setups);
+    const newHasSmall = c.low.some((p) => p.selectedZoneKeys.length === 1 && p.selectedZoneKeys[0] === 'M5 Small BU');
+    expect(newHasSmall).toBe(true);
+  });
+
   it('empty input', () => {
     expect(run([])).toEqual({ low: [], medium: [], high: [], topProfit: [], totalWeeks: 0 });
   });
@@ -327,6 +390,15 @@ describe('sortCategoryProfiles', () => {
     const list = [3, 1, 2].map((r) => prof({ rank: r }));
     expect(sortCategoryProfiles(list, 'category_default').map((p) => p.rank)).toEqual([1, 2, 3]);
     expect(list.map((p) => p.rank)).toEqual([3, 1, 2]);
+  });
+  it('composite: stable in the last 30% first, then score, then rank', () => {
+    const list = [
+      prof({ rank: 1, compositeScore: 90, oosConsistent: false }),
+      prof({ rank: 2, compositeScore: 50, oosConsistent: true }),
+      prof({ rank: 3, compositeScore: 70, oosConsistent: true }),
+      prof({ rank: 4, compositeScore: 70, oosConsistent: true }),
+    ];
+    expect(sortCategoryProfiles(list, 'composite').map((p) => p.rank)).toEqual([3, 4, 2, 1]);
   });
   it('net_profit still orders by net profit desc', () => {
     const list = [5, 20, 10].map((n, i) => prof({ rank: i + 1, netProfit: n }));

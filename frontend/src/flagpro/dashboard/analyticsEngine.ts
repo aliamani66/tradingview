@@ -1329,7 +1329,10 @@ export interface WeeklyStats {
   profitableWeeksPct: number | null;
 }
 
-/** Weekly statistics over closed trades; a trade belongs to the week of its entry time. */
+/**
+ * Weekly statistics over closed trades; a trade belongs to the week of its entry time.
+ * The range only sets `totalWeeks`; trades are not filtered by it.
+ */
 export function computeWeeklyStats(
   trades: EvaluatedMoneyTrade[],
   rangeFromMs: number,

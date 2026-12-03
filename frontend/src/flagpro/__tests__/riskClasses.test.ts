@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   classifyRisk,
+  commitRiskField,
   DEFAULT_RISK_THRESHOLDS,
   sanitizeRiskThresholds,
 } from '../dashboard/riskClasses';
@@ -111,5 +112,23 @@ describe('risk thresholds in analyzer rules storage', () => {
     const rules = loadAnalyzerRules();
     saveAnalyzerRules({ ...rules, risk: { ...DEFAULT_RISK_THRESHOLDS, lowMinWinRate: 65 } });
     expect(loadAnalyzerRules().risk.lowMinWinRate).toBe(65);
+  });
+});
+
+describe('commitRiskField', () => {
+  it('keeps the same object for an empty or non-numeric draft', () => {
+    expect(commitRiskField(T, 'lowMinWinRate', '')).toBe(T);
+    expect(commitRiskField(T, 'lowMinWinRate', '   ')).toBe(T);
+    expect(commitRiskField(T, 'lowMinWinRate', 'abc')).toBe(T);
+  });
+  it('commits a raised low limit without touching the medium limit', () => {
+    const r = commitRiskField(T, 'lowMinWinRate', '70');
+    expect(r.lowMinWinRate).toBe(70);
+    expect(r.medMinWinRate).toBe(50);
+  });
+  it('still pulls the medium limit down on a real commit', () => {
+    const r = commitRiskField(T, 'lowMinWinRate', '40');
+    expect(r.lowMinWinRate).toBe(40);
+    expect(r.medMinWinRate).toBe(40);
   });
 });

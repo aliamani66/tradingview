@@ -1741,7 +1741,13 @@ export function sortCategoryProfiles(
   const out = [...list];
   switch (sortBy) {
     case 'composite':
-      return out.sort((a, b) => b.compositeScore - a.compositeScore || byRank(a, b));
+      // O-02: strategies that stayed profitable in the last 30% come first.
+      return out.sort(
+        (a, b) =>
+          Number(!!b.oosConsistent) - Number(!!a.oosConsistent) ||
+          b.compositeScore - a.compositeScore ||
+          byRank(a, b)
+      );
     case 'net_profit':
       return out.sort((a, b) => b.netProfit - a.netProfit || b.compositeScore - a.compositeScore);
     case 'return_to_dd':

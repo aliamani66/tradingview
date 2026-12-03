@@ -526,6 +526,15 @@ describe('dashboardNodeTypes — weekly fields, zone drawdown and risk class', (
     expect(med.riskClass).toBe('medium');
   });
 
+  it('a zone that lost money overall gets no risk class', () => {
+    // 6 small wins, 2 big losses: win rate 75%, 8 active weeks, drawdown 8, net -2
+    const trades = [1, 1, -4, 1, 1, -4, 1, 1].map((n, i) => mk(`l${i}`, 'L', i + 1, n));
+    const [row] = buildNodeTypeTable(trades, { minSample: 30, startingBalance: 100 });
+    expect([row.winRate, row.activeWeeks, row.netMoney]).toEqual([75, 8, -2]);
+    expect(row.zoneDdPct).not.toBeNull();
+    expect(row.riskClass).toBeNull();
+  });
+
   it('no starting balance', () => {
     const [row] = buildNodeTypeTable(lowRiskZone(), { minSample: 30 });
     expect(row.zoneDdPct).toBeNull();

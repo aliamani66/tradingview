@@ -56,6 +56,19 @@ export function sanitizeRiskThresholds(
   };
 }
 
+// Decides what a typed draft does to the limits. An empty or non-numeric draft changes nothing
+// (the same object comes back); a number goes through sanitizeRiskThresholds like any other edit.
+export function commitRiskField(
+  current: RiskThresholds,
+  field: keyof RiskThresholds,
+  draft: string
+): RiskThresholds {
+  if (draft.trim() === '') return current;
+  const n = Number(draft);
+  if (!Number.isFinite(n)) return current;
+  return sanitizeRiskThresholds({ ...current, [field]: n });
+}
+
 // Limits are inclusive. A strategy that wiped the account is always high risk.
 export function classifyRisk(
   m: { winRate: number; maxDdPct: number; activeWeeks: number; accountWiped?: boolean },

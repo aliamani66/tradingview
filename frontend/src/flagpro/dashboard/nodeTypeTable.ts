@@ -423,7 +423,8 @@ export function buildNodeTypeTable(
       zoneDdPct = Number(((maxDrop / base) * 100).toFixed(1));
     }
     const riskClass: RiskClass | null =
-      zoneDdPct === null
+      // A zone that lost money overall never gets a badge: the analyzer never shows a losing strategy either.
+      zoneDdPct === null || acc.netMoney <= 0
         ? null
         : classifyRisk(
             { winRate: winRate ?? 0, maxDdPct: zoneDdPct, activeWeeks: weekly.activeWeeks },
