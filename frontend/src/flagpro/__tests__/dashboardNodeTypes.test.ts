@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildPatternKingsLeaderboard,
+  computePortfolioSimulation,
+  DashboardMoneyConfig,
   EvaluatedMoneyTrade,
 } from '../dashboard/analyticsEngine';
 import { DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
 import {
+  extractStrategyCategories,
   MARKET_SESSION_PRESETS,
   utcHourToIranLabel,
 } from '../dashboard/backtestAnalyzer';
@@ -115,6 +118,99 @@ function makeEvalTrade(opts: TradeFixtureOpts): EvaluatedMoneyTrade {
     isWin: effectiveR > 0 || netMoney > 0,
     hitTP: effectiveR > 0 ? 2 : 0,
     outcomeLabel: isOpen ? 'Open_Trade' : effectiveR > 0 ? 'Win_1:2' : 'Loss_SL',
+  };
+}
+
+const ZONE_MONEY_CFG: DashboardMoneyConfig = {
+  startingBalance: 100,
+  lotSize: 0.04,
+  pipValuePerStdLot: 10,
+  commissionPerLot: 0,
+  exitModel: 'scale_out_be',
+  slModeOverride: 'atr_buffer',
+};
+
+/** A setup with consistent outcomes on every stop mode: hit 0 = stop loss (or open), hit 1/2 = TP1/TP2. */
+function makeZoneSetup(o: {
+  id: string;
+  key: string;
+  entryTimeMs: number;
+  hit: number;
+  open: boolean;
+  maeR: number;
+}): SimulatedTradeSetup {
+  const closed = !o.open;
+  const exitTimeMs = closed ? o.entryTimeMs + 300_000 : 0;
+  const scaleOutAvgR = o.hit === 2 ? 1.25 : o.hit === 1 ? 0.25 : closed ? -1 : 0;
+  const mode = (m: StopLossMode): SingleSlModeOutcome => ({
+    mode: m,
+    slPrice: 1990,
+    riskPrice: 1,
+    riskPips: 10,
+    hitTP: o.hit,
+    isClosed: closed,
+    exitTimeMs,
+    exitPrice: o.hit > 0 ? 2020 : 1990,
+    standardR: closed && o.hit === 0 ? -1 : 0,
+    scaleOutHitTP: o.hit,
+    scaleOutAvgR,
+    outcomeLabel: o.hit > 0 ? `Win_1:${o.hit}` : closed ? 'Loss_SL' : 'Open_Trade',
+    maeR: o.maeR,
+    scaleOutClosed: closed,
+    scaleOutExitTimeMs: exitTimeMs,
+    scaleOutMaeR: o.maeR,
+    beOnlyHitTP: o.hit,
+    beOnlyClosed: closed,
+    beOnlyExitTimeMs: exitTimeMs,
+    beOnlyMaeR: o.maeR,
+    tpTimes: [o.hit >= 1 ? exitTimeMs : 0, o.hit >= 2 ? exitTimeMs : 0, 0, 0],
+    maeBeforeTp: [0, 0, 0, 0],
+    stoppedOut: closed && o.hit === 0,
+  });
+  return {
+    id: o.id,
+    boxId: `box_${o.id}`,
+    boxName: `Box ${o.id}`,
+    roleTag: 'Origin-BU',
+    conciseRole: 'Origin-BU',
+    originSourceTfTag: 'H4',
+    tf: '5m',
+    tfTag: 'M5',
+    isBuy: true,
+    boxStartTimeMs: o.entryTimeMs - 600_000,
+    confirmTimeMs: o.entryTimeMs - 300_000,
+    entryTimeMs: o.entryTimeMs,
+    waitBarsToEntry: 1,
+    entryPrice: 2000,
+    slPrice: 1990,
+    risk: 1,
+    riskPips: 10,
+    spreadPips: 1,
+    tp1: 2010,
+    tp2: 2020,
+    tp3: 2030,
+    tp4: 2040,
+    tp1TimeMs: o.hit >= 1 ? exitTimeMs : 0,
+    tp2TimeMs: o.hit >= 2 ? exitTimeMs : 0,
+    tp3TimeMs: 0,
+    tp4TimeMs: 0,
+    hitTP: o.hit,
+    isClosed: closed,
+    exitTimeMs,
+    realizedR: closed && o.hit === 0 ? -1 : 0,
+    scaleOutAvgR,
+    smartScore: 80,
+    isGoldenKing: false,
+    rejectedByChartFilter: null,
+    passesRoleFilter: true,
+    nodeTypeKey: o.key,
+    slModes: {
+      fixed_pips: mode('fixed_pips'),
+      atr_buffer: mode('atr_buffer'),
+      pure_atr: mode('pure_atr'),
+      box_percent: mode('box_percent'),
+    },
+    color: '#38bdf8',
   };
 }
 
@@ -302,17 +398,20 @@ describe('dashboardNodeTypes — nodeTypeTable & leaderboard key', () => {
     buildNodeTypeTable(trades.slice(0, 40), {
       minSample: 30,
       splitAtMs: 1_700_000_500_000,
+      moneyCfg: ZONE_MONEY_CFG,
     });
 
     const t0 = performance.now();
+    // With the money config the zone drawdown (one simulator run per zone, M-05) is part of the time.
     const rows = buildNodeTypeTable(trades, {
       minSample: 30,
       splitAtMs: 1_700_800_000_000,
+      moneyCfg: ZONE_MONEY_CFG,
     });
     const elapsedMs = performance.now() - t0;
 
     expect(rows).toHaveLength(keys.length);
-    expect(elapsedMs).toBeLessThan(200);
+    expect(elapsedMs, `measured ${elapsedMs.toFixed(1)} ms`).toBeLessThan(200);
   });
 
   it('groups by role_family and tf_role_family and filters by tf', () => {
@@ -501,41 +600,47 @@ describe('dashboardNodeTypes — weekly fields, zone drawdown and risk class', (
     expect([y.activeWeeks, y.totalWeeks]).toEqual([1, 6]);
   });
 
-  it('zone drawdown', () => {
-    const seq = (key: string, nets: number[]) => nets.map((n, i) => mk(`${key}${i}`, key, i + 1, n));
-    const rows = buildNodeTypeTable(
-      [...seq('A', [4, -4, -4, 4, -4]), ...seq('B', [-4, -4, 4])],
-      { minSample: 30, startingBalance: 100 }
-    );
-    expect(rowOf(rows, 'A').zoneDdPct).toBe(8);
-    expect(rowOf(rows, 'B').zoneDdPct).toBe(8);
+  // Real setups evaluated by the simulator: riskPips 10 x pip value 10 x lot 0.04 = 4 money per R.
+  // Under scale_out_be a TP2 win is +1.25R = +5 (MAE 0.2R = 0.8), a TP1 win +0.25R = +1, a loss -1R = -4 (MAE 1R).
+  const zoneSetup = (id: string, key: string, week: number, hit: number, open = false, maeR = 0.2, hours = 10) =>
+    makeZoneSetup({ id, key, entryTimeMs: inWeek(week, hours), hit, open, maeR });
+  const evalWith = (setups: SimulatedTradeSetup[]) =>
+    computePortfolioSimulation(setups, ZONE_MONEY_CFG).evaluatedTrades;
+
+  it('zone drawdown is the floating drawdown of the zone alone', () => {
+    // Zone B by hand: loss entry 100-4=96 (4%), loss entry 96-4=92 (8%), win entry 92-0.8=91.2 -> 8.8%.
+    const a = [2, 0, 0, 2, 0].map((h, i) => zoneSetup(`a${i}`, 'A', i + 1, h));
+    const b = [0, 0, 2].map((h, i) => zoneSetup(`b${i}`, 'B', i + 1, h));
+    const rows = buildNodeTypeTable(evalWith([...a, ...b]), { minSample: 30, moneyCfg: ZONE_MONEY_CFG });
+    expect(rowOf(rows, 'B').zoneDdPct).toBe(8.8);
+    expect(rowOf(rows, 'A').zoneDdPct).toBe(computePortfolioSimulation(a, ZONE_MONEY_CFG).kpis.maxEquityDdPct);
   });
 
-  // 8 weeks, 6 wins and 2 losses (win rate 75), worst drop 4 -> 4% of 100
+  // 8 weeks, 6 wins and 2 losses (win rate 75). Worst floating fall: win entry after a loss, 105 -> 100.2 = 4.6%.
   const lowRiskZone = () =>
-    [4, -4, 4, 4, -4, 4, 4, 4].map((n, i) => mk(`z${i}`, 'Z', i + 1, n));
+    evalWith([2, 0, 2, 2, 0, 2, 2, 2].map((h, i) => zoneSetup(`z${i}`, 'Z', i + 1, h)));
 
   it('risk class of a zone', () => {
-    const [low] = buildNodeTypeTable(lowRiskZone(), { minSample: 30, startingBalance: 100 });
-    expect([low.activeWeeks, low.winRate, low.zoneDdPct, low.riskClass]).toEqual([8, 75, 4, 'low']);
+    const [low] = buildNodeTypeTable(lowRiskZone(), { minSample: 30, moneyCfg: ZONE_MONEY_CFG });
+    expect([low.activeWeeks, low.winRate, low.zoneDdPct, low.riskClass]).toEqual([8, 75, 4.6, 'low']);
     const [med] = buildNodeTypeTable(lowRiskZone(), {
       minSample: 30,
-      startingBalance: 100,
+      moneyCfg: ZONE_MONEY_CFG,
       riskThresholds: { ...DEFAULT_RISK_THRESHOLDS, lowMaxEquityDdPct: 3 },
     });
     expect(med.riskClass).toBe('medium');
   });
 
   it('a zone that lost money overall gets no risk class', () => {
-    // 6 small wins, 2 big losses: win rate 75%, 8 active weeks, drawdown 8, net -2
-    const trades = [1, 1, -4, 1, 1, -4, 1, 1].map((n, i) => mk(`l${i}`, 'L', i + 1, n));
-    const [row] = buildNodeTypeTable(trades, { minSample: 30, startingBalance: 100 });
+    // 6 TP1 wins (+1), 2 losses (-4): win rate 75%, 8 active weeks, net -2
+    const trades = evalWith([1, 1, 0, 1, 1, 0, 1, 1].map((h, i) => zoneSetup(`l${i}`, 'L', i + 1, h)));
+    const [row] = buildNodeTypeTable(trades, { minSample: 30, moneyCfg: ZONE_MONEY_CFG });
     expect([row.winRate, row.activeWeeks, row.netMoney]).toEqual([75, 8, -2]);
     expect(row.zoneDdPct).not.toBeNull();
     expect(row.riskClass).toBeNull();
   });
 
-  it('no starting balance', () => {
+  it('no money config', () => {
     const [row] = buildNodeTypeTable(lowRiskZone(), { minSample: 30 });
     expect(row.zoneDdPct).toBeNull();
     expect(row.riskClass).toBeNull();
@@ -543,10 +648,58 @@ describe('dashboardNodeTypes — weekly fields, zone drawdown and risk class', (
     expect(row.profitableWeeks).toBe(6);
   });
 
+  it('M-05: an open trade deep in loss counts in the zone drawdown, as in the simulator', () => {
+    // The open trade (MAE 0.95R = 3.8) stays open to the end, so every later loss stacks on it.
+    const setups = [
+      zoneSetup('o', 'Z', 1, 0, true, 0.95),
+      ...[2, 0, 2, 2, 2, 0, 2, 2].map((h, i) => zoneSetup(`z${i}`, 'Z', i + 1, h)),
+    ];
+    const sim = computePortfolioSimulation(setups, ZONE_MONEY_CFG);
+    const [row] = buildNodeTypeTable(sim.evaluatedTrades, { minSample: 1, moneyCfg: ZONE_MONEY_CFG });
+    expect(row.open).toBe(1);
+    expect(sim.kpis.maxEquityDdPct).toBeGreaterThan(5); // closed trades alone fall only 4%
+    expect(row.zoneDdPct).toBe(sim.kpis.maxEquityDdPct);
+  });
+
+  it('M-05: the zone risk badge equals the smart analyzer badge for the same single-zone strategy', () => {
+    const setups = [
+      zoneSetup('o', 'M5 Origin(H4) BU', 1, 0, true, 0.95, 9),
+      // 6 weeks of win, win, loss, win at 10..13 UTC
+      ...Array.from({ length: 24 }, (_, i) =>
+        zoneSetup(`z${i}`, 'M5 Origin(H4) BU', Math.floor(i / 4) + 1, i % 4 === 2 ? 0 : 2, false, 0.2, 10 + (i % 4))
+      ),
+    ];
+    const cats = extractStrategyCategories({
+      rawSetups: setups,
+      moneyCfg: ZONE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+      riskThresholds: DEFAULT_RISK_THRESHOLDS,
+      topNPerCategory: 1000,
+    });
+    // The scale-out strategy that keeps every trade of the zone (its session covers all entry hours 9..13).
+    // The search keeps only its best candidates, so take whichever stop mode it kept; the table then uses that one.
+    const profile = [...cats.low, ...cats.medium, ...cats.high].find(
+      (p) => p.exitModel === 'scale_out_be' && [9, 10, 11, 12, 13].every((h) => p.allowedHours.includes(h))
+    );
+    expect(profile).toBeDefined();
+    const cfg: DashboardMoneyConfig = { ...ZONE_MONEY_CFG, slModeOverride: profile!.slMode };
+    const trades = computePortfolioSimulation(setups, cfg).evaluatedTrades;
+    const [row] = buildNodeTypeTable(trades, {
+      minSample: 1,
+      slMode: profile!.slMode,
+      moneyCfg: cfg,
+      riskThresholds: DEFAULT_RISK_THRESHOLDS,
+    });
+    expect(row.zoneDdPct).toBe(profile!.maxEquityDdPct);
+    expect(row.riskClass).toBe(profile!.riskClass);
+    expect(row.riskClass).toBe('medium'); // closed trades alone would say low
+  });
+
   it('only open trades', () => {
     const [row] = buildNodeTypeTable(
       [mk('o1', 'O', 1, 4, { isOpen: true }), mk('o2', 'O', 2, -4, { isOpen: true })],
-      { minSample: 30, startingBalance: 100 }
+      { minSample: 30, moneyCfg: ZONE_MONEY_CFG }
     );
     expect(row.activeWeeks).toBe(0);
     expect(row.profitableWeeksPct).toBeNull();

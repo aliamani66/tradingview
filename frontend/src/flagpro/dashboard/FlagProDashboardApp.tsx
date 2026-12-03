@@ -428,10 +428,10 @@ export const FlagProDashboardApp: React.FC = () => {
       minSample,
       splitAtMs: splitAt,
       slMode: moneyCfg.slModeOverride,
-      startingBalance: moneyCfg.startingBalance,
+      moneyCfg,
       riskThresholds,
     });
-  }, [tablePoolTrades, minSample, isRunSource, snapshot, moneyCfg.slModeOverride, moneyCfg.startingBalance, riskThresholds]);
+  }, [tablePoolTrades, minSample, isRunSource, snapshot, moneyCfg, riskThresholds]);
 
   const mouthDpRows = useMemo(
     () => buildMouthDpTable(tablePoolTrades),
@@ -751,7 +751,7 @@ export const FlagProDashboardApp: React.FC = () => {
             minSample={minSample}
             onChangeMinSample={setMinSample}
             slMode={moneyCfg.slModeOverride ?? slModeOverride}
-            startingBalance={moneyCfg.startingBalance}
+            moneyCfg={moneyCfg}
             riskThresholds={riskThresholds}
             kingsRows={kingsRows}
             pickedKingKeys={pickedKingKeys}

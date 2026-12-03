@@ -1,7 +1,7 @@
 import React from 'react';
 import { CheckSquare, Crown, Send } from 'lucide-react';
 import { StopLossMode } from '../types';
-import { EvaluatedMoneyTrade, PatternKingRow } from './analyticsEngine';
+import { DashboardMoneyConfig, EvaluatedMoneyTrade, PatternKingRow } from './analyticsEngine';
 import { MouthDpRow } from './mouthDpTable';
 import { MouthDpTableView } from './MouthDpTableView';
 import { NodeTypeRow, splitTimeMs } from './nodeTypeTable';
@@ -19,7 +19,7 @@ export interface DashboardKingsTabProps {
   minSample: number;
   onChangeMinSample: (n: number) => void;
   slMode: StopLossMode;
-  startingBalance: number;
+  moneyCfg: DashboardMoneyConfig;
   riskThresholds: RiskThresholds;
   kingsRows: PatternKingRow[];
   pickedKingKeys: string[];
@@ -69,7 +69,7 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
   minSample,
   onChangeMinSample,
   slMode,
-  startingBalance,
+  moneyCfg,
   riskThresholds,
   kingsRows,
   pickedKingKeys,
@@ -97,7 +97,7 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
           onMinSampleChange={onChangeMinSample}
           showSplits={hasSpan}
           slMode={slMode}
-          startingBalance={startingBalance}
+          moneyCfg={moneyCfg}
           riskThresholds={riskThresholds}
         />
         <MouthDpTableView rows={mouthDpRows} />

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart3, Clock } from 'lucide-react';
 import { StopLossMode } from '../types';
-import { EvaluatedMoneyTrade } from './analyticsEngine';
+import { DashboardMoneyConfig, EvaluatedMoneyTrade } from './analyticsEngine';
 import {
   buildNodeTypeTable,
   buildTimeframeSummary,
@@ -20,7 +20,8 @@ export interface NodeTypeTableViewProps {
   showSplits: boolean;
   currencySymbol?: string;
   slMode?: StopLossMode;
-  startingBalance: number;
+  /** The dashboard money config (`moneyCfg`): the zone drawdown is simulated with it. */
+  moneyCfg: DashboardMoneyConfig;
   riskThresholds: RiskThresholds;
 }
 
@@ -62,7 +63,8 @@ const RISK_BADGE_CLASS: Record<'low' | 'medium' | 'high', string> = {
   high: 'fp-badge-loss',
 };
 
-const RISK_BADGE_TITLE = 'افت این ناحیه به‌تنهایی، روی معامله‌های بسته';
+const RISK_BADGE_TITLE =
+  'بیشترین افت حساب اگر فقط همین ناحیه معامله شود، با ضرر شناور معامله‌های باز؛ همان عددی که بررسی هوشمند می‌سنجد';
 
 function formatWinRate(v: number | null): string {
   return v === null ? '—' : `${v.toFixed(1)}%`;
@@ -127,7 +129,7 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
   showSplits,
   currencySymbol = '$',
   slMode = 'atr_buffer',
-  startingBalance,
+  moneyCfg,
   riskThresholds,
 }) => {
   const [grouping, setGrouping] = useState<NodeGroupingMode>('tf_role_family');
@@ -150,10 +152,10 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
       grouping,
       tfFilter,
       slMode,
-      startingBalance,
+      moneyCfg,
       riskThresholds,
     });
-  }, [trades, rows, minSample, splitAtMs, grouping, tfFilter, slMode, startingBalance, riskThresholds]);
+  }, [trades, rows, minSample, splitAtMs, grouping, tfFilter, slMode, moneyCfg, riskThresholds]);
 
   const displayedRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

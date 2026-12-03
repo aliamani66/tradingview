@@ -3,6 +3,8 @@ import {
   EvaluatedMoneyTrade,
   EXIT_STRATEGY_MODELS,
   classifyOutcome,
+  computePortfolioSimulation,
+  DashboardMoneyConfig,
   ExitStrategyModel,
   resolveEffectiveRForExitModel,
   computeWeeklyStats,
@@ -106,6 +108,8 @@ interface NodeTypeAccumulator {
   maxMfeR: number;
   exitSumR: Float64Array;
   closedTrades: EvaluatedMoneyTrade[];
+  /** Setups of every trade of the zone (closed and open), for the zone drawdown. */
+  setups: SimulatedTradeSetup[];
   first: SplitAccumulator;
   last: SplitAccumulator;
 }
@@ -261,6 +265,19 @@ export function buildTimeframeSummary(
   );
 }
 
+// The order `searchStrategies` gives its pool (entry time, then id). Equal entry or exit times can
+// change a drawdown, so the zone drawdown must walk the trades in exactly this order.
+function compareLikeAnalyzer(a: SimulatedTradeSetup, b: SimulatedTradeSetup): number {
+  return a.entryTimeMs - b.entryTimeMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+function sortLikeAnalyzer(setups: SimulatedTradeSetup[]): SimulatedTradeSetup[] {
+  for (let i = 1; i < setups.length; i++) {
+    if (compareLikeAnalyzer(setups[i - 1], setups[i]) > 0) return setups.sort(compareLikeAnalyzer);
+  }
+  return setups;
+}
+
 export function buildNodeTypeTable(
   trades: EvaluatedMoneyTrade[],
   opts: {
@@ -269,7 +286,11 @@ export function buildNodeTypeTable(
     grouping?: NodeGroupingMode;
     tfFilter?: string;
     slMode?: StopLossMode;
-    startingBalance?: number;
+    /**
+     * The money config the trades were evaluated with. Without it there is no zone drawdown and no
+     * risk badge.
+     */
+    moneyCfg?: DashboardMoneyConfig;
     riskThresholds?: RiskThresholds;
   }
 ): NodeTypeRow[] {
@@ -317,9 +338,12 @@ export function buildNodeTypeTable(
         first: createSplitAcc(),
         last: createSplitAcc(),
         closedTrades: [],
+        setups: [],
       };
       map.set(key, acc);
     }
+
+    if (opts.moneyCfg) acc.setups.push(setup);
 
     if (isTradeStillOpen(t)) {
       acc.open += 1;
@@ -406,28 +430,27 @@ export function buildNodeTypeTable(
 
     const weekly = computeWeeklyStats(acc.closedTrades, rangeFromMs, rangeToMs);
 
+    // Zone drawdown = the floating drawdown the smart analyzer gives a strategy of this zone alone:
+    // the same simulator, money config, stop mode and exit model, over all its trades (open ones too).
     let zoneDdPct: number | null = null;
-    if (opts.startingBalance !== undefined && acc.closedTrades.length > 0) {
-      const ordered = acc.closedTrades
-        .slice()
-        .sort((a, b) => a.setup.entryTimeMs - b.setup.entryTimeMs);
-      let run = 0;
-      let peak = 0;
-      let maxDrop = 0;
-      for (const ct of ordered) {
-        run += ct.netMoney;
-        if (run > peak) peak = run;
-        if (peak - run > maxDrop) maxDrop = peak - run;
-      }
-      const base = Math.max(10, opts.startingBalance || 100);
-      zoneDdPct = Number(((maxDrop / base) * 100).toFixed(1));
+    if (opts.moneyCfg && acc.closedTrades.length > 0) {
+      zoneDdPct = computePortfolioSimulation(
+        sortLikeAnalyzer(acc.setups),
+        { ...opts.moneyCfg, slModeOverride: slMode },
+        { kpisOnly: true, alreadySorted: true }
+      ).kpis.maxEquityDdPct;
     }
     const riskClass: RiskClass | null =
       // A zone that lost money overall never gets a badge: the analyzer never shows a losing strategy either.
       zoneDdPct === null || acc.netMoney <= 0
         ? null
         : classifyRisk(
-            { winRate: winRate ?? 0, maxDdPct: zoneDdPct, activeWeeks: weekly.activeWeeks },
+            {
+              winRate: winRate ?? 0,
+              maxDdPct: zoneDdPct,
+              activeWeeks: weekly.activeWeeks,
+              accountWiped: zoneDdPct >= 100,
+            },
             opts.riskThresholds ?? DEFAULT_RISK_THRESHOLDS
           );
 
