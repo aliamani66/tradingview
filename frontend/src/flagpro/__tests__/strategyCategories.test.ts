@@ -9,7 +9,7 @@ import {
   sortCategoryProfiles,
   StrategyCategories,
 } from '../dashboard/backtestAnalyzer';
-import { DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
+import { classifyRisk, DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
 import {
   SimulatedTradeSetup,
   SingleSlModeOutcome,
@@ -374,6 +374,74 @@ describe('extractStrategyCategories', () => {
       expect(p.riskClass).toBeDefined();
       expect(p.totalWeeks).toBe(8);
     }
+  });
+
+  // M-04: extractTopStrategies used to ignore the user's risk limits (always the defaults).
+  describe('extractTopStrategies risk limits', () => {
+    const STRICT = {
+      lowMinWinRate: 99,
+      lowMaxEquityDdPct: 0.1,
+      lowMinActiveWeeks: 8,
+      medMinWinRate: 98,
+      medMaxEquityDdPct: 0.2,
+      medMinActiveWeeks: 8,
+    };
+    const topParams = () => ({
+      rawSetups: steadyAndLumpy(),
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+      topN: 50,
+    });
+
+    it('without limits the result is the same as with the defaults', () => {
+      expect(extractTopStrategies(topParams())).toEqual(
+        extractTopStrategies({ ...topParams(), riskThresholds: DEFAULT_RISK_THRESHOLDS })
+      );
+    });
+
+    it('riskClass of each profile follows the limits that were passed', () => {
+      const byDefault = extractTopStrategies(topParams());
+      expect(byDefault.some((p) => p.riskClass === 'low')).toBe(true);
+
+      const strict = extractTopStrategies({ ...topParams(), riskThresholds: STRICT });
+      expect(strict.length).toBeGreaterThan(0);
+      for (const p of strict) {
+        expect(p.riskClass).toBe(
+          classifyRisk(
+            {
+              winRate: p.winRate,
+              maxDdPct: p.maxEquityDdPct,
+              activeWeeks: p.activeWeeks ?? 0,
+              accountWiped: p.accountWiped,
+            },
+            STRICT
+          )
+        );
+      }
+      expect(strict.some((p) => p.riskClass === 'low')).toBe(false);
+    });
+
+    it('agrees with extractStrategyCategories for the same limits', () => {
+      const cats = extractStrategyCategories({ ...topParams(), riskThresholds: STRICT });
+      expect(cats.low).toEqual([]);
+      const top = extractTopStrategies({ ...topParams(), riskThresholds: STRICT });
+      const keyOf = (p: OptimizerProfile) =>
+        [p.slMode, p.exitModel, p.side, p.allowedTfs.join(','), p.allowedHours.join(','), p.selectedZoneKeys.join('|')].join(';');
+      const catClass = new Map<string, string>();
+      for (const list of [cats.low, cats.medium, cats.high, cats.topProfit]) {
+        for (const p of list) catClass.set(keyOf(p), p.riskClass);
+      }
+      let compared = 0;
+      for (const p of top) {
+        const c = catClass.get(keyOf(p));
+        if (c !== undefined) {
+          expect(p.riskClass).toBe(c);
+          compared++;
+        }
+      }
+      expect(compared).toBeGreaterThan(0);
+    });
   });
 });
 

@@ -1621,12 +1621,14 @@ export function extractTopStrategies(params: {
   maxEquityDdCapPct?: number;
   topN?: number;
   debug?: OptimizerDebug;
+  /** The user's risk limits; defaults to `DEFAULT_RISK_THRESHOLDS`. */
+  riskThresholds?: RiskThresholds;
 }): OptimizerProfile[] {
-  const { topN = 20, ...searchParams } = params;
+  const { topN = 20, riskThresholds = DEFAULT_RISK_THRESHOLDS, ...searchParams } = params;
   const { profiles: scored, finalize } = searchStrategies(
     searchParams,
     TOP_STRATEGIES_QUOTAS,
-    DEFAULT_RISK_THRESHOLDS,
+    riskThresholds,
     true
   );
 

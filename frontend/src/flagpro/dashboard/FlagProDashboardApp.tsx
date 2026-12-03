@@ -389,6 +389,8 @@ export const FlagProDashboardApp: React.FC = () => {
       excludeH4AndAbove: rules.excludeH4Plus,
       minSample: rules.minSample,
       topN: 20,
+      // The analyzer's floating-drawdown cap (maxEqDdCapPct) is only component state there, not saved in the rules.
+      riskThresholds: rules.risk,
     });
     // Profiles flagged accountWiped (floating drawdown 100%) are never applied automatically.
     const picked = profiles.find((p) => !p.accountWiped);
@@ -414,7 +416,8 @@ export const FlagProDashboardApp: React.FC = () => {
     [tablePoolTrades]
   );
 
-  const riskThresholds = useMemo(() => loadAnalyzerRules().risk, []);
+  // Read once, then kept in step with the limits saved in BacktestAnalyzerView (onRiskThresholdsChange).
+  const [riskThresholds, setRiskThresholds] = useState(() => loadAnalyzerRules().risk);
 
   const nodeTypeRows = useMemo(() => {
     const splitAt =
@@ -699,6 +702,7 @@ export const FlagProDashboardApp: React.FC = () => {
             onChangeExitModel={setExitModel}
             onChangeSlMode={setSlModeOverride}
             onApplyToChart={(lock) => void handleApplyZoneLockToChart(lock)}
+            onRiskThresholdsChange={setRiskThresholds}
             onNotify={notify}
           />
         )}

@@ -76,6 +76,8 @@ export interface BacktestAnalyzerViewProps {
   onChangeExitModel?: (model: ExitStrategyModel) => void;
   onChangeSlMode?: (mode: StopLossMode) => void;
   onApplyToChart?: (lock: ZoneLockSettings) => void;
+  /** Called with the sanitized limits each time they are saved, so the dashboard badges follow without a reload. */
+  onRiskThresholdsChange?: (risk: RiskThresholds) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -96,6 +98,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   onChangeExitModel,
   onChangeSlMode,
   onApplyToChart,
+  onRiskThresholdsChange,
   onNotify,
 }) => {
   const userTouchedRef = React.useRef<boolean>(false);
@@ -182,6 +185,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     const clean = sanitizeRiskThresholds(raw);
     setRiskThresholds(clean);
     saveAnalyzerRules({ excludeH4Plus, minSample, autoRunSmart, preferredGoal, risk: clean });
+    onRiskThresholdsChange?.(clean);
   };
 
   // A limit box keeps what is being typed here; it is committed (sanitized, saved, search rerun) once, on blur or Enter.
