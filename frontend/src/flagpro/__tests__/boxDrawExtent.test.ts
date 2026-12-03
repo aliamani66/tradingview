@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeStaggeredLiveRightEdges,
+  placeCanvasBadgeRect,
   resolveBoxDrawExtent,
 } from '../overlay/boxDrawExtent';
 import { FLAGPRO_TF_LABELS, FlagBoxItem, FlagProTimeframe } from '../types';
@@ -286,5 +287,49 @@ describe('computeStaggeredLiveRightEdges', () => {
     expect(xM15).toBeLessThan(xM5);
     expect(xM15 - xH1).toBeGreaterThanOrEqual(10);
     expect(xM5 - xM15).toBeGreaterThanOrEqual(10);
+  });
+
+  it('extends live edges smoothly off-screen when liveCandleX > viewRight (scrolled left into history)', () => {
+    const b1 = makeBox({ id: 'h1', tf: '1h', t1Ms: T, bottom: 2000, top: 2040 });
+    const b2 = makeBox({ id: 'm5', tf: '5m', t1Ms: T + MIN, bottom: 2010, top: 2020 });
+    const map = computeStaggeredLiveRightEdges({
+      items: [
+        { box: b1, reachesLiveCandle: true, extendInfinite: false },
+        { box: b2, reachesLiveCandle: false, extendInfinite: true },
+      ],
+      liveCandleX: 2000,
+      viewRight: 950,
+      barSpace: 8,
+    });
+    expect(map.get('h1')!).toBeGreaterThan(950);
+    expect(map.get('m5')!).toBeGreaterThan(map.get('h1')!);
+  });
+
+  it('placeCanvasBadgeRect avoids right-axis collision and resolves >3 overlapping badges', () => {
+    const placed: Array<{ x: number; y: number; w: number; h: number }> = [];
+    for (let i = 0; i < 6; i++) {
+      const rect = placeCanvasBadgeRect({
+        anchorNearRight: true,
+        clampedX1: 800,
+        clampedX2: 948,
+        rectTop: 200,
+        badgeW: 90,
+        badgeH: 13,
+        viewLeft: 0,
+        viewRight: 950,
+        viewTop: 10,
+        viewBottom: 500,
+        placedBadges: placed,
+      });
+      // Leaves right clearance >= 12px before viewRight
+      expect(rect.x + rect.w).toBeLessThanOrEqual(950 - 12);
+      // Must not overlap any earlier placed badge
+      for (const prev of placed) {
+        const yOverlap = Math.abs(prev.y - rect.y) < rect.h + 1;
+        const xOverlap = !(rect.x + rect.w < prev.x - 2 || rect.x > prev.x + prev.w + 2);
+        expect(yOverlap && xOverlap).toBe(false);
+      }
+      placed.push(rect);
+    }
   });
 });

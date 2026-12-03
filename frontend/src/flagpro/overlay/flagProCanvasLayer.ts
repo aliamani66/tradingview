@@ -15,6 +15,8 @@ import {
 } from '../types';
 import {
   computeStaggeredLiveRightEdges,
+  placeCanvasBadgeRect,
+  PlacedBadgeRect,
   resolveBoxDrawExtent,
 } from './boxDrawExtent';
 import { buildInspectOverlay } from './inspectTrade';
@@ -252,7 +254,12 @@ export function ensureFlagProIndicatorRegistered(): void {
             const isBullTag = p.label === 'HH' || p.label === 'HL';
             ctx.fillStyle = isBullTag ? settings.zigZagBullColor : settings.zigZagBearColor;
             ctx.textBaseline = p.isHigh ? 'bottom' : 'top';
-            ctx.fillText(p.label, x, p.isHigh ? y - 6 : y + 6);
+            const halfW = ctx.measureText(p.label).width * 0.5;
+            const labelX = Math.max(
+              viewLeft + halfW + 4,
+              Math.min(viewRight - halfW - 14, x)
+            );
+            ctx.fillText(p.label, labelX, p.isHigh ? y - 6 : y + 6);
           }
         }
       }
@@ -294,7 +301,7 @@ export function ensureFlagProIndicatorRegistered(): void {
         const liveCandleTs = candles[candles.length - 1]?.timestamp ?? 0;
         const liveCandleX = xAxis.convertToPixel(candles.length - 1);
         const liveRightPixel = liveCandleX + barSpace * 3.5;
-        const placedBadges: Array<{ x: number; y: number; w: number; h: number }> = [];
+        const placedBadges: PlacedBadgeRect[] = [];
 
         const boxesToRender =
           focusedBoxId && !snapshot.visibleBoxes.some((b) => b.id === focusedBoxId)
@@ -354,7 +361,11 @@ export function ensureFlagProIndicatorRegistered(): void {
           if (staggeredX2 !== undefined) {
             rawX2 = Math.max(rawX1 + 6, staggeredX2);
           } else if (reachesLiveCandle) {
-            rawX2 = Math.max(rawX2, Math.min(viewRight - 4, liveRightPixel));
+            const liveEnd =
+              liveCandleX > viewRight - 4
+                ? liveRightPixel
+                : Math.min(viewRight - 4, liveRightPixel);
+            rawX2 = Math.max(rawX2, liveEnd);
           } else if (!box.isMitigated && isReactedBox && !extendInfinite) {
             rawX2 = Math.max(
               rawX2,
@@ -500,31 +511,22 @@ export function ensureFlagProIndicatorRegistered(): void {
             const anchorNearRight =
               originOffScreenLeft &&
               (!box.isMitigated || isReactedBox || isIpSourceBox);
-            let badgeX = anchorNearRight
-              ? Math.max(
-                  viewLeft + 4,
-                  Math.min(clampedX2 - badgeW - 4, viewRight - badgeW - 6)
-                )
-              : Math.max(
-                  viewLeft + 4,
-                  Math.min(clampedX1 + 4, viewRight - badgeW - 6)
-                );
-
-            let badgeY = Math.max(viewTop + 2, rectTop - badgeH - 2);
-            // Anti-collision stagger so badges never pile on top of each other
-            for (let step = 0; step < 3; step++) {
-              const collides = placedBadges.some(
-                (pb) =>
-                  Math.abs(pb.y - badgeY) < badgeH + 1 &&
-                  !(badgeX + badgeW < pb.x - 2 || badgeX > pb.x + pb.w + 2)
-              );
-              if (!collides) break;
-              badgeY =
-                rectTop + badgeH + 2 < viewBottom - badgeH
-                  ? Math.min(viewBottom - badgeH - 2, badgeY + badgeH + 2)
-                  : Math.max(viewTop + 2, badgeY - badgeH - 2);
-            }
-            placedBadges.push({ x: badgeX, y: badgeY, w: badgeW, h: badgeH });
+            const badgeRect = placeCanvasBadgeRect({
+              anchorNearRight,
+              clampedX1,
+              clampedX2,
+              rectTop,
+              badgeW,
+              badgeH,
+              viewLeft,
+              viewRight,
+              viewTop,
+              viewBottom,
+              placedBadges,
+            });
+            const badgeX = badgeRect.x;
+            const badgeY = badgeRect.y;
+            placedBadges.push(badgeRect);
 
             ctx.fillStyle =
               isRadarBox || isReactedBox
@@ -612,7 +614,12 @@ export function ensureFlagProIndicatorRegistered(): void {
             ctx.fillStyle = clr;
             ctx.textAlign = 'center';
             ctx.textBaseline = ip.isHigh ? 'bottom' : 'top';
-            ctx.fillText(tag, x, ip.isHigh ? cy - r - 3 : cy + r + 3);
+            const halfTagW = ctx.measureText(tag).width * 0.5;
+            const tagX = Math.max(
+              viewLeft + halfTagW + 4,
+              Math.min(viewRight - halfTagW - 14, x)
+            );
+            ctx.fillText(tag, tagX, ip.isHigh ? cy - r - 3 : cy + r + 3);
           }
         }
       }
@@ -768,11 +775,13 @@ export function ensureFlagProIndicatorRegistered(): void {
             ctx.fillStyle = tr.color;
             ctx.textAlign = 'left';
             ctx.textBaseline = 'bottom';
-            ctx.fillText(
-              `TP${tp.level} (${tp.price.toFixed(digits)})${reached ? ' ✓' : ''}`,
-              x1 + 4,
-              yTp - 2
+            const tpText = `TP${tp.level} (${tp.price.toFixed(digits)})${reached ? ' ✓' : ''}`;
+            const tpTw = ctx.measureText(tpText).width;
+            const tpTextX = Math.max(
+              viewLeft + 4,
+              Math.min(viewRight - tpTw - 14, x1 + 4)
             );
+            ctx.fillText(tpText, tpTextX, yTp - 2);
           }
 
           // Entry & SL labels
@@ -780,19 +789,23 @@ export function ensureFlagProIndicatorRegistered(): void {
           ctx.fillStyle = '#ffffff';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'bottom';
-          ctx.fillText(
-            `${tr.isGoldenKing ? '👑 ' : ''}${tr.isBuy ? 'BUY' : 'SELL'} @ ${tr.entryPrice.toFixed(digits)} [${tr.nodeName ?? tr.roleTag}${ruleBadge}]`,
-            x1 + 4,
-            yEntry - 2
+          const entryText = `${tr.isGoldenKing ? '👑 ' : ''}${tr.isBuy ? 'BUY' : 'SELL'} @ ${tr.entryPrice.toFixed(digits)} [${tr.nodeName ?? tr.roleTag}${ruleBadge}]`;
+          const entryTw = ctx.measureText(entryText).width;
+          const entryTextX = Math.max(
+            viewLeft + 4,
+            Math.min(viewRight - entryTw - 14, x1 + 4)
           );
+          ctx.fillText(entryText, entryTextX, yEntry - 2);
 
           ctx.fillStyle = '#ff9800';
           ctx.textBaseline = 'top';
-          ctx.fillText(
-            `SL ${tr.slPrice.toFixed(digits)} (${tr.riskPips}p)`,
-            x1 + 4,
-            ySL + 2
+          const slText = `SL ${tr.slPrice.toFixed(digits)} (${tr.riskPips}p)`;
+          const slTw = ctx.measureText(slText).width;
+          const slTextX = Math.max(
+            viewLeft + 4,
+            Math.min(viewRight - slTw - 14, x1 + 4)
           );
+          ctx.fillText(slText, slTextX, ySL + 2);
         }
         }
       }

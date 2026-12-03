@@ -122,10 +122,21 @@ export function computeStaggeredLiveRightEdges(params: {
   });
 
   const maxRight = viewRight - 4;
-  const minStart = Math.min(maxRight - 4, liveCandleX + Math.max(8, barSpace * 2));
-  const idealStep = Math.max(12, Math.min(20, barSpace * 1.75));
-  const anyExtendInfinite = eligible.some((it) => it.extendInfinite);
   const n = eligible.length;
+  const idealStep = Math.max(12, Math.min(20, barSpace * 1.75));
+
+  // When scrolled left into historical bars (`liveCandleX > maxRight`), unmitigated boxes continue
+  // cleanly past the viewport edge instead of stacking fake vertical walls at `viewRight - 4`.
+  if (liveCandleX > maxRight) {
+    const offStart = liveCandleX + Math.max(8, barSpace * 2);
+    for (let i = 0; i < n; i++) {
+      result.set(eligible[i].box.id, offStart + i * idealStep);
+    }
+    return result;
+  }
+
+  const minStart = Math.min(maxRight - 4, liveCandleX + Math.max(8, barSpace * 2));
+  const anyExtendInfinite = eligible.some((it) => it.extendInfinite);
 
   if (n === 1) {
     const singleX = anyExtendInfinite
@@ -146,4 +157,78 @@ export function computeStaggeredLiveRightEdges(params: {
   }
 
   return result;
+}
+
+export interface PlacedBadgeRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Resolves a non-overlapping canvas badge position with clean right-axis clearance (`14px` default)
+ * and alternating vertical stagger (up to 12 vertical slots + horizontal fallback).
+ */
+export function placeCanvasBadgeRect(params: {
+  anchorNearRight: boolean;
+  clampedX1: number;
+  clampedX2: number;
+  rectTop: number;
+  badgeW: number;
+  badgeH: number;
+  viewLeft: number;
+  viewRight: number;
+  viewTop: number;
+  viewBottom: number;
+  placedBadges: PlacedBadgeRect[];
+  rightClearance?: number;
+}): PlacedBadgeRect {
+  const {
+    anchorNearRight,
+    clampedX1,
+    clampedX2,
+    rectTop,
+    badgeW,
+    badgeH,
+    viewLeft,
+    viewRight,
+    viewTop,
+    viewBottom,
+    placedBadges,
+    rightClearance = 14,
+  } = params;
+
+  const maxX = Math.max(viewLeft + 4, viewRight - badgeW - rightClearance);
+  const preferredX = anchorNearRight
+    ? Math.min(clampedX2 - badgeW - 4, maxX)
+    : Math.min(clampedX1 + 4, maxX);
+  const badgeX = Math.max(viewLeft + 4, preferredX);
+
+  const rowStep = badgeH + 2;
+  const minY = viewTop + 2;
+  const maxY = Math.max(minY, viewBottom - badgeH - 2);
+  const baseY = Math.max(minY, Math.min(maxY, rectTop - rowStep));
+
+  const collidesAt = (cx: number, cy: number) =>
+    placedBadges.some(
+      (pb) =>
+        Math.abs(pb.y - cy) < badgeH + 1 &&
+        !(cx + badgeW < pb.x - 2 || cx > pb.x + pb.w + 2)
+    );
+
+  for (let shiftX = 0; shiftX < 3; shiftX++) {
+    const cx = Math.max(viewLeft + 4, badgeX - shiftX * Math.max(24, badgeW * 0.55));
+    for (let step = 0; step < 12; step++) {
+      const offset =
+        step === 0 ? 0 : Math.ceil(step / 2) * (step % 2 === 1 ? 1 : -1) * rowStep;
+      const cy = baseY + offset;
+      if (cy < minY || cy > maxY) continue;
+      if (!collidesAt(cx, cy)) {
+        return { x: cx, y: cy, w: badgeW, h: badgeH };
+      }
+    }
+  }
+
+  return { x: badgeX, y: baseY, w: badgeW, h: badgeH };
 }
