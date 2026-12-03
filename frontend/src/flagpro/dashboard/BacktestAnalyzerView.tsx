@@ -515,7 +515,9 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       },
       exitModel: moneyCfg.exitModel,
       nowMs: Date.now(),
-      sourceLabel: selectedStrategyRank !== null ? `رتبه #${selectedStrategyRank}` : 'انتخاب دستی',
+      sourceLabel: selectedStrategy
+        ? `${STRATEGY_CATEGORY_LABELS_FA[selectedStrategy.category]} · رتبه #${selectedStrategy.rank}`
+        : 'انتخاب دستی',
     });
     if (!lock) {
       onNotify('حداقل یک تایم‌فریم و یک ساعت باید تیک خورده باشد.');
