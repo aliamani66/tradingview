@@ -1,7 +1,10 @@
 import { Candle } from '../../types/chart';
+import { buildBoxPassportsAndChains } from '../engine/chainEngine';
 import { simulateSingleNodeTrade } from '../engine/singleNodeSim';
 import {
+  BoxNodePassport,
   FLAGPRO_TF_SECONDS,
+  FlagBoxItem,
   FlagProTimeframe,
   SimulatedTradeSetup,
 } from '../types';
@@ -96,8 +99,20 @@ export function simulateTimelineTrades(params: {
   const out: BacktestTrade[] = [];
 
   for (const tl of timelines) {
+    let sameDirChainFromMs: number | undefined = undefined;
+    let prevIsBuy: boolean | null = null;
+    let prevEndMs: number | null = null;
+
     for (const interval of tl.intervals) {
       if (interval.fromMs >= spec.toMs) break;
+
+      if (prevIsBuy === interval.isBuy && prevEndMs === interval.fromMs) {
+        if (sameDirChainFromMs === undefined) sameDirChainFromMs = interval.fromMs;
+      } else {
+        sameDirChainFromMs = interval.fromMs;
+      }
+      prevIsBuy = interval.isBuy;
+      prevEndMs = interval.toMs;
 
       const searchEndTimeMs =
         interval.toMs !== null ? Math.min(interval.toMs, spec.toMs) : spec.toMs;
@@ -116,6 +131,11 @@ export function simulateTimelineTrades(params: {
         atrPeriod,
       );
 
+      const priorSameDirFromMs =
+        sameDirChainFromMs !== undefined && sameDirChainFromMs < interval.fromMs
+          ? sameDirChainFromMs
+          : undefined;
+
       const sim = simulateSingleNodeTrade({
         box: interval.box,
         isBuy: interval.isBuy,
@@ -128,6 +148,7 @@ export function simulateTimelineTrades(params: {
         pipSize,
         digits: spec.digits,
         searchStartTimeMs: interval.fromMs,
+        priorSameDirFromMs,
         searchEndTimeMs,
         spreadPriceOverride,
       });
@@ -139,12 +160,21 @@ export function simulateTimelineTrades(params: {
         break;
       }
 
+      const passport = buildCausalPassportForTrade({
+        timelines,
+        targetBox: interval.box,
+        targetIdentity: interval.identity,
+        entryTimeMs: sim.entryTimeMs,
+        spec,
+      });
+
       const trade: BacktestTrade = {
         ...sim,
         id: `bt_${tl.key}_${sim.entryTimeMs}`,
         nodeName: interval.nodeName,
         nodeTypeKey: interval.nodeTypeKey,
         identity: structuredClone(interval.identity),
+        passport,
         isBuy: interval.isBuy,
         passesRoleFilter: true,
         nodeKey: tl.key,
@@ -172,4 +202,51 @@ export function simulateTimelineTrades(params: {
   });
 
   return out;
+}
+
+/**
+ * Reconstructs a trade's passport strictly from timeline intervals that already existed by `entryTimeMs`,
+ * so fractal nesting, swap lineage, and IP anchors match live runs with zero future look-ahead.
+ */
+function buildCausalPassportForTrade(params: {
+  timelines: NodeTimeline[];
+  targetBox: FlagBoxItem;
+  targetIdentity: NodeTimeline['intervals'][number]['identity'];
+  entryTimeMs: number;
+  spec: BacktestRunSpec;
+}): BoxNodePassport | undefined {
+  const { timelines, targetBox, targetIdentity, entryTimeMs, spec } = params;
+  const selfCopy: FlagBoxItem = {
+    ...targetBox,
+    passport: undefined,
+    identity: structuredClone(targetIdentity),
+  };
+  const selfSec = FLAGPRO_TF_SECONDS[targetBox.tf];
+  const causalPool: FlagBoxItem[] = [selfCopy];
+
+  for (const tl of timelines) {
+    let latestIv: NodeTimeline['intervals'][number] | null = null;
+    for (const iv of tl.intervals) {
+      if (iv.fromMs > entryTimeMs) break;
+      latestIv = iv;
+    }
+    if (!latestIv || latestIv.box.id === selfCopy.id) continue;
+    const isHtf = FLAGPRO_TF_SECONDS[tl.tf] > selfSec;
+    const aliveAtEntry = latestIv.toMs === null || latestIv.toMs > entryTimeMs;
+    if (isHtf && !aliveAtEntry) continue;
+    causalPool.push({
+      ...latestIv.box,
+      passport: undefined,
+      identity: structuredClone(latestIv.identity),
+    });
+  }
+
+  buildBoxPassportsAndChains({
+    activeBoxes: [selfCopy],
+    allComputedBoxes: causalPool,
+    settings: spec.settings,
+    digits: spec.digits,
+  });
+
+  return selfCopy.passport;
 }

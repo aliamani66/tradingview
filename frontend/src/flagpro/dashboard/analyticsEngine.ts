@@ -1247,12 +1247,14 @@ export function buildChainAnalytics(evaluatedTrades: EvaluatedMoneyTrade[]): {
   const byFractalChain = aggregate(evaluatedTrades, (t) => {
     const txt =
       t.setup.passport?.fractalChainText ||
+      t.setup.nodeName ||
+      t.setup.nodeTypeKey ||
       `${t.setup.tfTag}[${t.setup.conciseRole}]`;
     return { key: txt, label: txt };
   }).sort((a, b) => b.netMoney - a.netMoney || b.trades - a.trades);
 
   const bySwapGeneration = aggregate(evaluatedTrades, (t) => {
-    const gen = t.setup.passport?.swapGeneration ?? 0;
+    const gen = t.setup.passport?.swapGeneration ?? t.setup.identity?.swapGeneration ?? 0;
     if (gen === 0) {
       return {
         key: '0_direct',
@@ -1280,12 +1282,34 @@ export function buildChainAnalytics(evaluatedTrades: EvaluatedMoneyTrade[]): {
   const byCausalChain = aggregate(evaluatedTrades, (t) => {
     const txt =
       t.setup.passport?.causalChainText ||
+      t.setup.nodeName ||
+      t.setup.nodeTypeKey ||
       `${t.setup.tfTag}:${t.setup.conciseRole}`;
     return { key: txt, label: txt };
   }).sort((a, b) => b.netMoney - a.netMoney || b.trades - a.trades);
 
   const byAnchorIpTf = aggregate(evaluatedTrades, (t) => {
-    const a = t.setup.passport?.anchorIp;
+    let a = t.setup.passport?.anchorIp ?? null;
+    if (!a) {
+      const id = t.setup.identity;
+      if (id?.roles.includes('Origin') || t.setup.originSourceTfTag) {
+        a = {
+          tfLabel: id?.originRefTfTag || t.setup.originSourceTfTag || t.setup.tfTag,
+          isHigh: !t.setup.isBuy,
+          price: 0,
+          timestampMs: 0,
+          relation: 'ORIGIN_AFTER_IP',
+        };
+      } else if (id?.roles.includes('LS')) {
+        a = {
+          tfLabel: id.lsRefTfTag || t.setup.tfTag,
+          isHigh: t.setup.isBuy,
+          price: 0,
+          timestampMs: 0,
+          relation: 'LS_BEFORE_IP',
+        };
+      }
+    }
     if (!a) {
       return {
         key: 'ZZ_NONE',

@@ -332,6 +332,7 @@ export interface SingleNodeSimParams {
   pipSize: number;
   digits: number;
   searchStartTimeMs?: number; // entry scan starts at max(confirmation time, this); all waiting limits count from there
+  priorSameDirFromMs?: number; // earliest start of contiguous same-direction timeline intervals for departure carry-over
   searchEndTimeMs?: number; // an entry at or after this time is not taken
   spreadPriceOverride?: number; // when set, used for every bar instead of candle spread / estimatedSpreadPips
   colorIndex?: number; // optional index for uniqueTradeColors on live chart
@@ -365,6 +366,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
     pipSize,
     digits,
     searchStartTimeMs,
+    priorSameDirFromMs,
     searchEndTimeMs,
     spreadPriceOverride,
     colorIndex = 0,
@@ -433,12 +435,20 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
   let confirmIdx = findBarIndexMs(entrySeries, confirmTimeMs);
   if (confirmIdx < 0) confirmIdx = bEndIdx;
 
+  const scanAnchorMs =
+    priorSameDirFromMs !== undefined &&
+    (searchStartTimeMs === undefined || priorSameDirFromMs <= searchStartTimeMs)
+      ? Math.max(confirmTimeMs, priorSameDirFromMs)
+      : searchStartTimeMs !== undefined
+      ? Math.max(confirmTimeMs, searchStartTimeMs)
+      : confirmTimeMs;
+
   const waitAnchorMs =
     searchStartTimeMs !== undefined ? Math.max(confirmTimeMs, searchStartTimeMs) : confirmTimeMs;
 
   let scanStartIdx = confirmIdx;
-  if (searchStartTimeMs !== undefined && searchStartTimeMs > confirmTimeMs) {
-    scanStartIdx = findFirstBarAtOrAfter(entrySeries, waitAnchorMs);
+  if (scanAnchorMs > confirmTimeMs) {
+    scanStartIdx = findFirstBarAtOrAfter(entrySeries, scanAnchorMs);
     if (scanStartIdx >= entrySeries.length) return null;
   }
 
@@ -463,10 +473,11 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
 
   for (let k = scanStartIdx; k < entrySeries.length; k++) {
     const c = entrySeries[k];
-    if (searchStartTimeMs !== undefined && c.timestamp < searchStartTimeMs) continue;
+    if (c.timestamp < scanAnchorMs) continue;
+    const allowEntryOnBar = searchStartTimeMs === undefined || c.timestamp >= searchStartTimeMs;
     if (searchEndTimeMs !== undefined && c.timestamp >= searchEndTimeMs) break;
     if (boxBreakTs > 0 && c.timestamp > boxBreakTs) break;
-    if (departedBar < 0 && c.timestamp > maxBoxTimeMs) break;
+    if (departedBar < 0 && allowEntryOnBar && c.timestamp > maxBoxTimeMs) break;
 
     const barSpread = hasSpreadOverride
       ? fixedOverrideSpread
@@ -490,13 +501,13 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
 
       if (didDepart) {
         departedBar = k;
-      } else if (c.timestamp > waitAnchorMs + tfMs * 40) {
+      } else if (allowEntryOnBar && c.timestamp > waitAnchorMs + tfMs * 40) {
         break;
       }
     } else {
-      const touchedEntry = isBuy
-        ? c.low + barSpread <= entryPrice
-        : c.high >= entryPrice;
+      const touchedEntry =
+        allowEntryOnBar &&
+        (isBuy ? c.low + barSpread <= entryPrice : c.high >= entryPrice);
 
       if (touchedEntry) {
         isEntered = true;
@@ -510,10 +521,14 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
       if (isBuy && c.low < box.bottom) break;
       if (!isBuy && c.high > box.top) break;
 
-      const maxLimitMs =
-        entrySeries[departedBar].timestamp +
-        tfMs * Math.max(5, settings.limitExpirationBars);
-      if (c.timestamp > maxLimitMs) break;
+      if (allowEntryOnBar) {
+        const departAnchorMs =
+          searchStartTimeMs !== undefined
+            ? Math.max(entrySeries[departedBar].timestamp, waitAnchorMs)
+            : entrySeries[departedBar].timestamp;
+        const maxLimitMs = departAnchorMs + tfMs * Math.max(5, settings.limitExpirationBars);
+        if (c.timestamp > maxLimitMs) break;
+      }
     }
   }
 

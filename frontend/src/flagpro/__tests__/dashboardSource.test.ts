@@ -285,4 +285,24 @@ describe('dashboard dataSource conversion and backwards compatibility', () => {
     run.tradesCount = 1234;
     expect(describeRun(run)).toBe('XAUUSD · 2026-08-01 → 2026-11-01 · 1m · 1,234 معامله');
   });
+
+  it('normalizeStoredTrade preserves tp5, tp6, tp5TimeMs, tp6TimeMs, mfeR, and mfeTimeMs', () => {
+    const raw = makeStoredTrade({
+      id: 'bt_tp6',
+      tp5: 2040,
+      tp6: 2060,
+      tp5TimeMs: 1_700_004_000_000,
+      tp6TimeMs: 1_700_005_000_000,
+      mfeR: 10.8,
+      mfeTimeMs: 1_700_005_100_000,
+    });
+    const snap = runToSnapshot(makeRun([raw]));
+    const tr = snap.allEvaluatedTrades[0];
+    expect(tr.tp5).toBe(2040);
+    expect(tr.tp6).toBe(2060);
+    expect(tr.tp5TimeMs).toBe(1_700_004_000_000);
+    expect(tr.tp6TimeMs).toBe(1_700_005_000_000);
+    expect(tr.mfeR).toBe(10.8);
+    expect(tr.mfeTimeMs).toBe(1_700_005_100_000);
+  });
 });

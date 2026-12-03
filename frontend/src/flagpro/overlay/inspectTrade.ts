@@ -134,7 +134,7 @@ export function buildInspectOverlay(
   let exit: InspectOverlayShape['exit'] = null;
   if (exitModel) {
     const ev = evaluateTradeWithExitModel(trade, slMode, exitModel);
-    if (!trade.isOpen && ev.isClosed && ev.exitTimeMs > 0 && ev.exitTimeMs >= trade.entryTimeMs) {
+    if (ev.isClosed && ev.exitTimeMs > 0 && ev.exitTimeMs >= trade.entryTimeMs) {
       exit = {
         timeMs: ev.exitTimeMs,
         price: ev.exitPrice,

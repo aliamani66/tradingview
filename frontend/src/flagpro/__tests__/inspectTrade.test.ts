@@ -429,4 +429,46 @@ describe('inspectTrade window, overlay and sync bus', () => {
       isWin: false,
     });
   });
+
+  it('shows exit marker when explicit exitModel closed even if default track trade.isOpen is true', () => {
+    const t0 = Date.UTC(2026, 5, 11, 14, 0, 0);
+    const tp2Ts = t0 + 30 * 60_000;
+    const tr = makeTrade({
+      entryTimeMs: t0,
+      entryPrice: 2010,
+      slPrice: 2005,
+      risk: 5,
+      hitTP: 2,
+      isClosed: false,
+      isOpen: true, // open on scale_out_be (waiting for TP6), YET closed under fixed_2r!
+      exitTimeMs: 0,
+      appliedSlMode: 'fixed_pips',
+      appliedExitModel: 'fixed_2r',
+      slModes: {
+        fixed_pips: {
+          mode: 'fixed_pips',
+          slPrice: 2005,
+          riskPrice: 5,
+          riskPips: 50,
+          hitTP: 2,
+          isClosed: false,
+          exitTimeMs: 0,
+          exitPrice: 2020,
+          standardR: 2,
+          scaleOutHitTP: 2,
+          scaleOutAvgR: 1.25,
+          outcomeLabel: 'Win_1:2',
+          tpTimes: [t0 + 10_000, tp2Ts, 0, 0, 0, 0],
+        },
+      } as BacktestTrade['slModes'],
+    } as Partial<BacktestTrade>);
+
+    const ov = buildInspectOverlay(tr);
+    expect(ov.exit).toEqual({
+      timeMs: tp2Ts,
+      price: 2020,
+      reason: 'TP2 ✓ (+2R)',
+      isWin: true,
+    });
+  });
 });

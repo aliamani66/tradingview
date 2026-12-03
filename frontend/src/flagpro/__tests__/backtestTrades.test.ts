@@ -10,6 +10,7 @@ import {
 import { simulateTimelineTrades } from '../backtest/tradePass';
 import { buildNodeIdentity, formatNodeName } from '../engine/nodeIdentity';
 import { calculateSetupStopLoss } from '../engine/tradeStopLoss';
+import { buildChainAnalytics, computePortfolioSimulation } from '../dashboard/analyticsEngine';
 import { DEFAULT_FLAGPRO_SETTINGS, FlagBoxItem } from '../types';
 
 const M1_MS = 60_000;
@@ -594,5 +595,135 @@ describe('tradePass simulateTimelineTrades', () => {
       spec: makeSpec({ spreadPips: 10 }), // 10 pips * 0.1 = 1.0 price spread
     });
     expect(trades).toHaveLength(0);
+  });
+
+  it('reconstructs causal passport (alignment, swap generation, anchor IP) on BacktestTrade and falls back cleanly in buildChainAnalytics', () => {
+    const h4Box = makeBox({
+      id: 'htf_h4',
+      tf: '4h',
+      tfTag: 'H4',
+      isBullish: true,
+      top: 2020,
+      bottom: 2000,
+      t1Ms: BASE_TS,
+      t2Ms: BASE_TS + 200 * M1_MS,
+      formationTimeMs: BASE_TS + 5 * M1_MS,
+      confirmationTimeMs: BASE_TS + 10 * M1_MS,
+    });
+    const prevOrigin = makeBox({
+      id: 'm5_prev_origin',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: false,
+      isOInner: true,
+      isOInnerBull: false,
+      originSourceTfTag: 'H4',
+      rsTags: ['Origin'],
+      t1Ms: BASE_TS + 12 * M1_MS,
+      t2Ms: BASE_TS + 24 * M1_MS,
+      formationTimeMs: BASE_TS + 15 * M1_MS,
+      confirmationTimeMs: BASE_TS + 18 * M1_MS,
+    });
+    const childSwapOrigin = makeBox({
+      id: 'm5_child',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: true,
+      isOInner: true,
+      isOInnerBull: true,
+      originSourceTfTag: 'H4',
+      isSwap: true,
+      isSwapBull: true,
+      swapSourceRole: 'Origin',
+      swapParentBoxId: 'm5_prev_origin',
+      rsTags: ['Origin', 'S-Origin'],
+      t1Ms: BASE_TS + 20 * M1_MS,
+      t2Ms: BASE_TS + 60 * M1_MS,
+      formationTimeMs: BASE_TS + 22 * M1_MS,
+      confirmationTimeMs: BASE_TS + 25 * M1_MS,
+      identity: buildNodeIdentity(
+        makeBox({
+          isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4',
+          isSwap: true, isSwapBull: true, swapSourceRole: 'Origin', rsTags: ['Origin', 'S-Origin'],
+        }),
+        DEFAULT_FLAGPRO_SETTINGS,
+        1,
+      ),
+    });
+
+    const t0 = BASE_TS + 26 * M1_MS;
+    const m1 = makeSeries(70);
+    m1[28] = { ...m1[28], open: 2010, high: 2016, low: 2010, close: 2015 };
+    m1[32] = { ...m1[32], open: 2014, high: 2014, low: 2009.5, close: 2012 };
+    for (let i = 33; i < 65; i++) {
+      m1[i] = { ...m1[i], open: 2013, high: 2030, low: 2012, close: 2028 };
+    }
+
+    const trades = simulateTimelineTrades({
+      timelines: [
+        { key: '4h|parent|1', tf: '4h', intervals: [makeInterval(h4Box, BASE_TS + 10 * M1_MS, null)] },
+        { key: '5m|prev|1', tf: '5m', intervals: [makeInterval(prevOrigin, BASE_TS + 18 * M1_MS, BASE_TS + 28 * M1_MS)] },
+        { key: '5m|child|1', tf: '5m', intervals: [makeInterval(childSwapOrigin, t0, null)] },
+      ],
+      m1,
+      spec: makeSpec({ toMs: BASE_TS + 80 * M1_MS }),
+    });
+    const childTrade = trades.find((t) => t.nodeKey === '5m|child|1');
+    expect(childTrade).toBeDefined();
+    expect(childTrade!.passport).toBeDefined();
+    expect(childTrade!.passport!.mtfAlignment).toBe('aligned');
+    expect(childTrade!.passport!.swapGeneration).toBe(1);
+    expect(childTrade!.passport!.anchorIp?.relation).toBe('ORIGIN_AFTER_IP');
+
+    // Even when a stored trade has no passport (legacy saved run), buildChainAnalytics recovers swapGen & anchor from identity
+    const stripped = { ...childTrade!, passport: undefined };
+    const sim = computePortfolioSimulation([stripped], {
+      startingBalance: 1000,
+      lotSize: 0.1,
+      pipValuePerStdLot: 10,
+      commissionPerLot: 0,
+      exitModel: 'scale_out_be',
+      slModeOverride: 'atr_buffer',
+    });
+    const chains = buildChainAnalytics(sim.evaluatedTrades);
+    expect(chains.bySwapGeneration[0]?.periodKey).toBe('1_gen1');
+    expect(chains.byAnchorIpTf[0]?.periodKey).toBe('ORIGIN_H4');
+  });
+
+  it('carries forward same-direction departure across interval upgrade without requiring a second departure', () => {
+    const t0 = BASE_TS + 26 * M1_MS;
+    const tReg = BASE_TS + 35 * M1_MS;
+    const plain = makeBox({ isBullish: true });
+    const origin = makeBox({
+      isBullish: true,
+      isOInner: true,
+      isOInnerBull: true,
+      originSourceTfTag: 'H4',
+      rsTags: ['Origin'],
+    });
+    const tl: NodeTimeline = {
+      key: '5m|carry|1',
+      tf: '5m',
+      intervals: [
+        makeInterval(plain, t0, tReg),
+        makeInterval(origin, tReg, null),
+      ],
+    };
+
+    const m1 = makeSeries(70);
+    // Departs strongly at i=28 (>= 2010.75) during Flag interval [26, 35)
+    m1[28] = { ...m1[28], open: 2010, high: 2014, low: 2010, close: 2012 };
+    // Then hovers cleanly just above box.top (2010.2..2010.5 < 2010.75) across tReg=35!
+    for (let i = 29; i <= 37; i++) {
+      m1[i] = { ...m1[i], open: 2010.3, high: 2010.5, low: 2010.1, close: 2010.3 };
+    }
+    // Pulls back to 2009.5 at i=38 (after Origin appeared, no second departure >= 2010.75 after tReg!)
+    m1[38] = { ...m1[38], open: 2010.3, high: 2010.4, low: 2009.5, close: 2011 };
+    m1[45] = { ...m1[45], open: 2011, high: 2030, low: 2011, close: 2028 };
+
+    const trades = simulateTimelineTrades({ timelines: [tl], m1, spec: makeSpec() });
+    expect(trades).toHaveLength(1);
+    expect(trades[0].nodeTypeKey).toBe('M5 ▲ Origin(H4)');
+    expect(trades[0].entryTimeMs).toBe(BASE_TS + 38 * M1_MS);
   });
 });

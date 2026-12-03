@@ -19,6 +19,7 @@
 | File | Role | Where | Note |
 |---|---|---|---|
 | `frontend/src/flagpro/backtest/nodeTimeline.ts` | use, carry | `TimelineRecorder`, `NodeInterval`, `nodeKeyOf`, `signatureOf`, `cloneBoxWithoutPassport` | Reads boxes each backtest step and stores a clone of each node per interval. |
+| `frontend/src/flagpro/backtest/tradePass.ts` | compute | `buildCausalPassportForTrade`, `simulateTimelineTrades`, `FlagBoxItem` | Builds a causal `allComputedBoxes` pool at `entryTimeMs` from interval boxes to restore each backtest trade's passport. |
 | `frontend/src/flagpro/engine/boxDetector.ts` | compute | `detectTimeframeFlagBoxes` | Creates the raw boxes (id, tf, pivot times, price edges, direction) from zigzag pivots. |
 | `frontend/src/flagpro/engine/boxExtension.ts` | compute, use | `applyForwardExtensionAndSwaps`, `getEffectiveBoxBullish` | Extends box end time until mitigation and sets swap flags and tags; also resolves effective polarity. |
 | `frontend/src/flagpro/engine/chainEngine.ts` | compute | `refreshBoxIdentitiesWithSwapGen`, `buildBoxPassportsAndChains`, `resolveSwapAncestors` | Rebuilds box identity and names with the swap generation and builds passports and chains. |

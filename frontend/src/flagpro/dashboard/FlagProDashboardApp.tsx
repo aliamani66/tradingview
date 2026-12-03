@@ -1315,8 +1315,8 @@ export const FlagProDashboardApp: React.FC = () => {
                 type: 'inspect_backtest_trade',
                 symbol: snapshot?.symbol || '',
                 trade: row.setup as BacktestTrade,
-                exitModel,
-                slMode: slModeOverride,
+                exitModel: row.setup.appliedExitModel ?? exitModel,
+                slMode: row.setup.appliedSlMode ?? slModeOverride,
               });
               notify('معامله در حالت ریپلی روی تب چارت باز شد.');
             }}

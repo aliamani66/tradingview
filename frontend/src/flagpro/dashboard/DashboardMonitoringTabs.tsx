@@ -646,15 +646,17 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                 </td>
                 <td className="text-center">
                   <div className="flex items-center justify-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onFocusTrade(row)}
-                      title="پرش به این گره و نمایش خطوط معامله روی تب چارت"
-                      className="px-2 py-1 rounded bg-slate-800 hover:bg-[#0284c7] text-slate-200 hover:text-white inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Crosshair className="w-3 h-3" />
-                      <span>فوکوس</span>
-                    </button>
+                    {!isRunSource && (
+                      <button
+                        type="button"
+                        onClick={() => onFocusTrade(row)}
+                        title="پرش به این گره و نمایش خطوط معامله روی تب چارت"
+                        className="px-2 py-1 rounded bg-slate-800 hover:bg-[#0284c7] text-slate-200 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Crosshair className="w-3 h-3" />
+                        <span>فوکوس</span>
+                      </button>
+                    )}
 
                     {isRunSource && (
                       <button
