@@ -32,7 +32,6 @@ These three worlds (FlagPro dashboard, paper/backtest session, MT5 journal) are 
 | `frontend/src/flagpro/dashboard/DashboardChainsTab.tsx` | show | `netMoney` | Shows net money per chain breakdown row. |
 | `frontend/src/flagpro/dashboard/DashboardEquityTab.tsx` | show | `metricsSummary`, `netMoney` | Shows saved scenario net money. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `kpis`, `netProfit`, `netProfitPct`, `isProfitable` | Shows the headline net profit and percent. |
-| `frontend/src/flagpro/dashboard/DashboardKingsTab.tsx` | show, use | `netMoney` | Shows and sorts pattern-king rows by net money. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `netMoney`, `grossLoss`, `byWeek` | Shows weekly, journal and loss tables with net money and sorts by it. |
 | `frontend/src/flagpro/dashboard/DashboardOptimizationTabs.tsx` | show, use | `netProfit`, `netMoney` | Shows and sorts stop-loss comparison and breakdown rows by net money. |
 | `frontend/src/flagpro/dashboard/EquityCurveCanvas.tsx` | show | `hoveredPoint`, `netMoney` | Shows the net money of the hovered curve point. |

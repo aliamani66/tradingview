@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { BarChart3, Clock } from 'lucide-react';
 import { StopLossMode } from '../types';
 import { DashboardMoneyConfig, EvaluatedMoneyTrade } from './analyticsEngine';
+import { formatWholeDollar } from './dashboardFormat';
+import { FpNumberField } from './FpNumberField';
 import {
   buildNodeTypeTable,
   buildTimeframeSummary,
@@ -81,10 +83,10 @@ function formatAvgR(v: number | null): string {
 
 function renderWeeklyCell(row: NodeTypeRow): React.ReactNode {
   if (row.activeWeeks === 0) {
-    return <span className="text-slate-500">—</span>;
+    return <span className="fp-soft">—</span>;
   }
   return (
-    <span className="text-slate-200">
+    <span className="fp-text-secondary">
       {row.profitableWeeks.toLocaleString('fa-IR')} از {row.activeWeeks.toLocaleString('fa-IR')} (کل{' '}
       {row.totalWeeks.toLocaleString('fa-IR')})
     </span>
@@ -93,29 +95,27 @@ function renderWeeklyCell(row: NodeTypeRow): React.ReactNode {
 
 function renderWorstWeekCell(row: NodeTypeRow, currencySymbol: string): React.ReactNode {
   if (row.activeWeeks === 0) {
-    return <span className="text-slate-500">—</span>;
+    return <span className="fp-soft">—</span>;
   }
   const negative = row.worstWeekMoney < 0;
   return (
-    <span className={`font-bold ${negative ? 'text-rose-400' : 'text-emerald-400'}`}>
-      {negative ? '−' : '+'}
-      {currencySymbol}
-      {Math.abs(row.worstWeekMoney).toFixed(2)}
+    <span className={`font-bold ${negative ? 'fp-loss' : 'fp-profit'}`}>
+      {formatWholeDollar(row.worstWeekMoney, { signed: true, symbol: currencySymbol })}
     </span>
   );
 }
 
 function renderSplitCell(split: TypeSplitStats | null): React.ReactNode {
   if (!split || split.total === 0) {
-    return <span className="text-slate-500">—</span>;
+    return <span className="fp-soft">—</span>;
   }
   return (
-    <span dir="ltr" className="text-[11px] text-slate-200 font-mono">
+    <span dir="ltr" className="text-[11px] fp-text-secondary font-mono">
       {split.total} ·{' '}
-      <span className="text-emerald-400 font-semibold">
+      <span className="fp-profit font-semibold">
         {formatWinRate(split.winRate)}
       </span>{' '}
-      · <span className="text-sky-400">{formatPf(split.profitFactor)}</span>
+      · <span className="fp-accent">{formatPf(split.profitFactor)}</span>
     </span>
   );
 }
@@ -200,7 +200,7 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
       {tfSummary.length > 0 && (
         <div className="fp-card p-3.5 space-y-2.5">
           <div className="flex items-center justify-between">
-            <h3 className="text-[13px] font-bold text-[#38bdf8] flex items-center gap-1.5">
+            <h3 className="text-[13px] font-bold fp-accent flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 shrink-0" />
               <span>خلاصه عملکرد بر اساس تایم‌فریم (برای فیلتر روی کارت کلیک کنید)</span>
             </h3>
@@ -208,7 +208,7 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
               <button
                 type="button"
                 onClick={() => setTfFilter('ALL')}
-                className="px-2.5 py-1 rounded bg-[#111a2e] hover:bg-slate-800 text-[11px] text-[#38bdf8] font-semibold cursor-pointer"
+                className="fp-btn-secondary px-2.5 py-1 rounded text-[11px] fp-accent font-semibold cursor-pointer"
               >
                 نمایش همه تایم‌فریم‌ها
               </button>
@@ -224,38 +224,34 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                   onClick={() =>
                     setTfFilter((cur) => (cur === tf.tfTag ? 'ALL' : tf.tfTag))
                   }
-                  className={`text-right rounded-lg p-2.5 border transition-all cursor-pointer ${
-                    selected
-                      ? 'bg-[#0c4a6e]/50 border-[#38bdf8] shadow-md'
-                      : 'bg-[#060911] border-[rgba(148,163,184,0.14)] hover:border-slate-600'
+                  className={`text-right rounded-lg p-2.5 transition-all cursor-pointer ${
+                    selected ? 'fp-well-selected shadow-sm' : 'fp-well-interactive'
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span dir="ltr" className="fp-num text-[12.5px] font-extrabold text-[#38bdf8]">
+                    <span dir="ltr" className="fp-num text-[12.5px] font-extrabold fp-accent">
                       {tf.tfTag}
                     </span>
-                    <span dir="ltr" className="fp-num text-[10.5px] text-slate-400">
+                    <span dir="ltr" className="fp-num text-[10.5px] fp-muted">
                       {tf.total} ترید
                     </span>
                   </div>
                   <div className="flex items-center justify-between mt-1.5 text-[11px]">
-                    <span dir="ltr" className="fp-num font-bold text-emerald-400">
+                    <span dir="ltr" className="fp-num font-bold fp-profit">
                       {formatWinRate(tf.winRate)}
                     </span>
-                    <span dir="ltr" className="fp-num text-sky-400 font-semibold">
+                    <span dir="ltr" className="fp-num fp-accent font-semibold">
                       PF {formatPf(tf.profitFactor)}
                     </span>
                   </div>
                   <div
                     dir="ltr"
                     className={`fp-num text-[11px] font-bold mt-1 ${
-                      tf.sumR >= 0 ? 'text-emerald-300' : 'text-rose-400'
+                      tf.sumR >= 0 ? 'fp-profit' : 'fp-loss'
                     }`}
                   >
                     {tf.sumR >= 0 ? '+' : ''}
-                    {tf.sumR.toFixed(1)}R ({tf.netMoney >= 0 ? '+' : ''}
-                    {currencySymbol}
-                    {tf.netMoney.toFixed(0)})
+                    {tf.sumR.toFixed(1)}R ({formatWholeDollar(tf.netMoney, { signed: true, symbol: currencySymbol })})
                   </div>
                 </button>
               );
@@ -268,48 +264,39 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
       <div className="fp-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div>
-            <h2 className="text-[14.5px] font-bold text-[#38bdf8] flex items-center gap-2">
+            <h2 className="text-[14.5px] font-bold fp-accent flex items-center gap-2">
               <BarChart3 className="w-4 h-4 shrink-0" />
               <span>آمار و دسته‌بندی ساختارهای گره‌ها (<span className="fp-num">{displayedRows.length}</span> از <span className="fp-num">{baseRows.length}</span>)</span>
             </h2>
-            <p className="text-[11.5px] text-slate-400 mt-0.5">
+            <p className="text-[11.5px] fp-muted mt-0.5">
               آمار خالص بدون قضاوت خودکار؛ معاملات باز در نسبت‌ها شمرده نمی‌شوند. روی سرستون‌ها کلیک کنید تا مرتب شوند.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
             {trades && (
-              <div className="flex items-center gap-1 rounded-lg bg-[#060911] border border-slate-700/70 p-0.5">
+              <div className="fp-pill-group">
                 <button
                   type="button"
                   onClick={() => setGrouping('tf_role_family')}
-                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                    grouping === 'tf_role_family'
-                      ? 'bg-[#0284c7] text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
+                  data-active={grouping === 'tf_role_family'}
+                  className="fp-pill-btn"
                 >
                   تایم‌فریم + خانواده نقش
                 </button>
                 <button
                   type="button"
                   onClick={() => setGrouping('role_family')}
-                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                    grouping === 'role_family'
-                      ? 'bg-[#0284c7] text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
+                  data-active={grouping === 'role_family'}
+                  className="fp-pill-btn"
                 >
                   خانواده نقش (خلاصه)
                 </button>
                 <button
                   type="button"
                   onClick={() => setGrouping('exact')}
-                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                    grouping === 'exact'
-                      ? 'bg-[#0284c7] text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
+                  data-active={grouping === 'exact'}
+                  className="fp-pill-btn"
                 >
                   جزئیات کامل
                 </button>
@@ -324,28 +311,28 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
               className="fp-input px-2.5 py-1 text-[11.5px] w-44"
             />
 
-            <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#060911] border border-slate-700/70 cursor-pointer">
+            <label className="fp-well flex items-center gap-1.5 px-2.5 py-1 rounded-lg cursor-pointer">
               <input
                 type="checkbox"
                 checked={onlySufficient}
                 onChange={(e) => setOnlySufficient(e.target.checked)}
-                className="accent-[#38bdf8]"
+                style={{ accentColor: 'var(--fp-primary)' }}
               />
-              <span className="text-slate-300">فقط نمونه کافی</span>
+              <span className="fp-text-secondary">فقط نمونه کافی</span>
             </label>
 
-            <label className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#060911] border border-slate-700/70">
-              <span className="text-slate-300 font-semibold">حداقل نمونه:</span>
-              <input
-                type="number"
+            <label className="fp-well flex items-center gap-2 px-2.5 py-1 rounded-lg">
+              <span className="fp-text-secondary font-semibold">حداقل نمونه:</span>
+              <FpNumberField
                 min={1}
                 step={1}
                 value={minSample}
-                onChange={(e) =>
-                  onMinSampleChange(Math.max(1, Math.round(Number(e.target.value) || 1)))
+                onChange={(raw) =>
+                  onMinSampleChange(Math.max(1, Math.round(Number(raw) || 1)))
                 }
-                dir="ltr"
-                className="fp-input fp-num w-14 px-1.5 py-0.5 text-center font-bold text-amber-300"
+                widthClass="w-[62px]"
+                inputClassName="fp-warn"
+                ariaLabel="حداقل نمونه"
               />
             </label>
           </div>
@@ -357,55 +344,55 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
               <tr>
                 <th
                   onClick={() => toggleSort('key')}
-                  className="text-right cursor-pointer hover:text-white"
+                  className="text-right cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   دسته / نوع گره{sortArrow('key')}
                 </th>
                 <th
                   onClick={() => toggleSort('tfTag')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   تایم‌فریم{sortArrow('tfTag')}
                 </th>
                 <th
                   onClick={() => toggleSort('total')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   بسته{sortArrow('total')}
                 </th>
                 <th
                   onClick={() => toggleSort('open')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   باز{sortArrow('open')}
                 </th>
                 <th
                   onClick={() => toggleSort('wins')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   برد / باخت{sortArrow('wins')}
                 </th>
                 <th
                   onClick={() => toggleSort('winRate')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   وین‌ریت{sortArrow('winRate')}
                 </th>
                 <th
                   onClick={() => toggleSort('profitFactor')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   فاکتور سود{sortArrow('profitFactor')}
                 </th>
                 <th
                   onClick={() => toggleSort('netMoney')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   سود خالص{sortArrow('netMoney')}
                 </th>
                 <th
                   onClick={() => toggleSort('avgR')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   میانگین R{sortArrow('avgR')}
                 </th>
@@ -414,47 +401,47 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleSort('tp1Pct')}
-                      className="cursor-pointer hover:text-emerald-300"
+                      className="cursor-pointer hover:text-[var(--fp-profit)]"
                     >
                       TP1%{sortArrow('tp1Pct')}
                     </button>
-                    <span className="text-slate-600">/</span>
+                    <span className="fp-soft">/</span>
                     <button
                       type="button"
                       onClick={() => toggleSort('tp2Pct')}
-                      className="cursor-pointer hover:text-cyan-300"
+                      className="cursor-pointer hover:text-[var(--fp-cyan)]"
                     >
                       TP2%{sortArrow('tp2Pct')}
                     </button>
-                    <span className="text-slate-600">/</span>
+                    <span className="fp-soft">/</span>
                     <button
                       type="button"
                       onClick={() => toggleSort('tp3Pct')}
-                      className="cursor-pointer hover:text-sky-300"
+                      className="cursor-pointer hover:text-[var(--fp-accent)]"
                     >
                       TP3%{sortArrow('tp3Pct')}
                     </button>
-                    <span className="text-slate-600">/</span>
+                    <span className="fp-soft">/</span>
                     <button
                       type="button"
                       onClick={() => toggleSort('tp4Pct')}
-                      className="cursor-pointer hover:text-amber-300"
+                      className="cursor-pointer hover:text-[var(--fp-warn)]"
                     >
                       TP4%{sortArrow('tp4Pct')}
                     </button>
-                    <span className="text-slate-600">/</span>
+                    <span className="fp-soft">/</span>
                     <button
                       type="button"
                       onClick={() => toggleSort('tp5Pct')}
-                      className="cursor-pointer hover:text-violet-300"
+                      className="cursor-pointer hover:text-[var(--fp-violet)]"
                     >
                       TP5%{sortArrow('tp5Pct')}
                     </button>
-                    <span className="text-slate-600">/</span>
+                    <span className="fp-soft">/</span>
                     <button
                       type="button"
                       onClick={() => toggleSort('tp6Pct')}
-                      className="cursor-pointer hover:text-fuchsia-300"
+                      className="cursor-pointer hover:text-[var(--fp-fuchsia)]"
                     >
                       TP6%{sortArrow('tp6Pct')}
                     </button>
@@ -465,15 +452,15 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleSort('avgMfeR')}
-                      className="cursor-pointer hover:text-amber-300"
+                      className="cursor-pointer hover:text-[var(--fp-warn)]"
                     >
                       میانگین حرکت{sortArrow('avgMfeR')}
                     </button>
-                    <span className="text-slate-600">/</span>
+                    <span className="fp-soft">/</span>
                     <button
                       type="button"
                       onClick={() => toggleSort('maxMfeR')}
-                      className="cursor-pointer hover:text-fuchsia-300"
+                      className="cursor-pointer hover:text-[var(--fp-fuchsia)]"
                     >
                       سقف MFE{sortArrow('maxMfeR')}
                     </button>
@@ -481,19 +468,19 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                 </th>
                 <th
                   onClick={() => toggleSort('bestExitShortLabel')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   بهترین خروج{sortArrow('bestExitShortLabel')}
                 </th>
                 <th
                   onClick={() => toggleSort('profitableWeeksPct')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   هفته‌های سودده{sortArrow('profitableWeeksPct')}
                 </th>
                 <th
                   onClick={() => toggleSort('worstWeekMoney')}
-                  className="text-center cursor-pointer hover:text-white"
+                  className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                 >
                   بدترین هفته{sortArrow('worstWeekMoney')}
                 </th>
@@ -501,13 +488,13 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                   <>
                     <th
                       onClick={() => toggleSort('first')}
-                      className="text-center cursor-pointer hover:text-white"
+                      className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                     >
                       ۷۰٪ اول (تعداد · WR · PF){sortArrow('first')}
                     </th>
                     <th
                       onClick={() => toggleSort('last')}
-                      className="text-center cursor-pointer hover:text-white"
+                      className="text-center cursor-pointer hover:text-[var(--fp-text)]"
                     >
                       ۳۰٪ آخر (تعداد · WR · PF){sortArrow('last')}
                     </th>
@@ -520,7 +507,7 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                 <tr>
                   <td
                     colSpan={showSplits ? 16 : 14}
-                    className="p-6 text-center text-slate-500"
+                    className="p-6 text-center fp-soft"
                   >
                     هیچ نوع گره‌ای با این فیلتر یافت نشد.
                   </td>
@@ -531,12 +518,12 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                     key={row.key}
                     className={row.lowSample ? 'opacity-55' : ''}
                   >
-                    <td className="text-right font-bold text-white">
+                    <td className="text-right font-bold fp-text">
                       <div className="flex items-center justify-end gap-2 flex-wrap">
                         {row.lowSample && (
                           <span className="fp-badge fp-badge-neutral">نمونه کم</span>
                         )}
-                        <bdi dir="ltr" className="fp-num text-[12px] text-slate-100">
+                        <bdi dir="ltr" className="fp-num text-[12px] fp-text">
                           {row.key}
                         </bdi>
                         {row.riskClass && (
@@ -552,78 +539,76 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                     <td dir="ltr" className="text-center">
                       <span className="fp-badge fp-badge-accent fp-num">{row.tfTag}</span>
                     </td>
-                    <td dir="ltr" className="text-center fp-num font-semibold text-white">
+                    <td dir="ltr" className="text-center fp-num font-semibold fp-text">
                       {row.total}
                     </td>
-                    <td dir="ltr" className="text-center fp-num text-amber-300">
+                    <td dir="ltr" className="text-center fp-num fp-warn">
                       {row.open}
                     </td>
-                    <td dir="ltr" className="text-center fp-num text-slate-300 text-[11px]">
-                      <span className="text-emerald-400 font-semibold">{row.wins}</span>
+                    <td dir="ltr" className="text-center fp-num fp-text-secondary text-[11px]">
+                      <span className="fp-profit font-semibold">{row.wins}</span>
                       {' / '}
-                      <span className="text-rose-400 font-semibold">{row.losses}</span>
+                      <span className="fp-loss font-semibold">{row.losses}</span>
                     </td>
-                    <td dir="ltr" className="text-center fp-num font-bold text-emerald-400">
+                    <td dir="ltr" className="text-center fp-num font-bold fp-profit">
                       {formatWinRate(row.winRate)}
                     </td>
-                    <td dir="ltr" className="text-center fp-num font-bold text-sky-400">
+                    <td dir="ltr" className="text-center fp-num font-bold fp-accent">
                       {formatPf(row.profitFactor)}
                     </td>
                     <td
                       dir="ltr"
                       className={`text-center fp-num font-extrabold ${
                         row.netMoney > 0
-                          ? 'text-emerald-400'
+                          ? 'fp-profit'
                           : row.netMoney < 0
-                          ? 'text-rose-400'
-                          : 'text-slate-300'
+                          ? 'fp-loss'
+                          : 'fp-text-secondary'
                       }`}
                     >
-                      {row.netMoney >= 0 ? '+' : '-'}
-                      {currencySymbol}
-                      {Math.abs(row.netMoney).toFixed(2)}
+                      {formatWholeDollar(row.netMoney, { signed: true, symbol: currencySymbol })}
                     </td>
                     <td
                       dir="ltr"
                       className={`text-center fp-num font-bold ${
                         row.avgR !== null && row.avgR > 0
-                          ? 'text-emerald-400'
+                          ? 'fp-profit'
                           : row.avgR !== null && row.avgR < 0
-                          ? 'text-rose-400'
-                          : 'text-slate-400'
+                          ? 'fp-loss'
+                          : 'fp-muted'
                       }`}
                     >
                       {formatAvgR(row.avgR)}
                     </td>
                     <td dir="ltr" className="text-center fp-num text-[11px] whitespace-nowrap">
                       {row.total === 0 ? (
-                        <span className="text-slate-500">—</span>
+                        <span className="fp-soft">—</span>
                       ) : (
                         <span className="inline-flex items-center gap-1">
-                          <span className="text-emerald-300 font-semibold">{row.tp1Pct ?? 0}%</span>
-                          <span className="text-slate-600">/</span>
-                          <span className="text-cyan-300 font-semibold">{row.tp2Pct ?? 0}%</span>
-                          <span className="text-slate-600">/</span>
-                          <span className="text-sky-300 font-semibold">{row.tp3Pct ?? 0}%</span>
-                          <span className="text-slate-600">/</span>
-                          <span className="text-amber-300 font-semibold">{row.tp4Pct ?? 0}%</span>
-                          <span className="text-slate-600">/</span>
-                          <span className="text-violet-300 font-semibold">{row.tp5Pct ?? 0}%</span>
-                          <span className="text-slate-600">/</span>
-                          <span className="text-fuchsia-300 font-bold">{row.tp6Pct ?? 0}%</span>
+                          <span className="fp-profit font-semibold">{row.tp1Pct ?? 0}%</span>
+                          <span className="fp-soft">/</span>
+                          <span className="fp-cyan font-semibold">{row.tp2Pct ?? 0}%</span>
+                          <span className="fp-soft">/</span>
+                          <span className="fp-accent font-semibold">{row.tp3Pct ?? 0}%</span>
+                          <span className="fp-soft">/</span>
+                          <span className="fp-warn font-semibold">{row.tp4Pct ?? 0}%</span>
+                          <span className="fp-soft">/</span>
+                          <span className="fp-violet font-semibold">{row.tp5Pct ?? 0}%</span>
+                          <span className="fp-soft">/</span>
+                          <span className="fp-fuchsia font-bold">{row.tp6Pct ?? 0}%</span>
                         </span>
                       )}
                     </td>
                     <td dir="ltr" className="text-center fp-num text-[11px] whitespace-nowrap">
                       {row.total === 0 ? (
-                        <span className="text-slate-500">—</span>
+                        <span className="fp-soft">—</span>
                       ) : (
                         <span>
-                          <span className="text-amber-300 font-semibold">
+                          <span className="fp-warn font-semibold">
                             Ø {(row.avgMfeR ?? 0).toFixed(2)}R
                           </span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-fuchsia-300 font-bold">
+                          <span className="fp-soft"> · </span>
+                          <span className="fp-fuchsia font-bold">
                             Max {(row.maxMfeR ?? 0).toFixed(1)}R
                           </span>
                         </span>
@@ -635,7 +620,7 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                           {row.bestExitShortLabel}
                         </span>
                       ) : (
-                        <span className="text-slate-500">—</span>
+                        <span className="fp-soft">—</span>
                       )}
                     </td>
                     <td className="text-center fp-num text-[11px] whitespace-nowrap">

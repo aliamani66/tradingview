@@ -485,7 +485,7 @@ describe('dashboardNodeTypes — nodeTypeTable & leaderboard key', () => {
     expect(row.tp4Pct).toBe(25);
   });
 
-  it('suggests fixed_1r as bestExitModel when all trades only reach TP1 and reverse before TP2', () => {
+  it('suggests scale_50_tp1_50_tp2 as bestExitModel when all trades only reach TP1 and reverse before TP2', () => {
     const trades = [0, 1, 2].map((idx) => {
       const tr = makeEvalTrade({
         id: `tp1_only_${idx}`,
@@ -510,8 +510,8 @@ describe('dashboardNodeTypes — nodeTypeTable & leaderboard key', () => {
     });
 
     const [row] = buildNodeTypeTable(trades, { minSample: 1, slMode: 'atr_buffer' });
-    expect(row.bestExitModel).toBe('fixed_1r');
-    expect(row.bestExitShortLabel).toBe('Fixed 1:1');
+    expect(row.bestExitModel).toBe('scale_50_tp1_50_tp2');
+    expect(row.bestExitShortLabel).toBe('50/50 TP2');
   });
 
   it('converts UTC hours to Iran (UTC+03:30) and defines all 6 market session presets', () => {
@@ -530,7 +530,7 @@ describe('dashboardNodeTypes — nodeTypeTable & leaderboard key', () => {
     expect(byId.peak_overlap.hoursUtc).toEqual([12, 13, 14, 15]);
   });
 
-  it('computes tp5Pct, tp6Pct, avgMfeR, maxMfeR and picks fixed_10r when trades reach TP6', () => {
+  it('computes tp5Pct, tp6Pct, avgMfeR, maxMfeR and picks scale_25_tp1_75_tp5 when trades reach TP5/TP6', () => {
     const rawHits = [6, 5, 2, 0];
     const mfeValues = [11.2, 6.8, 2.4, 0.4];
     const trades = rawHits.map((rawHit, idx) => {
@@ -566,6 +566,7 @@ describe('dashboardNodeTypes — nodeTypeTable & leaderboard key', () => {
     expect(row.tp6Pct).toBe(25);
     expect(row.avgMfeR).toBe(5.2);
     expect(row.maxMfeR).toBe(11.2);
+    expect(row.bestExitModel).toBe('scale_25_tp1_75_tp5');
   });
 });
 
@@ -680,10 +681,14 @@ describe('dashboardNodeTypes — weekly fields, zone drawdown and risk class', (
     // The scale-out strategy that keeps every trade of the zone (its session covers all entry hours 9..13).
     // The search keeps only its best candidates, so take whichever stop mode it kept; the table then uses that one.
     const profile = [...cats.low, ...cats.medium, ...cats.high].find(
-      (p) => p.exitModel === 'scale_out_be' && [9, 10, 11, 12, 13].every((h) => p.allowedHours.includes(h))
+      (p) => [9, 10, 11, 12, 13].every((h) => p.allowedHours.includes(h))
     );
     expect(profile).toBeDefined();
-    const cfg: DashboardMoneyConfig = { ...ZONE_MONEY_CFG, slModeOverride: profile!.slMode };
+    const cfg: DashboardMoneyConfig = {
+      ...ZONE_MONEY_CFG,
+      slModeOverride: profile!.slMode,
+      exitModel: profile!.exitModel,
+    };
     const trades = computePortfolioSimulation(setups, cfg).evaluatedTrades;
     const [row] = buildNodeTypeTable(trades, {
       minSample: 1,
@@ -694,6 +699,49 @@ describe('dashboardNodeTypes — weekly fields, zone drawdown and risk class', (
     expect(row.zoneDdPct).toBe(profile!.maxEquityDdPct);
     expect(row.riskClass).toBe(profile!.riskClass);
     expect(row.riskClass).toBe('medium'); // closed trades alone would say low
+  });
+
+  it('gives riskClass null when a zone fails high-risk limits and matches analyzer when ddUnit is usd', () => {
+    const trades = lowRiskZone(); // 8 weeks, 75% win rate, 4.6% DD ($4.60 on $100)
+    const [rejectedByHigh] = buildNodeTypeTable(trades, {
+      minSample: 30,
+      moneyCfg: ZONE_MONEY_CFG,
+      riskThresholds: {
+        ...DEFAULT_RISK_THRESHOLDS,
+        lowMinWinRate: 90,
+        medMinWinRate: 85,
+        highMinWinRate: 80,
+      },
+    });
+    expect(rejectedByHigh.riskClass).toBeNull();
+
+    const [acceptedByUsd] = buildNodeTypeTable(trades, {
+      minSample: 30,
+      moneyCfg: ZONE_MONEY_CFG,
+      riskThresholds: {
+        ...DEFAULT_RISK_THRESHOLDS,
+        lowDdUnit: 'usd',
+        lowMaxEquityDdPct: 0.1,
+        lowMaxEquityDdMoney: 5,
+      },
+    });
+    expect(acceptedByUsd.riskClass).toBe('low');
+
+    const [rejectedByUsd] = buildNodeTypeTable(trades, {
+      minSample: 30,
+      moneyCfg: ZONE_MONEY_CFG,
+      riskThresholds: {
+        ...DEFAULT_RISK_THRESHOLDS,
+        lowDdUnit: 'usd',
+        lowMaxEquityDdPct: 100,
+        lowMaxEquityDdMoney: 3,
+        medDdUnit: 'usd',
+        medMaxEquityDdMoney: 3,
+        highDdUnit: 'usd',
+        highMaxEquityDdMoney: 3,
+      },
+    });
+    expect(rejectedByUsd.riskClass).toBeNull();
   });
 
   it('only open trades', () => {

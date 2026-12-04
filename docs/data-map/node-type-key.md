@@ -10,7 +10,7 @@
 - `simulateSingleNodeTrade` copies it to `SimulatedTradeSetup.nodeTypeKey` (fallback `box.displayLabel`); backtest `tradePass` copies it from `NodeInterval.nodeTypeKey`, which `TimelineRecorder` took from the box or built with the same call.
 - Backtest runs store it in the run records; `normalizeStoredTrade` in `dataSource` reads it back without a fallback.
 - `nodeTypeKeyOf` (fallback `tfTag | conciseRole`) is the single reader; `nodeGroupKeyOf` and `roleFamilyOf` derive group keys (modes `exact`, `role_family`, `tf_role_family`).
-- Used by node type table, kings leaderboard, analyzer zone selection, zone lock and `isQualifiedGoldenKing` (allowed kings list).
+- Used by node type table, loss-intel leaderboard, analyzer zone selection, zone lock and `isQualifiedGoldenKing` (allowed kings list).
 - Shown in the node type table, trade journal and trade inspection label.
 
 ## Files
@@ -25,7 +25,6 @@
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `nodeName` | Shows and sorts the journal node column by nodeTypeKey. |
 | `frontend/src/flagpro/dashboard/dataSource.ts` | carry | `normalizeStoredTrade` | Copies nodeTypeKey from a stored backtest record without a fallback. |
 | `frontend/src/flagpro/dashboard/EquityCurveCanvas.tsx` | show | `EquityCurveCanvas` | Displays nodeName or nodeTypeKey (fallback conciseRole) in the hover tooltip. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use | `activeSetups` | Filters trades by picked king keys using an inline copy of the key fallback. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute, define, use | `nodeTypeKeyOf`, `nodeGroupKeyOf`, `roleFamilyOf`, `NodeGroupingMode` | Defines the key reader, group keys and role family and builds the node type table from them. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | use, show | `grouping`, `NodeGroupingMode` | Switches grouping mode (default tf_role_family) and shows rows by key. |
 | `frontend/src/flagpro/engine/chainEngine.ts` | compute | `refreshBoxIdentitiesWithSwapGen`, `buildBoxPassportsAndChains` | Sets box.nodeTypeKey from identity with the real swap generation. |
@@ -44,7 +43,6 @@
 ## Inconsistencies
 
 - `nodeTypeKeyOf` (`dashboard/nodeTypeTable.ts`) falls back to `tfTag | conciseRole`, but `simulateSingleNodeTrade` (`engine/singleNodeSim.ts`) falls back to `box.displayLabel`, `signatureOf` and `TimelineRecorder.observe` (`backtest/nodeTimeline.ts`) fall back to `formatNodeName(identity, {showRefTf: true})`, and `isQualifiedGoldenKing` gets `box.nodeTypeKey || box.displayLabel`; displayLabel depends on showOriginSourceTag and labelFormat, so the same node can get different keys.
-- The fallback `${tfTag} | ${conciseRole}` is written inline again in `FlagProDashboardApp` (`activeSetups`, custom_kings filter) instead of calling `nodeTypeKeyOf`.
 - `normalizeStoredTrade` (`dashboard/dataSource.ts`) keeps `nodeTypeKey` undefined when a stored record lacks it, while `simulateSingleNodeTrade` always sets it.
 - `roleFamilyOf` (`dashboard/nodeTypeTable.ts`) uses `identity.roles` joined by "/" when identity exists (can give "LS/Origin"), but otherwise guesses from substrings of the key and returns only the first match (Origin, DP, Mouth, Swap, RS, LS), so the same node can land in different groups.
 - Default grouping differs: `analyzeBacktestRun` (`dashboard/backtestAnalyzer.ts`) and `NodeTypeTableView` use `tf_role_family`; `BacktestAnalyzerView` starts at `activeFilter?.grouping ?? 'exact'` and the auto run in `FlagProDashboardApp` applies `exact`.

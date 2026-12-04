@@ -306,7 +306,8 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
       [tp2Trade, tp3Trade, tp1BeTrade, lossTrade],
       BASE_CFG
     );
-    expect(rows.length).toBeGreaterThanOrEqual(10);
+    expect(rows.length).toBe(9);
+    expect(rows.some((r) => r.model.startsWith('fixed_') || r.model.startsWith('be_tp1_full_'))).toBe(false);
 
     const byModel = Object.fromEntries(rows.map((r) => [r.model, r.kpis.totalNetR]));
     // tp2Trade: 1.75, tp3Trade: 1.75, tp1BeTrade: 0.25, loss: -1 => 2.75
@@ -317,8 +318,6 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
     expect(byModel.scale_25_tp1_75_tp3).toBeCloseTo(2.0, 2);
     // tp2Trade: 0.5, tp3Trade: 2.0, tp1BeTrade: 0.5, loss: -1 => 2.0
     expect(byModel.scale_50_tp1_50_tp3).toBeCloseTo(2.0, 2);
-    // tp2Trade: 2.0, tp3Trade: 2.0, tp1BeTrade: 0, loss: -1 => 3.0
-    expect(byModel.be_tp1_full_tp2).toBeCloseTo(3.0, 2);
   });
 
   it('captures MT5-style floating Equity Drawdown when winning trades dipped near SL', () => {

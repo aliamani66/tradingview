@@ -5,7 +5,6 @@ import {
   StoredRunSummary,
 } from '../backtest/backtestApi';
 import { BacktestTrade } from '../backtest/tradePass';
-import { formatPickedKingsCsv } from '../engine/tradeFilters';
 import {
   buildZoneLockFromSelection,
   normalizeZoneLock,
@@ -43,31 +42,38 @@ import {
   buildScaleOutComparison,
   computePortfolioSimulation,
   DashboardMoneyConfig,
+  DEFAULT_LOT_SIZE,
+  DEFAULT_STARTING_BALANCE,
   defaultPipValuePerStdLot,
   EvaluatedMoneyTrade,
   ExitStrategyModel,
   setupMatchesAnyAntiSlFilter,
 } from './analyticsEngine';
 import {
+  buildSmartAuditLines,
   extractStrategyCategories,
   loadAnalyzerRules,
   pickDefaultCategory,
+  saveAnalyzerRules,
+  STRATEGY_CATEGORY_LABELS_FA,
   StrategyCategories,
   StrategyCategoryId,
   StrategyRankSortBy,
 } from './backtestAnalyzer';
-import { profileSelectionKey } from './BacktestAnalyzerView';
 import {
   AnalyzerDashboardFilter,
   BacktestAnalyzerView,
   BasketOverrideMode,
+  buildAnalyzerDatasetSig,
+  buildAnalyzerEvalSig,
   buildRuleFromProfile,
   deriveUnionFromRules,
+  profileSelectionKey,
   SelectedStrategyRef,
   ZoneSourceTag,
 } from './BacktestAnalyzerView';
 import { describeHoursFa, extractZoneLockRules } from '../ui/zoneLockSummary';
-import { BacktestPanel } from './BacktestPanel';
+import { BacktestPanel, BacktestRunLiveStatus } from './BacktestPanel';
 import { DashboardChainsTab } from './DashboardChainsTab';
 import { DashboardEquityTab } from './DashboardEquityTab';
 import { DashboardHeaderKpis } from './DashboardHeaderKpis';
@@ -75,7 +81,13 @@ import { DashboardKingsTab } from './DashboardKingsTab';
 import { DashboardMonitoringTabs } from './DashboardMonitoringTabs';
 import { DashboardOptimizationTabs } from './DashboardOptimizationTabs';
 import { DashboardSidebar } from './DashboardSidebar';
-import { DashboardTabId, DatasetScopeMode } from './dashboardTypes';
+import {
+  DashboardThemeId,
+  loadDashboardTheme,
+  saveDashboardTheme,
+} from './dashboardThemes';
+import { roundWholeDollar } from './dashboardFormat';
+import { AnalyzerSubTabId, DashboardTabId, DatasetScopeMode } from './dashboardTypes';
 import {
   DashboardSource,
   isBacktestSnapshot,
@@ -146,7 +158,7 @@ export function resolveBasketHydrationOnSymbolChange(
   };
 }
 
-function loadInitialBasketState(symbol?: string): {
+export function loadInitialBasketState(symbol?: string): {
   basketRules: ZoneFilterRule[];
   zoneSources: Record<string, ZoneSourceTag[]>;
   basketOverrideMode: BasketOverrideMode;
@@ -157,6 +169,9 @@ function loadInitialBasketState(symbol?: string): {
       localStorage.getItem(LS_DASHBOARD_BASKET_KEY);
     if (!raw) return { basketRules: [], zoneSources: {}, basketOverrideMode: 'per_rule' };
     const parsed = JSON.parse(raw);
+    if (parsed?.source === 'auto') {
+      return { basketRules: [], zoneSources: {}, basketOverrideMode: 'per_rule' };
+    }
     const rules = Array.isArray(parsed?.basketRules)
       ? (parsed.basketRules as ZoneFilterRule[])
       : [];
@@ -177,6 +192,7 @@ export function persistBasketState(
     basketRules: ZoneFilterRule[];
     zoneSources: Record<string, ZoneSourceTag[]>;
     basketOverrideMode: BasketOverrideMode;
+    source?: 'auto' | 'manual';
   },
   symbol?: string
 ): void {
@@ -185,6 +201,35 @@ export function persistBasketState(
     localStorage.setItem(basketStorageKey(symbol), json);
     if (!symbol) localStorage.setItem(LS_DASHBOARD_BASKET_KEY, json);
   } catch {}
+}
+
+/**
+ * Pure mount/hydration gate for initial auto-smart preset application: ensures `autoSmart` waits until
+ * `activateSymbol` has hydrated `basketOwnerSymbol === snapshotSymbol` before auto-picking a strategy.
+ */
+export function shouldRunAutoSmartOnLoad(params: {
+  autoRunSmart: boolean;
+  autoSmartPaused: boolean;
+  basketRulesCount: number;
+  hasAnalyzerFilter: boolean;
+  basketOwnerSymbol: string;
+  snapshotSymbol: string;
+  rawPoolCount: number;
+}): boolean {
+  const {
+    autoRunSmart,
+    autoSmartPaused,
+    basketRulesCount,
+    hasAnalyzerFilter,
+    basketOwnerSymbol,
+    snapshotSymbol,
+    rawPoolCount,
+  } = params;
+  if (!autoRunSmart || autoSmartPaused || basketRulesCount > 0 || hasAnalyzerFilter) return false;
+  if (rawPoolCount <= 0) return false;
+  const owner = normSymbolKey(basketOwnerSymbol);
+  const snapSym = normSymbolKey(snapshotSymbol);
+  return owner.length > 0 && owner === snapSym;
 }
 
 export function shouldAcceptSyncedSnapshot(
@@ -217,32 +262,30 @@ export function materializeZoneLockForChart(
   };
 }
 
-const KNOWN_TF_TAGS_ALL = ['W1', 'D1', 'H4', 'H1', 'M15', 'M5', 'M1'];
-
-export function buildKingsZoneLock(
-  pickedKingKeys: string[],
-  exitModel: ExitStrategyModel,
-  nowMs: number
-): ZoneLockSettings | null {
-  if (pickedKingKeys.length === 0) return null;
-  const tfSet = new Set<string>();
-  for (const k of pickedKingKeys) {
-    const head = k.trim().split(/[\s|]/)[0]?.toUpperCase();
-    if (head && KNOWN_TF_TAGS_ALL.includes(head)) tfSet.add(head);
+export function resolveUniformChartSyncModels(params: {
+  lock: ZoneLockSettings;
+  basketOverrideMode: BasketOverrideMode;
+  slModeOverride: StopLossMode;
+  exitModel: ExitStrategyModel;
+}): { slMode?: StopLossMode; exitModel: ExitStrategyModel } {
+  const { lock, basketOverrideMode, slModeOverride, exitModel } = params;
+  if (basketOverrideMode === 'global_override') {
+    return { slMode: slModeOverride, exitModel };
   }
-  const allowedTfs = tfSet.size > 0 ? Array.from(tfSet) : ['M5', 'M15', 'M1'];
-  return buildZoneLockFromSelection({
-    filter: {
-      allowedTfs,
-      allowedHours: Array.from({ length: 24 }, (_, i) => i),
-      side: 'ALL',
-      selectedZoneKeys: [...pickedKingKeys],
-      grouping: 'exact',
-    },
-    exitModel,
-    nowMs,
-    sourceLabel: 'سلاطین منتخب',
-  });
+  const rules = lock.rules ?? [];
+  if (rules.length === 0) {
+    return { slMode: slModeOverride, exitModel };
+  }
+  const slModes = Array.from(
+    new Set(rules.map((r) => r.slMode).filter((m): m is StopLossMode => Boolean(m)))
+  );
+  const exitModels = Array.from(
+    new Set(rules.map((r) => r.exitModel).filter((m): m is ExitStrategyModel => Boolean(m)))
+  );
+  return {
+    slMode: slModes.length === 1 ? slModes[0] : undefined,
+    exitModel: exitModels.length === 1 ? exitModels[0] : exitModel,
+  };
 }
 
 export function resolveActiveSetupPool(params: {
@@ -250,19 +293,12 @@ export function resolveActiveSetupPool(params: {
   isRunSource: boolean;
   scopeMode: DatasetScopeMode;
   rawPool: SimulatedTradeSetup[];
-  pickedKingKeys: string[];
   analyzerFilter: AnalyzerDashboardFilter | null;
 }): SimulatedTradeSetup[] {
-  const { snapshot, isRunSource, scopeMode, rawPool, pickedKingKeys, analyzerFilter } = params;
+  const { snapshot, isRunSource, scopeMode, rawPool, analyzerFilter } = params;
   if (!snapshot) return [];
   if (isRunSource || scopeMode === 'raw_unfiltered') {
     return rawPool;
-  }
-  if (scopeMode === 'custom_kings' && pickedKingKeys.length > 0) {
-    const set = new Set(pickedKingKeys);
-    return rawPool.filter(
-      (t) => set.has(t.nodeTypeKey || `${t.tfTag} | ${t.conciseRole}`)
-    );
   }
   if (analyzerFilter !== null) {
     return rawPool;
@@ -272,11 +308,10 @@ export function resolveActiveSetupPool(params: {
 
 export function buildScenarioSettingsPatch(params: {
   activeSettings: FlagProSettings;
-  scopeMode: DatasetScopeMode;
-  pickedKingKeys: string[];
   analyzerFilter: AnalyzerDashboardFilter | null;
   slModeOverride: StopLossMode;
   exitModel: ExitStrategyModel;
+  minStopPips?: number;
   sourceLabel?: string;
   isBacktestSnapshot?: boolean;
   basketOverrideMode?: BasketOverrideMode;
@@ -284,11 +319,10 @@ export function buildScenarioSettingsPatch(params: {
 }): Partial<FlagProSettings> {
   const {
     activeSettings,
-    scopeMode,
-    pickedKingKeys,
     analyzerFilter,
     slModeOverride,
     exitModel,
+    minStopPips,
     sourceLabel,
     isBacktestSnapshot = false,
     basketOverrideMode = 'per_rule',
@@ -341,19 +375,17 @@ export function buildScenarioSettingsPatch(params: {
     ...antiSlPatch,
     slMode: slModeOverride,
     exitModel,
-    zoneLock: analyzerFilter ? builtLock : (activeSettings.zoneLock ?? null),
-    ...(scopeMode === 'custom_kings' && pickedKingKeys.length > 0
-      ? {
-          onlyTradeKings: true,
-          allowedKingsCsv: formatPickedKingsCsv(pickedKingKeys),
-        }
+    ...(typeof minStopPips === 'number' && Number.isFinite(minStopPips)
+      ? { minStopPips: Math.max(0, minStopPips) }
       : {}),
+    zoneLock: analyzerFilter ? builtLock : (activeSettings.zoneLock ?? null),
   };
 }
 
 export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): {
   slModeOverride?: StopLossMode;
   exitModel?: ExitStrategyModel;
+  minStopPips?: number;
   zoneLock: ZoneLockSettings | null;
   analyzerFilter: AnalyzerDashboardFilter | null;
   basketRules: ZoneFilterRule[];
@@ -378,10 +410,15 @@ export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): 
       : normalizedLock?.exitModel && VALID_EXIT_MODEL_SET.has(normalizedLock.exitModel)
       ? normalizedLock.exitModel
       : undefined;
+  const minStopPips =
+    typeof patch.minStopPips === 'number' && Number.isFinite(patch.minStopPips)
+      ? Math.max(0, patch.minStopPips)
+      : undefined;
   if (!normalizedLock) {
     return {
       slModeOverride,
       exitModel,
+      minStopPips,
       zoneLock: null,
       analyzerFilter: null,
       basketRules: [],
@@ -405,6 +442,7 @@ export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): 
   return {
     slModeOverride,
     exitModel,
+    minStopPips,
     zoneLock: normalizedLock,
     analyzerFilter,
     basketRules: rules,
@@ -452,7 +490,7 @@ export function buildJournalCsvRows(
       resolvedSlPrice: slPrice.toFixed(digits),
       resolvedExitPrice: exitPrice > 0 ? exitPrice.toFixed(digits) : '',
       resolvedR: String(rVal),
-      netMoney: row.netMoney.toFixed(2),
+      netMoney: String(roundWholeDollar(row.netMoney)),
       exitReason: row.resolvedExitReason ?? row.outcomeLabel,
       matchedRuleLabel: row.matchedRuleLabel ?? '',
     };
@@ -519,12 +557,49 @@ function persistDashboardSource(src: DashboardSource): void {
   } catch {}
 }
 
+function toInspectableBacktestTrade(
+  row: EvaluatedMoneyTrade,
+  matchedBox: {
+    t1Ms: number;
+    t2Ms: number;
+    top: number;
+    bottom: number;
+    confirmationTimeMs: number;
+  } | undefined,
+  slFallback: StopLossMode,
+  exitFallback: ExitStrategyModel
+): BacktestTrade {
+  const existingGeom = (row.setup as BacktestTrade).boxGeometry;
+  return {
+    ...(row.setup as BacktestTrade),
+    appliedSlMode: row.appliedSlMode ?? row.setup.appliedSlMode ?? slFallback,
+    appliedExitModel: row.appliedExitModel ?? row.setup.appliedExitModel ?? exitFallback,
+    matchedRuleLabel: row.matchedRuleLabel ?? row.setup.matchedRuleLabel,
+    ...(!existingGeom && matchedBox
+      ? {
+          boxGeometry: {
+            t1Ms: matchedBox.t1Ms,
+            t2Ms: matchedBox.t2Ms,
+            top: matchedBox.top,
+            bottom: matchedBox.bottom,
+            confirmationTimeMs: matchedBox.confirmationTimeMs,
+          },
+        }
+      : {}),
+  };
+}
+
 export const FlagProDashboardApp: React.FC = () => {
   const initialSymbol =
     new URLSearchParams(window.location.search).get('symbol') || '';
 
-  const [activeTab, setActiveTab] = useState<DashboardTabId>('equity');
+  const [activeTab, setActiveTab] = useState<DashboardTabId>('analyzer');
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [themeId, setThemeIdState] = useState<DashboardThemeId>(() => loadDashboardTheme());
+  const handleChangeTheme = (next: DashboardThemeId) => {
+    setThemeIdState(next);
+    saveDashboardTheme(next);
+  };
   const [selectedSymbol, setSelectedSymbol] = useState<string>(initialSymbol);
   const [storedSymbols, setStoredSymbols] = useState<StoredSymbolSummary[]>([]);
   const [storedRuns, setStoredRuns] = useState<StoredRunSummary[]>([]);
@@ -538,6 +613,15 @@ export const FlagProDashboardApp: React.FC = () => {
   const selectedSymbolRef = useRef<string>(initialSymbol);
   selectedSymbolRef.current = selectedSymbol;
   const [minSample, setMinSample] = useState<number>(30);
+  const [analyzerMinSample, setAnalyzerMinSample] = useState<number>(
+    () => loadAnalyzerRules().minSample
+  );
+  const [analyzerAutoAuditLines, setAnalyzerAutoAuditLines] = useState<string[] | null>(null);
+  const [categoriesEvalSig, setCategoriesEvalSig] = useState<string>('');
+  const [filterResetSeq, setFilterResetSeq] = useState<number>(0);
+  const basketSourceRef = useRef<'auto' | 'manual'>(
+    initialBasket.basketRules.length > 0 ? 'manual' : 'auto'
+  );
   const [basketRules, setBasketRulesState] = useState<ZoneFilterRule[]>(initialBasket.basketRules);
   const [zoneSources, setZoneSourcesState] = useState<Record<string, ZoneSourceTag[]>>(
     initialBasket.zoneSources
@@ -560,10 +644,14 @@ export const FlagProDashboardApp: React.FC = () => {
 
   useEffect(() => {
     if (!canPersistBasketForSymbol(selectedSymbol, basketOwnerSymbol)) return;
-    persistBasketState({ basketRules, zoneSources, basketOverrideMode }, selectedSymbol);
+    persistBasketState(
+      { basketRules, zoneSources, basketOverrideMode, source: basketSourceRef.current },
+      selectedSymbol
+    );
   }, [basketRules, zoneSources, basketOverrideMode, selectedSymbol, basketOwnerSymbol]);
 
   const setBasketRules = (next: ZoneFilterRule[]) => {
+    basketSourceRef.current = 'manual';
     if (next.length === 0 && basketRules.length > 0) {
       setAutoSmartPaused(true);
     }
@@ -621,20 +709,23 @@ export const FlagProDashboardApp: React.FC = () => {
 
   // Money & Simulation Controls
   const [scopeMode, setScopeMode] = useState<DatasetScopeMode>('chart_filtered');
-  const [startingBalance, setStartingBalance] = useState<number>(100);
-  const [lotSize, setLotSize] = useState<number>(0.04);
+  const [startingBalance, setStartingBalance] = useState<number>(DEFAULT_STARTING_BALANCE);
+  const [lotSize, setLotSize] = useState<number>(DEFAULT_LOT_SIZE);
   const [pipValuePerStdLot, setPipValuePerStdLot] = useState<number>(10);
   const [commissionPerLot, setCommissionPerLot] = useState<number>(6);
   const [exitModel, setExitModel] = useState<ExitStrategyModel>('scale_out_be');
   const [slModeOverride, setSlModeOverride] = useState<StopLossMode>('atr_buffer');
+  const [minStopPips, setMinStopPips] = useState<number>(() => loadAnalyzerRules().minStopPips);
+  const [analyzerSubTab, setAnalyzerSubTab] = useState<AnalyzerSubTabId>('output');
+  const [isAutoAnalyzing, setIsAutoAnalyzing] = useState<boolean>(false);
+  const [backtestLiveStatus, setBacktestLiveStatus] = useState<BacktestRunLiveStatus | null>(null);
   const [showDrawdown, setShowDrawdown] = useState<boolean>(true);
   // Kings/node/mouth tables switch to active-filter pool automatically when a basket/filter is active.
   const [tablesUseActiveFilter, setTablesUseActiveFilter] = useState<boolean>(
     () => initialBasket.basketRules.length > 0
   );
 
-  // Custom Kings Picker & Journal Filters
-  const [pickedKingKeys, setPickedKingKeys] = useState<string[]>([]);
+  // Scenario & Journal Filters
   const [newScenarioName, setNewScenarioName] = useState<string>('');
   const [journalSearch, setJournalSearch] = useState<string>('');
   const [journalTfFilter, setJournalTfFilter] = useState<string>('ALL');
@@ -697,6 +788,8 @@ export const FlagProDashboardApp: React.FC = () => {
     );
     if (hydrated) {
       basketOwnerSymbolRef.current = hydrated.nextOwnerSymbol;
+      basketSourceRef.current = hydrated.basketRules.length > 0 ? 'manual' : 'auto';
+      lastAutoSmartKeyRef.current = '';
       setBasketOwnerSymbol(hydrated.nextOwnerSymbol);
       setBasketRulesState(hydrated.basketRules);
       setZoneSourcesState(hydrated.zoneSources);
@@ -704,22 +797,25 @@ export const FlagProDashboardApp: React.FC = () => {
       setAnalyzerFilter(hydrated.analyzerFilter);
       setTablesUseActiveFilter(hydrated.tablesUseActiveFilter);
       setAutoSmartPaused(false);
-      setPickedKingKeys([]);
       setAnalyzerCategories(null);
       setAnalyzerActiveCategory(null);
       setAnalyzerSelectedStrategy(null);
+      setAnalyzerAutoAuditLines(null);
+      setCategoriesEvalSig('');
+      setFilterResetSeq((n) => n + 1);
     }
     selectedSymbolRef.current = nextSym;
     setSelectedSymbol(nextSym);
   }, []);
 
-  const reloadFromDatabase = async (symOverride?: string) => {
+  const reloadFromDatabase = async (symOverride?: string, isCancelled?: () => boolean) => {
     const targetSym = symOverride ?? selectedSymbol;
     const [syms, scenarios, runs] = await Promise.all([
       fetchFlagProSymbols(),
       fetchSavedScenariosFromDb(),
       backtestApi.listRuns().catch(() => [] as StoredRunSummary[]),
     ]);
+    if (isCancelled?.()) return;
     runs.sort((a, b) => b.createdAtMs - a.createdAtMs);
     setStoredSymbols(syms);
     setSavedScenarios(scenarios);
@@ -728,49 +824,36 @@ export const FlagProDashboardApp: React.FC = () => {
     if (dataSource.kind === 'run') {
       try {
         const run = await backtestApi.getRun(dataSource.runId);
+        if (isCancelled?.()) return;
         setSnapshot(runToSnapshot(run));
         activateSymbol(run.symbol);
         setScopeMode('raw_unfiltered');
         setSyncPulseAt(Date.now());
         return;
       } catch {
+        if (isCancelled?.()) return;
         setDataSource({ kind: 'live' });
       }
     }
 
     const snap = await fetchFlagProSnapshotFromDb(targetSym || undefined);
+    if (isCancelled?.()) return;
     if (snap) {
       setSnapshot(snap);
-      if (!targetSym) activateSymbol(snap.symbol);
+      if (!targetSym && !selectedSymbolRef.current) activateSymbol(snap.symbol);
       setSyncPulseAt(Date.now());
     }
   };
 
   useEffect(() => {
-    void reloadFromDatabase(initialSymbol);
-  }, []);
-
-  useEffect(() => {
-    if (dataSource.kind === 'run') {
-      setScopeMode('raw_unfiltered');
-      backtestApi
-        .getRun(dataSource.runId)
-        .then((run) => {
-          setSnapshot(runToSnapshot(run));
-          activateSymbol(run.symbol);
-          setSyncPulseAt(Date.now());
-        })
-        .catch(() => {
-          setDataSource({ kind: 'live' });
-        });
-    } else {
-      void fetchFlagProSnapshotFromDb(selectedSymbol || undefined).then((snap) => {
-        if (snap) {
-          setSnapshot(snap);
-          setSyncPulseAt(Date.now());
-        }
-      });
-    }
+    let cancelled = false;
+    void reloadFromDatabase(
+      selectedSymbolRef.current || initialSymbol,
+      () => cancelled
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [dataSource.kind, dataSource.kind === 'run' ? dataSource.runId : 'live']);
 
   useEffect(() => {
@@ -799,9 +882,17 @@ export const FlagProDashboardApp: React.FC = () => {
       commissionPerLot,
       exitModel,
       slModeOverride,
+      minStopPips,
     }),
-    [startingBalance, lotSize, pipValuePerStdLot, commissionPerLot, exitModel, slModeOverride]
+    [startingBalance, lotSize, pipValuePerStdLot, commissionPerLot, exitModel, slModeOverride, minStopPips]
   );
+
+  const handleMinStopPipsChange = useCallback((nextVal: number) => {
+    const clean = Number.isFinite(nextVal) ? Math.max(0, nextVal) : 0;
+    setMinStopPips(clean);
+    const cur = loadAnalyzerRules();
+    saveAnalyzerRules({ ...cur, minStopPips: clean });
+  }, []);
 
   const rawPool: SimulatedTradeSetup[] = useMemo(() => {
     if (!snapshot) return [];
@@ -818,7 +909,6 @@ export const FlagProDashboardApp: React.FC = () => {
       isRunSource,
       scopeMode,
       rawPool,
-      pickedKingKeys,
       analyzerFilter,
     });
 
@@ -838,7 +928,6 @@ export const FlagProDashboardApp: React.FC = () => {
     isRunSource,
     scopeMode,
     rawPool,
-    pickedKingKeys,
     analyzerFilter,
     enabledAntiSlFilters,
     moneyCfg.slModeOverride,
@@ -870,72 +959,143 @@ export const FlagProDashboardApp: React.FC = () => {
   // Auto-apply Smart Analyzer preset on load / run change when `autoRunSmart` is enabled
   const lastAutoSmartKeyRef = React.useRef<string>('');
   useEffect(() => {
-    if (autoSmartPaused || basketRules.length > 0 || analyzerFilter !== null) return;
-    if (rawAntiSlPool.length === 0) return;
     const rules = loadAnalyzerRules();
-    if (!rules.autoRunSmart) return;
+    if (
+      !shouldRunAutoSmartOnLoad({
+        autoRunSmart: rules.autoRunSmart,
+        autoSmartPaused,
+        basketRulesCount: basketRules.length,
+        hasAnalyzerFilter: analyzerFilter !== null,
+        basketOwnerSymbol,
+        snapshotSymbol: snapshot?.symbol || '',
+        rawPoolCount: rawAntiSlPool.length,
+      })
+    ) {
+      return;
+    }
     const dsKey = `${dataSource.kind === 'run' ? dataSource.runId : snapshot?.symbol || ''}:${rawPool.length}:${enabledAntiSlFilters.size}`;
     if (lastAutoSmartKeyRef.current === dsKey) return;
-    lastAutoSmartKeyRef.current = dsKey;
-    const cats = extractStrategyCategories({
-      rawSetups: rawAntiSlPool,
-      moneyCfg,
-      excludeH4AndAbove: rules.excludeH4Plus,
-      minSample: rules.minSample,
-      maxEquityDdCapPct: analyzerMaxEqDdCapPct > 0 ? analyzerMaxEqDdCapPct : undefined,
-      riskThresholds: rules.risk,
-      topNPerCategory: 20,
-    });
-    const chosenCat =
-      analyzerActiveCategory && cats[analyzerActiveCategory].length > 0
-        ? analyzerActiveCategory
-        : pickDefaultCategory(cats);
-    const profiles = chosenCat ? cats[chosenCat] : [];
-    setAnalyzerCategories(cats);
-    setAnalyzerActiveCategory(chosenCat);
-    // Profiles flagged accountWiped (floating drawdown 100%) are never applied automatically.
-    const picked = profiles.find((p) => !p.accountWiped);
-    if (picked) {
-      if (chosenCat) {
-        setAnalyzerSelectedStrategy({
-          category: chosenCat,
-          profileKey: profileSelectionKey(picked),
-          rank: picked.rank,
+
+    let cancelled = false;
+    let rafId = 0;
+    let timerId = 0;
+    setIsAutoAnalyzing(true);
+
+    const exec = () => {
+      if (cancelled) return;
+      try {
+        lastAutoSmartKeyRef.current = dsKey;
+        const freshRules = loadAnalyzerRules();
+        const lockedSlMode = freshRules.lockOptimizerToSelectedModels ? moneyCfg.slModeOverride : undefined;
+        const lockedExitModel = freshRules.lockOptimizerToSelectedModels ? moneyCfg.exitModel : undefined;
+        const cats = extractStrategyCategories({
+          rawSetups: rawAntiSlPool,
+          moneyCfg,
+          excludeH4AndAbove: freshRules.excludeH4Plus,
+          minSample: analyzerMinSample,
+          maxEquityDdCapPct: analyzerMaxEqDdCapPct > 0 ? analyzerMaxEqDdCapPct : undefined,
+          lockedSlMode,
+          lockedExitModel,
+          riskThresholds: freshRules.risk,
+          topNPerCategory: 20,
         });
+        const evalSig = buildAnalyzerEvalSig({
+          startingBalance: moneyCfg.startingBalance,
+          lotSize: moneyCfg.lotSize,
+          pipValuePerStdLot: moneyCfg.pipValuePerStdLot,
+          commissionPerLot: moneyCfg.commissionPerLot,
+          minStopPips: moneyCfg.minStopPips ?? 0,
+          excludeH4Plus: freshRules.excludeH4Plus,
+          minSample: analyzerMinSample,
+          maxEqDdCapPct: analyzerMaxEqDdCapPct,
+          riskThresholds: freshRules.risk,
+          datasetSig: buildAnalyzerDatasetSig(rawAntiSlPool),
+          lockOptimizerModels: Boolean(freshRules.lockOptimizerToSelectedModels),
+          slModeOverride: moneyCfg.slModeOverride,
+          exitModel: moneyCfg.exitModel,
+        });
+        const chosenCat = pickDefaultCategory(cats);
+        const profiles = chosenCat ? cats[chosenCat] : [];
+        setCategoriesEvalSig(evalSig);
+        setAnalyzerCategories(cats);
+        setAnalyzerActiveCategory(chosenCat);
+        // Profiles flagged accountWiped (floating drawdown 100%) are never applied automatically.
+        const picked = profiles.find((p) => !p.accountWiped);
+        if (picked) {
+          const catLabel = chosenCat ? `${STRATEGY_CATEGORY_LABELS_FA[chosenCat]} #${picked.rank}` : `رتبه #${picked.rank}`;
+          if (chosenCat) {
+            setAnalyzerSelectedStrategy({
+              category: chosenCat,
+              profileKey: profileSelectionKey(picked),
+              rank: picked.rank,
+            });
+          }
+          const rule = buildRuleFromProfile(picked, catLabel);
+          const nextFilter: AnalyzerDashboardFilter = {
+            allowedTfs: rule.allowedTfs,
+            allowedHours: rule.allowedHours,
+            side: rule.side,
+            selectedZoneKeys: rule.selectedZoneKeys,
+            grouping: 'exact',
+            rules: [rule],
+          };
+          basketSourceRef.current = 'auto';
+          setBasketRulesState([rule]);
+          setBasketOverrideModeState('per_rule');
+          const nextSources: Record<string, ZoneSourceTag[]> = {};
+          const srcTag: ZoneSourceTag = {
+            label: rule.label ?? catLabel,
+            hoursIran: describeHoursFa(picked.allowedHours),
+          };
+          for (const zk of picked.selectedZoneKeys) nextSources[zk] = [srcTag];
+          setZoneSourcesState(nextSources);
+          setAnalyzerFilter(nextFilter);
+          setTablesUseActiveFilter(true);
+        }
+        setAnalyzerAutoAuditLines(
+          buildSmartAuditLines({
+            cats,
+            chosenCategory: chosenCat,
+            rawSetups: rawAntiSlPool,
+            moneyCfg,
+            excludeH4Plus: freshRules.excludeH4Plus,
+            minSample: analyzerMinSample,
+            applied: Boolean(picked),
+            baseEvaluatedTrades: rawLeaderboardSim.evaluatedTrades,
+          })
+        );
+      } finally {
+        if (!cancelled) setIsAutoAnalyzing(false);
       }
-      const rule = buildRuleFromProfile(picked, `رتبه #${picked.rank}`);
-      const nextFilter: AnalyzerDashboardFilter = {
-        allowedTfs: rule.allowedTfs,
-        allowedHours: rule.allowedHours,
-        side: rule.side,
-        selectedZoneKeys: rule.selectedZoneKeys,
-        grouping: 'exact',
-        rules: [rule],
-      };
-      setSlModeOverride(picked.slMode);
-      setExitModel(picked.exitModel);
-      setBasketRulesState([rule]);
-      setBasketOverrideModeState('per_rule');
-      const nextSources: Record<string, ZoneSourceTag[]> = {};
-      const srcTag: ZoneSourceTag = {
-        label: rule.label ?? `رتبه #${picked.rank}`,
-        hoursIran: describeHoursFa(picked.allowedHours),
-      };
-      for (const zk of picked.selectedZoneKeys) nextSources[zk] = [srcTag];
-      setZoneSourcesState(nextSources);
-      setAnalyzerFilter(nextFilter);
-      setTablesUseActiveFilter(true);
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        timerId = window.setTimeout(exec, 0);
+      });
+    } else {
+      timerId = window.setTimeout(exec, 0);
     }
+
+    return () => {
+      cancelled = true;
+      if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
+      setIsAutoAnalyzing(false);
+    };
   }, [
     rawAntiSlPool,
+    rawLeaderboardSim.evaluatedTrades,
     dataSource,
     snapshot?.symbol,
+    basketOwnerSymbol,
     enabledAntiSlFilters.size,
     autoSmartPaused,
     basketRules.length,
     analyzerFilter,
     analyzerMaxEqDdCapPct,
-    analyzerActiveCategory,
+    analyzerMinSample,
+    moneyCfg,
   ]);
 
   const tablePoolTrades = tablesUseActiveFilter
@@ -1014,36 +1174,6 @@ export const FlagProDashboardApp: React.FC = () => {
     [sim.evaluatedTrades]
   );
 
-  const handleRunAutoOptimizer = () => {
-    const winners = kingsRows
-      .filter((r) => r.netMoney > 0 && r.profitFactor >= 1.3)
-      .map((r) => r.key);
-    if (winners.length === 0) {
-      notify('الگوی سودده کافی برای بهینه‌سازی خودکار در این بازه یافت نشد.');
-      return;
-    }
-    setPickedKingKeys(winners);
-    setScopeMode('custom_kings');
-    notify(`بهینه‌ساز هوشمند ${winners.length} الگوی برتر سودده را انتخاب کرد.`);
-  };
-
-  const handlePushPickedKingsToChart = async () => {
-    if (pickedKingKeys.length === 0) {
-      notify('ابتدا حداقل یک الگو را از جدول سلاطین تیک بزنید.');
-      return;
-    }
-    const kingsLock = buildKingsZoneLock(pickedKingKeys, exitModel, Date.now());
-    sendDashboardCommandToChart({
-      type: 'apply_settings_to_chart',
-      settingsPatch: {
-        onlyTradeKings: true,
-        allowedKingsCsv: formatPickedKingsCsv(pickedKingKeys),
-        ...(kingsLock ? { zoneLock: kingsLock, exitModel, slMode: slModeOverride } : {}),
-      },
-    });
-    notify(`الگوهای تیک‌خورده (${pickedKingKeys.length}) روی قفل نواحی چارت زنده اعمال شد.`);
-  };
-
   const handleManualSlModeChange = (nextSl: StopLossMode) => {
     setSlModeOverride(nextSl);
     if (basketRules.length > 0) {
@@ -1065,41 +1195,37 @@ export const FlagProDashboardApp: React.FC = () => {
       slModeOverride,
       exitModel
     );
-    let uniformSlMode: StopLossMode | undefined;
-    if (basketOverrideMode === 'global_override') {
-      uniformSlMode = slModeOverride;
-    } else if (materializedLock.rules && materializedLock.rules.length > 0) {
-      const ruleSlModes = Array.from(
-        new Set(
-          materializedLock.rules
-            .map((r) => r.slMode)
-            .filter((m): m is StopLossMode => Boolean(m))
-        )
-      );
-      if (ruleSlModes.length === 1) uniformSlMode = ruleSlModes[0];
-    } else {
-      uniformSlMode = slModeOverride;
-    }
+    const resolvedModels = resolveUniformChartSyncModels({
+      lock: materializedLock,
+      basketOverrideMode,
+      slModeOverride,
+      exitModel,
+    });
+    const chartLock =
+      resolvedModels.exitModel !== materializedLock.exitModel
+        ? { ...materializedLock, exitModel: resolvedModels.exitModel }
+        : materializedLock;
 
     sendDashboardCommandToChart({
       type: 'apply_settings_to_chart',
       settingsPatch: {
-        zoneLock: materializedLock,
-        exitModel,
-        ...(uniformSlMode ? { slMode: uniformSlMode } : {}),
+        zoneLock: chartLock,
+        exitModel: resolvedModels.exitModel,
+        minStopPips,
+        ...(resolvedModels.slMode ? { slMode: resolvedModels.slMode } : {}),
       },
     });
     const chartOpen = await isChartTabOpen(180);
     const sideFa =
-      materializedLock.side === 'ALL'
+      chartLock.side === 'ALL'
         ? 'خرید و فروش'
-        : materializedLock.side === 'BUY'
+        : chartLock.side === 'BUY'
         ? 'فقط خرید'
         : 'فقط فروش';
     notify(
       chartOpen
-        ? `قفل نواحی روی اندیکاتور اعمال شد: ${materializedLock.selectedZoneKeys.length || 'همه'} ناحیه · ${materializedLock.allowedTfs.join('، ')} · ${materializedLock.allowedHours.length} ساعت · ${sideFa}`
-        : `قفل نواحی ذخیره شد و با باز کردن یا فوکوس چارت خودکار اعمال می‌شود (${materializedLock.allowedTfs.join('، ')} · ${sideFa}).`
+        ? `قفل نواحی روی اندیکاتور اعمال شد: ${chartLock.selectedZoneKeys.length || 'همه'} ناحیه · ${chartLock.allowedTfs.join('، ')} · ${chartLock.allowedHours.length} ساعت · ${sideFa}`
+        : `قفل نواحی ذخیره شد و با باز کردن یا فوکوس چارت خودکار اعمال می‌شود (${chartLock.allowedTfs.join('، ')} · ${sideFa}).`
     );
   };
 
@@ -1110,11 +1236,10 @@ export const FlagProDashboardApp: React.FC = () => {
       `سناریوی ${snapshot.symbol} (${sim.kpis.winRate}% WR)`;
     const settingsPatch = buildScenarioSettingsPatch({
       activeSettings: snapshot.activeSettings,
-      scopeMode,
-      pickedKingKeys,
       analyzerFilter,
       slModeOverride,
       exitModel,
+      minStopPips,
       sourceLabel: title,
       isBacktestSnapshot: isRunSource,
       basketOverrideMode,
@@ -1126,8 +1251,6 @@ export const FlagProDashboardApp: React.FC = () => {
       description: `${snapshot.symbol} · ${snapshot.chartTf} · ${
         basketRules.length > 0
           ? `${basketRules.length} قانون سبد`
-          : scopeMode === 'custom_kings'
-          ? `${pickedKingKeys.length} الگوی منتخب`
           : 'تنظیمات فعال چارت'
       }`,
       settingsPatch,
@@ -1212,11 +1335,14 @@ export const FlagProDashboardApp: React.FC = () => {
   const digits = snapshot?.digits ?? 2;
 
   return (
-    <div dir="rtl" className="fp-dashboard h-screen w-screen flex overflow-hidden">
+    <div dir="rtl" data-theme={themeId} className="fp-dashboard h-screen w-screen flex overflow-hidden">
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed bottom-5 left-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#111a2e] border border-[#38bdf8]/60 text-[12px] font-semibold text-white shadow-2xl">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div
+          style={{ borderColor: 'var(--fp-primary-border)' }}
+          className="fixed bottom-5 left-5 z-50 fp-card-elevated flex items-center gap-2 px-4 py-2.5 text-[12px] font-semibold fp-text shadow-2xl"
+        >
+          <CheckCircle2 className="w-4 h-4 fp-profit shrink-0" />
           <span>{toast}</span>
         </div>
       )}
@@ -1246,20 +1372,23 @@ export const FlagProDashboardApp: React.FC = () => {
           isRunSource={isRunSource}
           scopeMode={scopeMode}
           onChangeScopeMode={setScopeMode}
-          pickedKingKeysCount={pickedKingKeys.length}
           rawPoolCount={rawPool.length}
           activeSetupsCount={activeSetups.length}
-          onRunAutoOptimizer={handleRunAutoOptimizer}
           onReloadFromDb={() => void reloadFromDatabase()}
+          backtestLiveStatus={backtestLiveStatus}
+          onJumpToBacktest={() => setActiveTab('backtest')}
           analyzerFilter={analyzerFilter}
           onClearAnalyzerFilter={() => {
+            basketSourceRef.current = 'manual';
             setAnalyzerFilter(null);
             setBasketRulesState([]);
             setZoneSourcesState({});
             setBasketOverrideModeState('per_rule');
             setAnalyzerSelectedStrategy(null);
+            setAnalyzerAutoAuditLines(null);
             setTablesUseActiveFilter(false);
             setAutoSmartPaused(true);
+            setFilterResetSeq((n) => n + 1);
           }}
           enabledAntiSlFilters={enabledAntiSlFilters}
           onClearAntiSlFilters={() => updateAntiSlFilters(new Set())}
@@ -1271,24 +1400,35 @@ export const FlagProDashboardApp: React.FC = () => {
           onChangeCommissionPerLot={setCommissionPerLot}
           pipValuePerStdLot={pipValuePerStdLot}
           onChangePipValuePerStdLot={setPipValuePerStdLot}
+          minStopPips={minStopPips}
+          onChangeMinStopPips={handleMinStopPipsChange}
           slModeOverride={slModeOverride}
           onChangeSlMode={handleManualSlModeChange}
           exitModel={exitModel}
           onChangeExitModel={handleManualExitModelChange}
           onExportCsv={handleExportCsv}
           kpis={sim.kpis}
+          themeId={themeId}
+          onChangeTheme={handleChangeTheme}
           basketOverrideNotice={
             basketRules.length > 0
               ? {
                   ruleCount: basketRules.length,
                   overrideMode: basketOverrideMode,
+                  ...(basketRules.length === 1 && basketOverrideMode === 'per_rule'
+                    ? {
+                        singleRuleSlMode: basketRules[0].slMode ?? slModeOverride,
+                        singleRuleExitModel: basketRules[0].exitModel ?? exitModel,
+                      }
+                    : {}),
                   onRestorePerRule: () => setBasketOverrideMode('per_rule'),
                 }
               : undefined
           }
         />
 
-        {activeTab === 'backtest' && (
+        {/* Kept mounted across tab switches so running deep backtest progress, dates, and cancel ref stay intact */}
+        <div className={activeTab === 'backtest' ? '' : 'hidden'}>
           <BacktestPanel
             defaultSymbol={snapshot?.symbol || selectedSymbol || 'XAUUSD'}
             knownPointSize={snapshot?.pointSize}
@@ -1301,8 +1441,9 @@ export const FlagProDashboardApp: React.FC = () => {
             }}
             onRunsChanged={refreshRunsList}
             onNotify={notify}
+            onRunStatusChange={setBacktestLiveStatus}
           />
-        )}
+        </div>
 
         {activeTab === 'analyzer' && (
           <BacktestAnalyzerView
@@ -1315,7 +1456,13 @@ export const FlagProDashboardApp: React.FC = () => {
             activeFilter={analyzerFilter}
             autoSmartPaused={autoSmartPaused}
             onResumeAutoSmart={() => setAutoSmartPaused(false)}
+            onPauseAutoSmart={() => setAutoSmartPaused(true)}
+            filterResetSeq={filterResetSeq}
+            categoriesEvalSig={categoriesEvalSig}
+            onCategoriesEvalSigChange={setCategoriesEvalSig}
+            isCalculating={isAutoAnalyzing}
             onApplyToDashboard={(f) => {
+              basketSourceRef.current = 'manual';
               setAnalyzerFilter(f);
               if (f) {
                 setTablesUseActiveFilter(true);
@@ -1334,11 +1481,19 @@ export const FlagProDashboardApp: React.FC = () => {
                 setTablesUseActiveFilter(f !== null);
               }
             }}
-            onChangeExitModel={setExitModel}
-            onChangeSlMode={setSlModeOverride}
+            onChangeExitModel={handleManualExitModelChange}
+            onChangeSlMode={handleManualSlModeChange}
             onApplyToChart={(lock) => void handleApplyZoneLockToChart(lock)}
             onRiskThresholdsChange={setRiskThresholds}
             onNotify={notify}
+            minStopPips={minStopPips}
+            onMinStopPipsChange={handleMinStopPipsChange}
+            minSample={analyzerMinSample}
+            onMinSampleChange={setAnalyzerMinSample}
+            autoAuditLines={analyzerAutoAuditLines}
+            onAutoAuditLinesChange={setAnalyzerAutoAuditLines}
+            subTab={analyzerSubTab}
+            onSubTabChange={setAnalyzerSubTab}
             basketRules={basketRules}
             onBasketRulesChange={setBasketRules}
             zoneSources={zoneSources}
@@ -1377,7 +1532,9 @@ export const FlagProDashboardApp: React.FC = () => {
               const hydrated = extractDashboardBasketFromScenario(sc);
               if (hydrated.slModeOverride) setSlModeOverride(hydrated.slModeOverride);
               if (hydrated.exitModel) setExitModel(hydrated.exitModel);
+              if (hydrated.minStopPips !== undefined) handleMinStopPipsChange(hydrated.minStopPips);
               updateAntiSlFilters(hydrated.enabledAntiSlFilters);
+              basketSourceRef.current = 'manual';
               setBasketRulesState(hydrated.basketRules);
               setBasketOverrideModeState('per_rule');
               const hydratedSources: Record<string, ZoneSourceTag[]> = {};
@@ -1430,7 +1587,6 @@ export const FlagProDashboardApp: React.FC = () => {
 
         {activeTab === 'kings' && (
           <DashboardKingsTab
-            isRunSource={isRunSource}
             nodeTypeRows={nodeTypeRows}
             evaluatedTrades={tablePoolTrades}
             poolNote={{
@@ -1447,16 +1603,6 @@ export const FlagProDashboardApp: React.FC = () => {
             slMode={tableMoneyCfg.slModeOverride ?? slModeOverride}
             moneyCfg={tableMoneyCfg}
             riskThresholds={riskThresholds}
-            kingsRows={kingsRows}
-            pickedKingKeys={pickedKingKeys}
-            onPickKings={(keys, switchToCustom) => {
-              setPickedKingKeys(keys);
-              if (switchToCustom) setScopeMode('custom_kings');
-            }}
-            onPushPickedKingsToChart={handlePushPickedKingsToChart}
-            sortState={tableSorts.kings}
-            onToggleSort={(k) => toggleTblSort('kings', k)}
-            sortArrow={(k) => tblArrow('kings', k)}
           />
         )}
 
@@ -1467,6 +1613,7 @@ export const FlagProDashboardApp: React.FC = () => {
             startingBalance={startingBalance}
             curve={sim.curve}
             exitModel={exitModel}
+            themeId={themeId}
             onSelectExitModel={handleManualExitModelChange}
             scaleOutRows={scaleOutRows}
             slBattle={slBattle}
@@ -1556,22 +1703,69 @@ export const FlagProDashboardApp: React.FC = () => {
                 boxId: row.setup.boxId,
                 entryTimeMs: row.setup.entryTimeMs,
               });
+              try {
+                window.opener?.focus?.();
+              } catch {}
               notify('چارت روی این گره و خطوط معامله آن فوکوس شد.');
             }}
-            onInspectTrade={async (row) => {
+            onInspectTrade={async (row, mode = 'replay') => {
               const open = await isChartTabOpen();
               if (!open) {
                 notify('تب چارت باز نیست');
                 return;
               }
+              const matchedBox = snapshot?.boxes?.find((b) => b.id === row.setup.boxId);
+              const inspectTrade = toInspectableBacktestTrade(
+                row,
+                matchedBox,
+                slModeOverride,
+                exitModel
+              );
               sendDashboardCommandToChart({
                 type: 'inspect_backtest_trade',
                 symbol: snapshot?.symbol || '',
-                trade: row.setup as BacktestTrade,
-                exitModel: row.setup.appliedExitModel ?? exitModel,
-                slMode: row.setup.appliedSlMode ?? slModeOverride,
+                trade: inspectTrade,
+                exitModel: inspectTrade.appliedExitModel ?? exitModel,
+                slMode: inspectTrade.appliedSlMode ?? slModeOverride,
+                mode,
               });
-              notify('معامله در حالت ریپلی روی تب چارت باز شد.');
+              try {
+                window.opener?.focus?.();
+              } catch {}
+              notify(
+                mode === 'normal'
+                  ? 'معامله در حالت عادی روی تب چارت نمایش داده شد.'
+                  : 'معامله در حالت ریپلی روی تب چارت باز شد.'
+              );
+            }}
+            onShowAllJournalTrades={async (rows) => {
+              if (rows.length === 0) {
+                notify('معامله‌ای در ژورنال برای نمایش وجود ندارد.');
+                return;
+              }
+              const open = await isChartTabOpen();
+              if (!open) {
+                notify('تب چارت باز نیست');
+                return;
+              }
+              const boxMap = new Map((snapshot?.boxes ?? []).map((b) => [b.id, b]));
+              const tradesPayload = rows.map((row) =>
+                toInspectableBacktestTrade(
+                  row,
+                  boxMap.get(row.setup.boxId),
+                  slModeOverride,
+                  exitModel
+                )
+              );
+              sendDashboardCommandToChart({
+                type: 'show_journal_trades_on_chart',
+                symbol: snapshot?.symbol || '',
+                trades: tradesPayload,
+              });
+              try {
+                window.opener?.focus?.();
+              } catch {}
+              notify(`${tradesPayload.length} معاملهٔ ژورنال روی تب چارت (حالت عادی) نمایش داده شد.`);
             }}
           />
         )}

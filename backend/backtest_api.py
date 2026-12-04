@@ -98,6 +98,11 @@ def import_cancel() -> Dict[str, Any]:
     return {"cancelled": bool(_get_import_service().cancel()["cancelled"])}
 
 
+@backtest_router.get("/symbols")
+def list_symbols() -> Dict[str, Any]:
+    return {"symbols": _get_store().inventory()}
+
+
 @backtest_router.get("/coverage")
 def coverage(symbol: str = Query(...)) -> Dict[str, Any]:
     sym = _norm_symbol(symbol)

@@ -13,6 +13,33 @@ const DAY_MS = 86_400_000;
 const MIN_RUN_SPAN_MS = 7 * DAY_MS;
 const TWO_MONTHS_MS = 60 * DAY_MS;
 
+export type RunRangePresetId = '3m' | '6m' | '1y' | '2y' | '3y' | 'all';
+
+export const RUN_RANGE_PRESETS: Array<{ id: RunRangePresetId; labelFa: string; days: number | null }> = [
+  { id: '3m', labelFa: '۳ ماه اخیر', days: 90 },
+  { id: '6m', labelFa: '۶ ماه اخیر', days: 180 },
+  { id: '1y', labelFa: '۱ سال اخیر', days: 365 },
+  { id: '2y', labelFa: '۲ سال اخیر', days: 730 },
+  { id: '3y', labelFa: '۳ سال اخیر', days: 1095 },
+  { id: 'all', labelFa: 'کل بازهٔ موجود', days: null },
+];
+
+function computeValidCoverageBounds(
+  cov: CoverageInfo,
+): { minFromDayMs: number; toMs: number } | null {
+  if (!cov || cov.bars <= 0 || cov.lastMs <= cov.firstMs) return null;
+  const earliestFromMs = cov.firstMs + DEFAULT_WARMUP_MS;
+  // `lastMs` is the last 1m bar start; data reaches `lastMs + 60_000`
+  const latestToMs = cov.lastMs + 60_000 - DEFAULT_RUNOFF_MS;
+  if (latestToMs - earliestFromMs < MIN_RUN_SPAN_MS) return null;
+
+  // Align to whole UTC days (`00:00:00Z`) so `<input type="date">` round-trips cleanly
+  const toMs = Math.floor(latestToMs / DAY_MS) * DAY_MS;
+  const minFromDayMs = Math.ceil(earliestFromMs / DAY_MS) * DAY_MS;
+  if (toMs - minFromDayMs < MIN_RUN_SPAN_MS) return null;
+  return { minFromDayMs, toMs };
+}
+
 /**
  * Picks the latest up-to-2-month run range inside `cov` that leaves `DEFAULT_WARMUP_MS`
  * of stored data before `fromMs` and `DEFAULT_RUNOFF_MS` after `toMs`.
@@ -22,23 +49,37 @@ export function defaultRunRange(
   cov: CoverageInfo,
   _nowMs: number,
 ): { fromMs: number; toMs: number } | null {
-  if (!cov || cov.bars <= 0 || cov.lastMs <= cov.firstMs) return null;
-
-  const earliestFromMs = cov.firstMs + DEFAULT_WARMUP_MS;
-  // `lastMs` is the last 1m bar start; data reaches `lastMs + 60_000`
-  const latestToMs = cov.lastMs + 60_000 - DEFAULT_RUNOFF_MS;
-
-  if (latestToMs - earliestFromMs < MIN_RUN_SPAN_MS) {
-    return null;
-  }
-
-  // Align to whole UTC days (`00:00:00Z`) so `<input type="date">` round-trips without slipping
-  // before `earliestFromMs` or after `latestToMs`
-  const toMs = Math.floor(latestToMs / DAY_MS) * DAY_MS;
-  const minFromDayMs = Math.ceil(earliestFromMs / DAY_MS) * DAY_MS;
+  const bounds = computeValidCoverageBounds(cov);
+  if (!bounds) return null;
+  const { minFromDayMs, toMs } = bounds;
   const targetFrom = Math.max(minFromDayMs, toMs - TWO_MONTHS_MS);
   const fromMs = Math.ceil(targetFrom / DAY_MS) * DAY_MS;
+  if (toMs - fromMs < MIN_RUN_SPAN_MS) return null;
+  return { fromMs, toMs };
+}
 
+/**
+ * Computes `[fromMs, toMs]` for a quick preset (`3m`, `6m`, `1y`, `2y`, `3y`, `all`) inside `cov`
+ * while preserving warmup before `fromMs` and runoff after `toMs`. Returns `null` when available
+ * runnable coverage is shorter than the preset (with a 7-day tolerance).
+ */
+export function presetRunRange(
+  cov: CoverageInfo,
+  presetId: RunRangePresetId,
+): { fromMs: number; toMs: number } | null {
+  const bounds = computeValidCoverageBounds(cov);
+  if (!bounds) return null;
+  const { minFromDayMs, toMs } = bounds;
+  if (presetId === 'all') {
+    return { fromMs: minFromDayMs, toMs };
+  }
+  const meta = RUN_RANGE_PRESETS.find((p) => p.id === presetId);
+  const days = meta?.days ?? 60;
+  const availSpan = toMs - minFromDayMs;
+  if (availSpan < Math.max(MIN_RUN_SPAN_MS, (days - 7) * DAY_MS)) {
+    return null;
+  }
+  const fromMs = Math.max(minFromDayMs, Math.ceil((toMs - days * DAY_MS) / DAY_MS) * DAY_MS);
   if (toMs - fromMs < MIN_RUN_SPAN_MS) return null;
   return { fromMs, toMs };
 }

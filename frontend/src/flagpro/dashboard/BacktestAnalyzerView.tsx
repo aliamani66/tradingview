@@ -5,8 +5,12 @@ import {
   ClipboardCopy,
   Clock,
   Filter,
+  Layers,
+  Loader2,
   Lock,
   RotateCcw,
+  Save,
+  Sliders,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
@@ -27,8 +31,10 @@ import {
 } from './analyticsEngine';
 import {
   analyzeBacktestRun,
+  AnalyzerRecommendation,
+  buildSmartAuditLines,
   countOptimizerCombinations,
-  describeAppliedProfile,
+  DEFAULT_MIN_STOP_PIPS,
   extractStrategyCategories,
   filterTradesForAnalyzer,
   loadAnalyzerRules,
@@ -37,21 +43,27 @@ import {
   OptimizerProfile,
   pickDefaultCategory,
   saveAnalyzerRules,
-  SL_MODE_LABELS_FA,
   sortCategoryProfiles,
   STRATEGY_CATEGORY_LABELS_FA,
   STRATEGY_CATEGORY_ORDER,
   StrategyCategories,
   StrategyCategoryId,
   StrategyRankSortBy,
+  unifyBasketWithBestModels,
   utcHourToIranLabel,
 } from './backtestAnalyzer';
+import { AnalyzerSubTabId } from './dashboardTypes';
 import { describeHoursFa, SL_MODE_SHORT_LABELS_FA } from '../ui/zoneLockSummary';
 import { EquityCurveCanvas } from './EquityCurveCanvas';
+import { formatWholeDollar } from './dashboardFormat';
+import { FpNumberField } from './FpNumberField';
 import {
+  commitAllRiskDrafts,
   commitRiskField,
   DEFAULT_RISK_THRESHOLDS,
+  DrawdownLimitUnit,
   RISK_CLASS_LABELS_FA,
+  RiskNumericField,
   RiskThresholds,
   sanitizeRiskThresholds,
 } from './riskClasses';
@@ -101,10 +113,135 @@ export interface BacktestAnalyzerViewProps {
   onMaxEqDdCapPctChange?: (next: number) => void;
   rankSortBy?: StrategyRankSortBy;
   onRankSortByChange?: (next: StrategyRankSortBy) => void;
+  minStopPips?: number;
+  onMinStopPipsChange?: (val: number) => void;
+  minSample?: number;
+  onMinSampleChange?: (val: number) => void;
+  autoAuditLines?: string[] | null;
+  onAutoAuditLinesChange?: (lines: string[] | null) => void;
+  subTab?: AnalyzerSubTabId;
+  onSubTabChange?: (tab: AnalyzerSubTabId) => void;
+  filterResetSeq?: number;
+  onPauseAutoSmart?: () => void;
+  categoriesEvalSig?: string;
+  onCategoriesEvalSigChange?: (sig: string) => void;
+  isCalculating?: boolean;
 }
 
 const ALL_TF_TAGS = ['W1', 'D1', 'H4', 'H1', 'M15', 'M5', 'M1'];
 const MACRO_TF_TAGS = new Set(['H4', 'D1', 'W1']);
+
+export function buildDefaultLocalFilterState(excludeH4Plus: boolean): {
+  enabledTfs: string[];
+  enabledHours: number[];
+  sideFilter: 'ALL';
+  selectedZoneKeys: string[];
+  grouping: NodeGroupingMode;
+} {
+  return {
+    enabledTfs: excludeH4Plus
+      ? ALL_TF_TAGS.filter((tf) => !MACRO_TF_TAGS.has(tf))
+      : [...ALL_TF_TAGS],
+    enabledHours: Array.from({ length: 24 }, (_, i) => i),
+    sideFilter: 'ALL',
+    selectedZoneKeys: [],
+    grouping: 'exact',
+  };
+}
+
+export function computeAnalyzerSyncPayload(params: {
+  autoSmartPaused: boolean;
+  activeFilter: AnalyzerDashboardFilter | null;
+  userTouched: boolean;
+  basketRules: ZoneFilterRule[];
+  enabledTfs: Set<string>;
+  enabledHours: Set<number>;
+  sideFilter: 'ALL' | 'BUY' | 'SELL';
+  selectedZoneKeys: Set<string>;
+  grouping: NodeGroupingMode;
+  excludeH4Plus: boolean;
+}): { shouldSync: boolean; payload: AnalyzerDashboardFilter | null; sig: string } {
+  const {
+    autoSmartPaused,
+    activeFilter,
+    userTouched,
+    basketRules,
+    enabledTfs,
+    enabledHours,
+    sideFilter,
+    selectedZoneKeys,
+    grouping,
+    excludeH4Plus,
+  } = params;
+  if (autoSmartPaused && !activeFilter && !userTouched) {
+    return { shouldSync: false, payload: null, sig: 'NULL' };
+  }
+  const intradayTfCount = ALL_TF_TAGS.filter((tf) => !MACRO_TF_TAGS.has(tf)).length;
+  const isDefaultUnfiltered = isAnalyzerStateDefaultUnfiltered({
+    basketRuleCount: basketRules.length,
+    enabledTfCount: enabledTfs.size,
+    allTfCount: ALL_TF_TAGS.length,
+    intradayTfCount,
+    excludeH4Plus,
+    enabledHourCount: enabledHours.size,
+    sideFilter,
+    selectedZoneCount: selectedZoneKeys.size,
+  });
+  const payload: AnalyzerDashboardFilter | null = isDefaultUnfiltered
+    ? null
+    : {
+        allowedTfs: Array.from(enabledTfs),
+        allowedHours: Array.from(enabledHours),
+        side: sideFilter,
+        selectedZoneKeys: Array.from(selectedZoneKeys),
+        grouping,
+        ...(basketRules.length > 0 ? { rules: basketRules } : {}),
+      };
+  const rulesSig = basketRules
+    .map(
+      (r, idx) =>
+        `${idx}#${r.id}:${r.slMode ?? ''}:${r.exitModel ?? ''}:${(r.profileKeys ?? []).join('+')}:${r.allowedTfs.join(',')}:${r.allowedHours.join(',')}:${r.side}:${r.selectedZoneKeys.join(',')}:${r.grouping}`
+    )
+    .join(';');
+  const sig = payload
+    ? `${payload.allowedTfs.join(',')}|${payload.allowedHours.join(',')}|${payload.side}|${payload.selectedZoneKeys.join(',')}|${payload.grouping}|${rulesSig}`
+    : 'NULL';
+  return { shouldSync: true, payload, sig };
+}
+
+export function resolveBasketHeaderModels(params: {
+  basketRules: ZoneFilterRule[];
+  basketOverrideMode: BasketOverrideMode;
+  fallbackSlMode: StopLossMode;
+  fallbackExitModel: ExitStrategyModel;
+}): { slMode: StopLossMode; exitModel: ExitStrategyModel; isMultiRulePerRule: boolean } {
+  const { basketRules, basketOverrideMode, fallbackSlMode, fallbackExitModel } = params;
+  if (basketOverrideMode === 'per_rule' && basketRules.length === 1) {
+    return {
+      slMode: basketRules[0].slMode ?? fallbackSlMode,
+      exitModel: basketRules[0].exitModel ?? fallbackExitModel,
+      isMultiRulePerRule: false,
+    };
+  }
+  return {
+    slMode: fallbackSlMode,
+    exitModel: fallbackExitModel,
+    isMultiRulePerRule: basketOverrideMode === 'per_rule' && basketRules.length > 1,
+  };
+}
+
+export function shouldRunChildAutoSmart(params: {
+  hasLiftedCategories: boolean;
+  autoRunSmart: boolean;
+  autoSmartPaused: boolean;
+  hasDataset: boolean;
+  needsRun: boolean;
+}): boolean {
+  if (params.hasLiftedCategories || !params.autoRunSmart || params.autoSmartPaused || !params.hasDataset) {
+    return false;
+  }
+  return params.needsRun;
+}
 
 export interface SelectedStrategyRef {
   category: StrategyCategoryId;
@@ -115,6 +252,38 @@ export interface SelectedStrategyRef {
 export function profileSelectionKey(prof: OptimizerProfile): string {
   const sortedZones = prof.selectedZoneKeys.slice().sort().join(',');
   return `${prof.slMode}|${prof.exitModel}|${prof.sessionId}|${prof.side}|${prof.allowedTfs.join(',')}|${sortedZones}`;
+}
+
+export function buildAnalyzerEvalSig(params: {
+  startingBalance: number;
+  lotSize: number;
+  pipValuePerStdLot: number;
+  commissionPerLot: number;
+  minStopPips: number;
+  excludeH4Plus: boolean;
+  minSample: number;
+  maxEqDdCapPct: number;
+  riskThresholds: RiskThresholds;
+  datasetSig: string;
+  lockOptimizerModels: boolean;
+  slModeOverride?: StopLossMode;
+  exitModel: ExitStrategyModel;
+}): string {
+  return [
+    params.startingBalance,
+    params.lotSize,
+    params.pipValuePerStdLot,
+    params.commissionPerLot,
+    params.minStopPips,
+    params.excludeH4Plus ? 1 : 0,
+    params.minSample,
+    params.maxEqDdCapPct,
+    JSON.stringify(params.riskThresholds),
+    params.datasetSig,
+    params.lockOptimizerModels ? 1 : 0,
+    params.lockOptimizerModels ? params.slModeOverride ?? '' : '',
+    params.lockOptimizerModels ? params.exitModel : '',
+  ].join('|');
 }
 
 export function buildAnalyzerDatasetSig(setups: SimulatedTradeSetup[]): string {
@@ -142,6 +311,65 @@ export function reconcileSelectedStrategy(
     rank: match.rank,
     profileKey: prev.profileKey,
   };
+}
+
+/** Canonical Smart Analyze target category: always risk-first (`low -> medium -> high -> topProfit`), independent of table preview tab. */
+export function resolveSmartAnalyzeCategory(cats: StrategyCategories): StrategyCategoryId | null {
+  return pickDefaultCategory(cats);
+}
+
+export type CapChangeAction =
+  | { kind: 'keep_multi_rule' }
+  | { kind: 'keep_manual' }
+  | { kind: 'keep_single'; nextSelected: SelectedStrategyRef | null }
+  | { kind: 'apply_profile'; category: StrategyCategoryId; profile: OptimizerProfile }
+  | { kind: 'clear_to_empty' };
+
+/**
+ * Reconciles the currently active filter when `categories` is recomputed (e.g. Max EqDD cap change):
+ * keeps multi-rule or purely manual baskets intact, while replacing or clearing a single optimizer strategy
+ * that no longer meets the new cap so Header KPIs never diverge from the filtered table.
+ */
+export function resolveCapChangeAction(params: {
+  basketRules: ZoneFilterRule[];
+  selectedStrategy: SelectedStrategyRef | null;
+  nextCategories: StrategyCategories;
+}): CapChangeAction {
+  const { basketRules, selectedStrategy, nextCategories } = params;
+  if (basketRules.length > 1) return { kind: 'keep_multi_rule' };
+
+  const hasSingleOptimizerRule =
+    basketRules.length === 1 &&
+    (selectedStrategy !== null || (basketRules[0].profileKeys?.length ?? 0) > 0);
+  if (!hasSingleOptimizerRule && selectedStrategy === null) {
+    return { kind: 'keep_manual' };
+  }
+
+  const reconciled = reconcileSelectedStrategy(selectedStrategy, nextCategories);
+  if (reconciled) {
+    return { kind: 'keep_single', nextSelected: reconciled };
+  }
+
+  // If the single basket rule still matches an existing profile in the updated categories, keep it.
+  const activeKey = basketRules[0]?.profileKeys?.[0];
+  if (activeKey) {
+    for (const catId of STRATEGY_CATEGORY_ORDER) {
+      const hit = nextCategories[catId].find((p) => profileSelectionKey(p) === activeKey);
+      if (hit) {
+        return {
+          kind: 'keep_single',
+          nextSelected: { category: catId, rank: hit.rank, profileKey: activeKey },
+        };
+      }
+    }
+  }
+
+  const fallbackCat = resolveSmartAnalyzeCategory(nextCategories);
+  const pick = fallbackCat ? nextCategories[fallbackCat].find((p) => !p.accountWiped) : undefined;
+  if (fallbackCat && pick) {
+    return { kind: 'apply_profile', category: fallbackCat, profile: pick };
+  }
+  return { kind: 'clear_to_empty' };
 }
 
 export interface MergeSelectionInput {
@@ -338,6 +566,80 @@ export function mergeRuleIntoBasket(
   return [...rules, nextRule];
 }
 
+export function mergeProfileListIntoBasket(params: {
+  baseRules: ZoneFilterRule[];
+  profiles: readonly OptimizerProfile[];
+  category: StrategyCategoryId | null;
+  initialSelection: MergeSelectionInput;
+  existingSources: Record<string, ZoneSourceTag[]>;
+}): {
+  nextRules: ZoneFilterRule[];
+  merged: MergeSelectionResult;
+  nextSources: Record<string, ZoneSourceTag[]>;
+  addedCount: number;
+  skippedWipedCount: number;
+} {
+  let nextRules = [...params.baseRules];
+  let curSel: MergeSelectionInput = {
+    allowedTfs: [...params.initialSelection.allowedTfs],
+    allowedHours: [...params.initialSelection.allowedHours],
+    side: params.initialSelection.side,
+    selectedZoneKeys: [...params.initialSelection.selectedZoneKeys],
+    hasSelection: params.initialSelection.hasSelection,
+  };
+  let mergedOut: MergeSelectionResult = {
+    allowedTfs: [...curSel.allowedTfs],
+    allowedHours: [...curSel.allowedHours],
+    side: curSel.side,
+    selectedZoneKeys: [...curSel.selectedZoneKeys],
+  };
+  const nextSources: Record<string, ZoneSourceTag[]> = { ...params.existingSources };
+  const existingKeys = new Set<string>();
+  for (const r of nextRules) {
+    for (const pk of r.profileKeys ?? [r.id]) existingKeys.add(pk);
+  }
+
+  let addedCount = 0;
+  let skippedWipedCount = 0;
+
+  for (const prof of params.profiles) {
+    if (prof.accountWiped) {
+      skippedWipedCount += 1;
+      continue;
+    }
+    const pKey = profileSelectionKey(prof);
+    if (existingKeys.has(pKey)) continue;
+
+    const catLabel = params.category
+      ? `${STRATEGY_CATEGORY_LABELS_FA[params.category]} #${prof.rank}`
+      : `رتبه #${prof.rank}`;
+    nextRules = mergeRuleIntoBasket(nextRules, prof, catLabel);
+    existingKeys.add(pKey);
+    mergedOut = mergeProfilesIntoSelection(curSel, prof);
+    curSel = { ...mergedOut, hasSelection: true };
+
+    const srcTag: ZoneSourceTag = {
+      label: catLabel,
+      hoursIran: describeHoursFa(prof.allowedHours),
+    };
+    for (const zk of prof.selectedZoneKeys) {
+      const list = nextSources[zk] ?? [];
+      if (!list.some((x) => x.label === srcTag.label)) {
+        nextSources[zk] = [...list, srcTag];
+      }
+    }
+    addedCount += 1;
+  }
+
+  return {
+    nextRules,
+    merged: mergedOut,
+    nextSources,
+    addedCount,
+    skippedWipedCount,
+  };
+}
+
 export function moveBasketRule(
   rules: ZoneFilterRule[],
   ruleId: string,
@@ -422,6 +724,123 @@ export function deriveUnionFromRules(
   };
 }
 
+const STRATEGY_SORT_OPTIONS: ReadonlyArray<[StrategyRankSortBy, string]> = [
+  ['category_default', 'ترتیب پیشنهادی'],
+  ['weekly_consistency', 'پایدارترین هفتگی'],
+  ['worst_week', 'کمترین ضرر بدترین هفته'],
+  ['composite', 'امتیاز جامع'],
+  ['net_profit', 'بیشترین سود'],
+  ['return_to_dd', 'نسبت سود به افت'],
+  ['win_rate', 'بیشترین وین‌ریت'],
+  ['min_eq_dd', 'کمترین افت شناور'],
+  ['profit_factor', 'بالاترین PF'],
+];
+
+/**
+ * Unified calm zone recommendation card shared across Recommended, Avoid, Rare, and Big-Mover lists.
+ */
+function AnalyzerZoneCard(props: {
+  item: AnalyzerRecommendation;
+  selectable?: boolean;
+  checked?: boolean;
+  onToggle?: () => void;
+  variant: 'recommended' | 'avoid' | 'rare' | 'big_mover';
+}) {
+  const { item, selectable = false, checked = false, onToggle, variant } = props;
+  const { row } = item;
+  const isMfe = variant === 'big_mover';
+  const isAvoid = variant === 'avoid';
+
+  return (
+    <div
+      onClick={selectable ? onToggle : undefined}
+      className={`rounded-lg p-3 flex items-start justify-between gap-3 transition-colors ${
+        selectable ? 'cursor-pointer' : ''
+      } ${checked ? 'fp-well-selected' : 'fp-well-interactive'}`}
+    >
+      <div className="min-w-0 space-y-1">
+        <div className="flex items-center gap-2 flex-wrap">
+          {selectable && (
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={() => {}}
+              style={{ accentColor: 'var(--fp-primary)' }}
+              className="w-3.5 h-3.5 cursor-pointer shrink-0"
+            />
+          )}
+          <bdi dir="ltr" className="fp-num font-bold fp-text text-[12.5px] truncate">
+            {row.key}
+          </bdi>
+          {variant !== 'avoid' && variant !== 'big_mover' && (
+            <span className={`fp-badge ${item.consistent7030 ? 'fp-badge-profit' : 'fp-badge-warn'}`}>
+              {variant === 'rare'
+                ? item.consistent7030
+                  ? '۷۰/۳۰'
+                  : 'پایش'
+                : item.consistent7030
+                  ? 'پایدار ۷۰/۳۰'
+                  : 'نیاز به پایش'}
+            </span>
+          )}
+          {row.bestExitModel && (
+            <span className="fp-badge fp-badge-neutral fp-num">
+              خروج: <bdi dir="ltr">{row.bestExitShortLabel}</bdi>
+            </span>
+          )}
+        </div>
+
+        <div className="text-[11px] fp-muted">{item.reasonFa}</div>
+
+        {row.total > 0 && (
+          <div dir="ltr" className="flex items-center gap-1.5 flex-wrap pt-0.5 text-[10px] fp-num fp-muted">
+            <span>TP1 {row.tp1Pct ?? 0}%</span>
+            <span>·</span>
+            <span>TP2 {row.tp2Pct ?? 0}%</span>
+            <span>·</span>
+            <span>TP3 {row.tp3Pct ?? 0}%</span>
+            <span>·</span>
+            <span>TP4 {row.tp4Pct ?? 0}%</span>
+            <span>·</span>
+            <span>TP5 {row.tp5Pct ?? 0}%</span>
+            <span>·</span>
+            <span>TP6 {row.tp6Pct ?? 0}%</span>
+            <span>·</span>
+            <span className="fp-text-secondary font-semibold">Max {(row.maxMfeR ?? 0).toFixed(1)}R</span>
+          </div>
+        )}
+      </div>
+
+      <div className="text-left shrink-0 space-y-0.5">
+        {isMfe ? (
+          <>
+            <div dir="ltr" className="fp-num text-[12.5px] font-extrabold fp-violet">
+              Max {(row.maxMfeR ?? 0).toFixed(1)}R
+            </div>
+            <div dir="ltr" className="fp-num text-[10.5px] fp-muted">
+              Ø {(row.avgMfeR ?? 0).toFixed(2)}R
+            </div>
+          </>
+        ) : (
+          <>
+            <div
+              dir="ltr"
+              className={`fp-num text-[13px] font-extrabold ${
+                isAvoid || row.netMoney < 0 ? 'fp-loss' : 'fp-profit'
+              }`}
+            >
+              {formatWholeDollar(row.netMoney, { signed: true })}
+            </div>
+            <div dir="ltr" className="fp-num text-[10.5px] fp-muted">
+              WR {row.winRate ?? '—'}% · PF {row.profitFactor ?? '—'}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   trades,
   rawSetups,
@@ -454,17 +873,60 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   onMaxEqDdCapPctChange,
   rankSortBy: rankSortByProp,
   onRankSortByChange,
+  minStopPips: minStopPipsProp,
+  onMinStopPipsChange,
+  minSample: minSampleProp,
+  onMinSampleChange,
+  autoAuditLines: autoAuditLinesProp,
+  onAutoAuditLinesChange,
+  subTab: subTabProp,
+  onSubTabChange,
+  filterResetSeq = 0,
+  onPauseAutoSmart,
+  categoriesEvalSig,
+  onCategoriesEvalSigChange,
+  isCalculating: externalIsCalculating = false,
 }) => {
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [riskSavedAt, setRiskSavedAt] = useState(0);
+  const isBusy = isAnalyzing || externalIsCalculating;
   const userTouchedRef = React.useRef<boolean>(false);
   const initialRules = useMemo(() => loadAnalyzerRules(), []);
   const [excludeH4Plus, setExcludeH4Plus] = useState<boolean>(initialRules.excludeH4Plus);
   const [autoRunSmart, setAutoRunSmart] = useState<boolean>(initialRules.autoRunSmart);
+  const [lockOptimizerModels, setLockOptimizerModels] = useState<boolean>(
+    Boolean(initialRules.lockOptimizerToSelectedModels)
+  );
   const [preferredGoal, setPreferredGoal] = useState<OptimizerGoal>(initialRules.preferredGoal);
   const [grouping, setGrouping] = useState<NodeGroupingMode>(
     activeFilter?.grouping ?? 'exact'
   );
-  const [minSample, setMinSample] = useState<number>(initialRules.minSample);
-  const [autoAuditLines, setAutoAuditLines] = useState<string[] | null>(null);
+  const [localMinSample, setLocalMinSample] = useState<number>(initialRules.minSample);
+  const minSample = minSampleProp ?? localMinSample;
+  const setMinSample = (val: number) => {
+    setLocalMinSample(val);
+    onMinSampleChange?.(val);
+  };
+  const [localMinStopPips, setLocalMinStopPips] = useState<number>(
+    initialRules.minStopPips ?? DEFAULT_MIN_STOP_PIPS
+  );
+  const effectiveMinStopPips = minStopPipsProp ?? localMinStopPips;
+  const [localSubTab, setLocalSubTab] = useState<AnalyzerSubTabId>('output');
+  const activeSubTab = subTabProp ?? localSubTab;
+  const setActiveSubTab = (tab: AnalyzerSubTabId) => {
+    setLocalSubTab(tab);
+    onSubTabChange?.(tab);
+  };
+  const effectiveMoneyCfg = useMemo(
+    () => ({ ...moneyCfg, minStopPips: effectiveMinStopPips }),
+    [moneyCfg, effectiveMinStopPips]
+  );
+  const [localAutoAuditLines, setLocalAutoAuditLines] = useState<string[] | null>(null);
+  const autoAuditLines = autoAuditLinesProp !== undefined ? autoAuditLinesProp : localAutoAuditLines;
+  const setAutoAuditLines = (lines: string[] | null) => {
+    setLocalAutoAuditLines(lines);
+    onAutoAuditLinesChange?.(lines);
+  };
   const [riskThresholds, setRiskThresholds] = useState<RiskThresholds>(initialRules.risk);
 
   const [localCategories, setLocalCategories] = useState<StrategyCategories | null>(null);
@@ -574,9 +1036,12 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     [rawSetups, trades]
   );
 
+  const lockedSlMode = lockOptimizerModels ? moneyCfg.slModeOverride : undefined;
+  const lockedExitModel = lockOptimizerModels ? moneyCfg.exitModel : undefined;
+
   const optimizerGridCount = useMemo(
-    () => countOptimizerCombinations(effectiveRawSetups, excludeH4Plus),
-    [effectiveRawSetups, excludeH4Plus]
+    () => countOptimizerCombinations(effectiveRawSetups, excludeH4Plus, { lockedSlMode, lockedExitModel }),
+    [effectiveRawSetups, excludeH4Plus, lockedSlMode, lockedExitModel]
   );
 
   // Interactive What-If Filters (Timeframes, Hours UTC, Direction, Specific Zones)
@@ -590,15 +1055,30 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     );
   });
 
-  const updateRuleExcludeH4 = (next: boolean) => {
-    setExcludeH4Plus(next);
+  const persistRules = (patch: Partial<{
+    excludeH4Plus: boolean;
+    minSample: number;
+    minStopPips: number;
+    autoRunSmart: boolean;
+    lockOptimizerToSelectedModels: boolean;
+    preferredGoal: OptimizerGoal;
+    risk: RiskThresholds;
+  }>) => {
     saveAnalyzerRules({
-      excludeH4Plus: next,
+      excludeH4Plus,
       minSample,
+      minStopPips: effectiveMinStopPips,
       autoRunSmart,
+      lockOptimizerToSelectedModels: lockOptimizerModels,
       preferredGoal,
       risk: riskThresholds,
+      ...patch,
     });
+  };
+
+  const updateRuleExcludeH4 = (next: boolean) => {
+    setExcludeH4Plus(next);
+    persistRules({ excludeH4Plus: next });
     setEnabledTfs((prev) => {
       const copy = new Set(prev);
       for (const m of MACRO_TF_TAGS) {
@@ -612,37 +1092,45 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   const updateRuleMinSample = (val: number) => {
     const clean = Math.max(2, val);
     setMinSample(clean);
-    saveAnalyzerRules({
-      excludeH4Plus,
-      minSample: clean,
-      autoRunSmart,
-      preferredGoal,
-      risk: riskThresholds,
-    });
+    persistRules({ minSample: clean });
+  };
+
+  const updateRuleMinStopPips = (val: number) => {
+    const clean = Number.isFinite(val) ? Math.max(0, Math.round(val * 10) / 10) : 0;
+    setLocalMinStopPips(clean);
+    onMinStopPipsChange?.(clean);
+    persistRules({ minStopPips: clean });
   };
 
   const updateRuleAutoSmart = (next: boolean) => {
     setAutoRunSmart(next);
-    saveAnalyzerRules({
-      excludeH4Plus,
-      minSample,
-      autoRunSmart: next,
-      preferredGoal,
-      risk: riskThresholds,
-    });
+    persistRules({ autoRunSmart: next });
+    if (next && categories === null && !autoSmartPaused && effectiveRawSetups.length > 0) {
+      applySmartPreset({
+        applyFilter: !activeFilter && basketRules.length === 0,
+        notifyUser: false,
+      });
+    }
   };
 
-  const saveRiskThresholds = (raw: RiskThresholds) => {
+  const updateRuleLockModels = (next: boolean) => {
+    setLockOptimizerModels(next);
+    persistRules({ lockOptimizerToSelectedModels: next });
+  };
+
+  const saveRiskThresholds = (raw: RiskThresholds): RiskThresholds => {
     const clean = sanitizeRiskThresholds(raw);
     setRiskThresholds(clean);
-    saveAnalyzerRules({ excludeH4Plus, minSample, autoRunSmart, preferredGoal, risk: clean });
+    persistRules({ risk: clean });
     onRiskThresholdsChange?.(clean);
+    setRiskSavedAt(Date.now());
+    return clean;
   };
 
-  // A limit box keeps what is being typed here; it is committed (sanitized, saved, search rerun) once, on blur or Enter.
-  const [riskDrafts, setRiskDrafts] = useState<Partial<Record<keyof RiskThresholds, string>>>({});
-  const commitRiskDraft = (field: keyof RiskThresholds) => {
-    const draft = riskDrafts[field];
+  // A limit box keeps what is being typed here; it commits immediately on stepper arrow clicks, blur, Enter, Save, or Smart Analyze.
+  const [riskDrafts, setRiskDrafts] = useState<Partial<Record<RiskNumericField, string>>>({});
+  const commitRiskDraft = (field: RiskNumericField, explicitDraft?: string) => {
+    const draft = explicitDraft ?? riskDrafts[field];
     if (draft === undefined) return;
     setRiskDrafts((prev) => {
       const { [field]: _gone, ...rest } = prev;
@@ -650,6 +1138,28 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     });
     const next = commitRiskField(riskThresholds, field, draft);
     if (next !== riskThresholds) saveRiskThresholds(next);
+  };
+  const flushAllRiskDrafts = (): RiskThresholds => {
+    if (Object.keys(riskDrafts).length === 0) return riskThresholds;
+    setRiskDrafts({});
+    const next = commitAllRiskDrafts(riskThresholds, riskDrafts);
+    return next !== riskThresholds ? saveRiskThresholds(next) : riskThresholds;
+  };
+  const switchRiskDdUnit = (
+    unitField: 'lowDdUnit' | 'medDdUnit' | 'highDdUnit',
+    ddField: RiskNumericField,
+    nextUnit: DrawdownLimitUnit
+  ) => {
+    const draft = riskDrafts[ddField];
+    const base =
+      draft !== undefined ? commitRiskField(riskThresholds, ddField, draft) : riskThresholds;
+    if (draft !== undefined) {
+      setRiskDrafts((prev) => {
+        const { [ddField]: _gone, ...rest } = prev;
+        return rest;
+      });
+    }
+    saveRiskThresholds({ ...base, [unitField]: nextUnit });
   };
   const [enabledHours, setEnabledHours] = useState<Set<number>>(
     () =>
@@ -666,68 +1176,169 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     () => new Set(activeFilter?.selectedZoneKeys ?? initialUnion?.selectedZoneKeys ?? [])
   );
 
-  // Live-sync analyzer filters across all dashboard menus without switching tabs
   const lastSyncedSigRef = React.useRef<string>('');
+  const prevFilterResetSeqRef = React.useRef<number>(filterResetSeq);
+  const lastExternalRulesSigRef = React.useRef<string>('');
+
+  // Clear local filter controls on header reset BEFORE onSyncFilter runs so stale zones are never re-emitted
+  useEffect(() => {
+    if (filterResetSeq === prevFilterResetSeqRef.current) return;
+    prevFilterResetSeqRef.current = filterResetSeq;
+    userTouchedRef.current = false;
+    lastSyncedSigRef.current = 'NULL';
+    lastExternalRulesSigRef.current = '';
+    const defaults = buildDefaultLocalFilterState(excludeH4Plus);
+    setGrouping(defaults.grouping);
+    setEnabledTfs(new Set(defaults.enabledTfs));
+    setEnabledHours(new Set(defaults.enabledHours));
+    setSideFilter(defaults.sideFilter);
+    setSelectedZoneKeys(new Set());
+  }, [filterResetSeq, excludeH4Plus]);
+
+  // Keep local manual controls synced whenever parent updates basketRules (e.g., initial autoSmart)
+  useEffect(() => {
+    if (basketRules.length === 0) {
+      lastExternalRulesSigRef.current = '';
+      return;
+    }
+    const rSig = basketRules
+      .map(
+        (r) =>
+          `${r.id}:${r.allowedTfs.join(',')}:${r.allowedHours.join(',')}:${r.side}:${r.selectedZoneKeys.join(',')}:${r.grouping}`
+      )
+      .join('|');
+    if (lastExternalRulesSigRef.current === rSig) return;
+    lastExternalRulesSigRef.current = rSig;
+    const union = deriveUnionFromRules(basketRules);
+    if (!union) return;
+    setGrouping(basketRules[0]?.grouping ?? 'exact');
+    setEnabledTfs(new Set(union.allowedTfs));
+    setEnabledHours(new Set(union.allowedHours));
+    setSideFilter(union.side);
+    setSelectedZoneKeys(new Set(union.selectedZoneKeys));
+  }, [basketRules]);
+
+  // Live-sync analyzer filters across all dashboard menus without switching tabs
   useEffect(() => {
     if (!onSyncFilter) return;
-    if (autoSmartPaused && !activeFilter && !userTouchedRef.current) return;
-    const intradayTfCount = ALL_TF_TAGS.filter((tf) => !MACRO_TF_TAGS.has(tf)).length;
-    const isDefaultUnfiltered = isAnalyzerStateDefaultUnfiltered({
-      basketRuleCount: basketRules.length,
-      enabledTfCount: enabledTfs.size,
-      allTfCount: ALL_TF_TAGS.length,
-      intradayTfCount,
-      excludeH4Plus,
-      enabledHourCount: enabledHours.size,
+    if (filterResetSeq !== prevFilterResetSeqRef.current) return;
+    const { shouldSync, payload, sig } = computeAnalyzerSyncPayload({
+      autoSmartPaused,
+      activeFilter,
+      userTouched: userTouchedRef.current,
+      basketRules,
+      enabledTfs,
+      enabledHours,
       sideFilter,
-      selectedZoneCount: selectedZoneKeys.size,
+      selectedZoneKeys,
+      grouping,
+      excludeH4Plus,
     });
-    const nextPayload: AnalyzerDashboardFilter | null = isDefaultUnfiltered
-      ? null
-      : {
-          allowedTfs: Array.from(enabledTfs),
-          allowedHours: Array.from(enabledHours),
-          side: sideFilter,
-          selectedZoneKeys: Array.from(selectedZoneKeys),
-          grouping,
-          ...(basketRules.length > 0 ? { rules: basketRules } : {}),
-        };
-    const rulesSig = basketRules
-      .map(
-        (r, idx) =>
-          `${idx}#${r.id}:${r.slMode ?? ''}:${r.exitModel ?? ''}:${(r.profileKeys ?? []).join('+')}:${r.allowedTfs.join(',')}:${r.allowedHours.join(',')}:${r.side}:${r.selectedZoneKeys.join(',')}:${r.grouping}`
-      )
-      .join(';');
-    const sig = nextPayload
-      ? `${nextPayload.allowedTfs.join(',')}|${nextPayload.allowedHours.join(',')}|${nextPayload.side}|${nextPayload.selectedZoneKeys.join(',')}|${nextPayload.grouping}|${rulesSig}`
-      : 'NULL';
+    if (!shouldSync) return;
     if (lastSyncedSigRef.current === sig) return;
     lastSyncedSigRef.current = sig;
-    onSyncFilter(nextPayload);
-  }, [enabledTfs, enabledHours, sideFilter, selectedZoneKeys, grouping, basketRules, onSyncFilter, autoSmartPaused, excludeH4Plus]);
+    onSyncFilter(payload);
+  }, [
+    enabledTfs,
+    enabledHours,
+    sideFilter,
+    selectedZoneKeys,
+    grouping,
+    basketRules,
+    onSyncFilter,
+    autoSmartPaused,
+    activeFilter,
+    excludeH4Plus,
+    filterResetSeq,
+  ]);
 
   const datasetSig = useMemo(
     () => buildAnalyzerDatasetSig(effectiveRawSetups),
     [effectiveRawSetups]
   );
 
-  // Re-evaluate top-20 strategies when capital/rules/cap/dataset change (completely independent of exitModel/slMode!)
+  const evalInputSig = useMemo(
+    () =>
+      buildAnalyzerEvalSig({
+        startingBalance: effectiveMoneyCfg.startingBalance,
+        lotSize: effectiveMoneyCfg.lotSize,
+        pipValuePerStdLot: effectiveMoneyCfg.pipValuePerStdLot,
+        commissionPerLot: effectiveMoneyCfg.commissionPerLot,
+        minStopPips: effectiveMoneyCfg.minStopPips ?? 0,
+        excludeH4Plus,
+        minSample,
+        maxEqDdCapPct,
+        riskThresholds,
+        datasetSig,
+        lockOptimizerModels,
+        slModeOverride: moneyCfg.slModeOverride,
+        exitModel: moneyCfg.exitModel,
+      }),
+    [
+      effectiveMoneyCfg.startingBalance,
+      effectiveMoneyCfg.lotSize,
+      effectiveMoneyCfg.pipValuePerStdLot,
+      effectiveMoneyCfg.commissionPerLot,
+      effectiveMoneyCfg.minStopPips,
+      excludeH4Plus,
+      minSample,
+      maxEqDdCapPct,
+      riskThresholds,
+      datasetSig,
+      lockOptimizerModels,
+      moneyCfg.slModeOverride,
+      moneyCfg.exitModel,
+    ]
+  );
+  const lastLocalEvalSigRef = React.useRef<string>(categoriesEvalSig ?? '');
+
+  // Re-evaluate top-20 strategies when capital/rules/cap/dataset (or locked SL/Exit) change
   useEffect(() => {
     if (!categories || effectiveRawSetups.length === 0) return;
+    const knownSig = categoriesEvalSig ?? lastLocalEvalSigRef.current;
+    if (knownSig === evalInputSig) {
+      lastLocalEvalSigRef.current = evalInputSig;
+      return;
+    }
+    lastLocalEvalSigRef.current = evalInputSig;
+    onCategoriesEvalSigChange?.(evalInputSig);
     const next = extractStrategyCategories({
       rawSetups: effectiveRawSetups,
-      moneyCfg,
+      moneyCfg: effectiveMoneyCfg,
       excludeH4AndAbove: excludeH4Plus,
       minSample,
       maxEquityDdCapPct: maxEqDdCapPct > 0 ? maxEqDdCapPct : undefined,
+      lockedSlMode,
+      lockedExitModel,
       riskThresholds,
       topNPerCategory: 20,
     });
     setCategories(next);
-    setSelectedStrategy((prev) => reconcileSelectedStrategy(prev, next));
-    // Keep the open tab while it still has rows; otherwise move to the first tab that does.
+    const capAction = resolveCapChangeAction({
+      basketRules,
+      selectedStrategy,
+      nextCategories: next,
+    });
+    if (capAction.kind === 'apply_profile') {
+      setActiveCategory(capAction.category);
+      applyProfile(capAction.profile, false, capAction.category);
+      return;
+    }
+    if (capAction.kind === 'clear_to_empty') {
+      setBasketRules([]);
+      setSelectedStrategy(null);
+      setZoneSources({});
+      setSelectedZoneKeys(new Set());
+      onApplyToDashboard(null);
+      setActiveCategory(pickDefaultCategory(next));
+      return;
+    }
+    if (capAction.kind === 'keep_single') {
+      setSelectedStrategy(capAction.nextSelected);
+    }
+    // Keep the open tab while it still has rows; otherwise move to the canonical category.
     setActiveCategory((prev) => (prev && next[prev].length > 0 ? prev : pickDefaultCategory(next)));
-  }, [moneyCfg.startingBalance, moneyCfg.lotSize, moneyCfg.pipValuePerStdLot, moneyCfg.commissionPerLot, excludeH4Plus, minSample, maxEqDdCapPct, riskThresholds, datasetSig]);
+  }, [evalInputSig, categories !== null]);
 
   // Unfiltered baseline (so hourly & TF cards always show full picture + baseline KPIs)
   const baseReport = useMemo(
@@ -767,17 +1378,17 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
 
   // Live Equity Curves (Unfiltered vs Filtered) computed directly with unified per-rule SL/Exit
   const baseSim = useMemo(
-    () => computePortfolioSimulation(effectiveRawSetups, moneyCfg),
-    [effectiveRawSetups, moneyCfg]
+    () => computePortfolioSimulation(effectiveRawSetups, effectiveMoneyCfg),
+    [effectiveRawSetups, effectiveMoneyCfg]
   );
   const filteredSim = useMemo(
     () =>
       computePortfolioSimulation(effectiveRawSetups, {
-        ...moneyCfg,
+        ...effectiveMoneyCfg,
         zoneFilter: activePreviewFilter,
         usePerRuleModels: basketOverrideMode === 'per_rule',
       }),
-    [effectiveRawSetups, moneyCfg, activePreviewFilter, basketOverrideMode]
+    [effectiveRawSetups, effectiveMoneyCfg, activePreviewFilter, basketOverrideMode]
   );
 
   const filteredReport = useMemo(
@@ -850,34 +1461,31 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     );
     setZoneSources(nextSources);
     onBasketOverrideModeChange?.('per_rule');
-    onChangeSlMode?.(prof.slMode);
-    onChangeExitModel?.(prof.exitModel);
-    onBasketOverrideModeChange?.('per_rule');
     if (notifyUser) {
       onNotify(`رتبه #${prof.rank} (${prof.slModeTitleFa} · ${prof.exitModelTitleFa}) اعمال شد — ${prof.trades} معامله · PF ${prof.profitFactor}`);
     }
   };
 
-  const mergeProfile = (
-    prof: OptimizerProfile,
-    category: StrategyCategoryId | null = activeCategory
+  const commitProfilesToBasket = (
+    profilesToAdd: readonly OptimizerProfile[],
+    category: StrategyCategoryId | null = activeCategory,
+    bulk = false
   ) => {
     const hasExisting =
       basketRules.length > 0 ||
       selectedStrategy !== null ||
       mergedProfileKeys.size > 0 ||
       selectedZoneKeys.size > 0;
-    if (!hasExisting) {
-      applyProfile(prof, true, category);
+    if (!bulk && !hasExisting && profilesToAdd.length === 1) {
+      applyProfile(profilesToAdd[0], true, category);
       return;
     }
-    userTouchedRef.current = true;
-    onResumeAutoSmart?.();
-    const catLabel = category ? `${STRATEGY_CATEGORY_LABELS_FA[category]} #${prof.rank}` : `رتبه #${prof.rank}`;
+
     const baseRules: ZoneFilterRule[] =
       basketRules.length > 0
         ? basketRules
-        : [
+        : hasExisting
+        ? [
             {
               id: selectedStrategy?.profileKey ?? 'manual',
               label: selectedStrategy
@@ -895,83 +1503,114 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                 ? { profileKeys: [selectedStrategy.profileKey] }
                 : {}),
             },
-          ];
-    const nextRules = mergeRuleIntoBasket(baseRules, prof, catLabel);
-    const merged = mergeProfilesIntoSelection(
-      {
+          ]
+        : [];
+
+    const res = mergeProfileListIntoBasket({
+      baseRules,
+      profiles: profilesToAdd,
+      category,
+      initialSelection: {
         allowedTfs: Array.from(enabledTfs),
         allowedHours: Array.from(enabledHours),
         side: sideFilter,
         selectedZoneKeys: Array.from(selectedZoneKeys),
-        hasSelection: true,
+        hasSelection: hasExisting,
       },
-      prof
-    );
-    const srcTag: ZoneSourceTag = {
-      label: catLabel,
-      hoursIran: describeHoursFa(prof.allowedHours),
-    };
-    setBasketRules(nextRules);
+      existingSources: zoneSources,
+    });
+
+    if (res.addedCount === 0) {
+      onNotify(
+        res.skippedWipedCount > 0
+          ? 'استراتژی امنِ جدیدی برای افزودن به سبد وجود ندارد.'
+          : 'همهٔ استراتژی‌های این دسته از قبل در سبد حضور دارند.'
+      );
+      return;
+    }
+
+    userTouchedRef.current = true;
+    onResumeAutoSmart?.();
+    setBasketRules(res.nextRules);
     onBasketOverrideModeChange?.('per_rule');
     setGrouping('exact');
-    setEnabledTfs(new Set(merged.allowedTfs));
-    setEnabledHours(new Set(merged.allowedHours));
-    setSideFilter(merged.side);
-    setSelectedZoneKeys(new Set(merged.selectedZoneKeys));
-    setZoneSources((prev) => {
-      const next: Record<string, ZoneSourceTag[]> = { ...prev };
-      for (const zk of prof.selectedZoneKeys) {
-        const list = next[zk] ?? [];
-        if (!list.some((x) => x.label === srcTag.label)) {
-          next[zk] = [...list, srcTag];
-        }
-      }
-      return next;
-    });
+    setEnabledTfs(new Set(res.merged.allowedTfs));
+    setEnabledHours(new Set(res.merged.allowedHours));
+    setSideFilter(res.merged.side);
+    setSelectedZoneKeys(new Set(res.merged.selectedZoneKeys));
+    setZoneSources(res.nextSources);
+
+    if (bulk) {
+      const catTitle = category ? STRATEGY_CATEGORY_LABELS_FA[category] : 'دسته';
+      onNotify(
+        `${res.addedCount} استراتژی از «${catTitle}» به سبد اضافه شد — ${res.nextRules.length} قانون (${
+          res.merged.selectedZoneKeys.length === 0
+            ? 'همه نواحی'
+            : `${res.merged.selectedZoneKeys.length} ناحیه`
+        })${res.skippedWipedCount > 0 ? ` (${res.skippedWipedCount} مورد صفرکننده نادیده گرفته شد)` : ''}.`
+      );
+      return;
+    }
+
+    const p = profilesToAdd[0];
+    const catLabel = category ? `${STRATEGY_CATEGORY_LABELS_FA[category]} #${p.rank}` : `رتبه #${p.rank}`;
     onNotify(
-      `${catLabel} با ساعت‌ها و جهت مستقل به سبد اضافه شد — ${nextRules.length} قانون (${merged.selectedZoneKeys.length === 0 ? 'همه نواحی' : `${merged.selectedZoneKeys.length} ناحیه`})`
+      `${catLabel} با ساعت‌ها و جهت مستقل به سبد اضافه شد — ${res.nextRules.length} قانون (${res.merged.selectedZoneKeys.length === 0 ? 'همه نواحی' : `${res.merged.selectedZoneKeys.length} ناحیه`})`
     );
   };
+
+  const mergeProfile = (
+    prof: OptimizerProfile,
+    category: StrategyCategoryId | null = activeCategory
+  ) => commitProfilesToBasket([prof], category, false);
 
   const sortedTopProfiles = useMemo(() => {
     if (!categories || !activeCategory) return null;
     return sortCategoryProfiles(categories[activeCategory], rankSortBy);
   }, [categories, activeCategory, rankSortBy]);
 
-  const applySmartPreset = (opts?: { applyFilter?: boolean; notifyUser?: boolean }) => {
+  const applySmartPreset = (opts?: {
+    applyFilter?: boolean;
+    notifyUser?: boolean;
+    riskThresholdsOverride?: RiskThresholds;
+  }) => {
     const applyFilter = opts?.applyFilter ?? true;
     const notifyUser = opts?.notifyUser ?? true;
-    // 1. Run deterministic multi-dimensional grid search independent of current UI exit/SL selection
+    const activeRisk = opts?.riskThresholdsOverride ?? riskThresholds;
+    const activeEvalSig = buildAnalyzerEvalSig({
+      startingBalance: effectiveMoneyCfg.startingBalance,
+      lotSize: effectiveMoneyCfg.lotSize,
+      pipValuePerStdLot: effectiveMoneyCfg.pipValuePerStdLot,
+      commissionPerLot: effectiveMoneyCfg.commissionPerLot,
+      minStopPips: effectiveMoneyCfg.minStopPips ?? 0,
+      excludeH4Plus,
+      minSample,
+      maxEqDdCapPct,
+      riskThresholds: activeRisk,
+      datasetSig,
+      lockOptimizerModels,
+      slModeOverride: moneyCfg.slModeOverride,
+      exitModel: moneyCfg.exitModel,
+    });
+    // 1. Run deterministic multi-dimensional grid search (all models unless user locked SL/Exit)
     const cats = extractStrategyCategories({
       rawSetups: effectiveRawSetups,
-      moneyCfg,
+      moneyCfg: effectiveMoneyCfg,
       excludeH4AndAbove: excludeH4Plus,
       minSample,
       maxEquityDdCapPct: maxEqDdCapPct > 0 ? maxEqDdCapPct : undefined,
-      riskThresholds,
+      lockedSlMode,
+      lockedExitModel,
+      riskThresholds: activeRisk,
       topNPerCategory: 20,
     });
-    // The open tab stays while it has rows; otherwise the first tab with rows opens.
-    const chosenCategory =
-      activeCategory && cats[activeCategory].length > 0 ? activeCategory : pickDefaultCategory(cats);
+    // Always choose canonical risk-first category so Smart Analyze never jumps unpredictably based on the open preview tab.
+    const chosenCategory = resolveSmartAnalyzeCategory(cats);
     const profiles = chosenCategory ? cats[chosenCategory] : [];
+    lastLocalEvalSigRef.current = activeEvalSig;
+    onCategoriesEvalSigChange?.(activeEvalSig);
     setCategories(cats);
     setActiveCategory(chosenCategory);
-
-    // 2. Also compute full audit across all allowed TFs (including profitable M1 setups!)
-    const allowedBasePool = excludeH4Plus
-      ? trades.filter((t) => !MACRO_TF_TAGS.has(t.setup.tfTag || ''))
-      : trades;
-    const exactRows = buildNodeTypeTable(allowedBasePool, { minSample, grouping: 'exact', slMode: moneyCfg.slModeOverride });
-    const winningExact = exactRows.filter(
-      (r) => r.total >= minSample && (r.profitFactor ?? 0) >= 1.0 && r.netMoney > 0
-    );
-
-    const m1Kept = winningExact.filter((r) => r.tfTag === 'M1');
-    const m5m15Kept = winningExact.filter((r) => r.tfTag === 'M5' || r.tfTag === 'M15');
-    const badHours = baseReport.hourlySummary.filter(
-      (h) => (h.profitFactor ?? 0) < 0.75 && h.sumR <= -8
-    );
 
     if (applyFilter) {
       if (profiles.length > 0) {
@@ -979,6 +1618,20 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
         const pick = profiles.find((p) => !p.accountWiped);
         if (pick) applyProfile(pick, notifyUser, chosenCategory);
       } else {
+        const allowedBasePool = excludeH4Plus
+          ? baseSim.evaluatedTrades.filter((t) => !MACRO_TF_TAGS.has(t.setup.tfTag || ''))
+          : baseSim.evaluatedTrades;
+        const exactRows = buildNodeTypeTable(allowedBasePool, {
+          minSample,
+          grouping: 'exact',
+          slMode: effectiveMoneyCfg.slModeOverride,
+        });
+        const winningExact = exactRows.filter(
+          (r) => r.total >= minSample && (r.profitFactor ?? 0) >= 1.0 && r.netMoney > 0
+        );
+        setBasketRules([]);
+        setSelectedStrategy(null);
+        setZoneSources({});
         const winKeys = new Set(winningExact.map((r) => r.key));
         const winTfs = new Set(winningExact.map((r) => r.tfTag));
         setGrouping('exact');
@@ -987,76 +1640,93 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       }
     }
 
-    // O-07: the headline comes from the profile itself (its models, session, side, zones), not from the top bar.
     const headlineProfile = profiles.find((p) => !p.accountWiped);
-    let headline: string;
-    if (headlineProfile) {
-      const zonePool = excludeH4Plus
-        ? effectiveRawSetups.filter((s) => !MACRO_TF_TAGS.has(s.tfTag || ''))
-        : effectiveRawSetups;
-      const totalZones = new Set(zonePool.map((s) => nodeTypeKeyOf(s))).size;
-      const netBefore = computePortfolioSimulation(
-        zonePool,
-        {
-          ...moneyCfg,
-          slModeOverride: headlineProfile.slMode,
-          exitModel: headlineProfile.exitModel,
-        },
-        { kpisOnly: true }
-      ).kpis.netProfit;
-      headline = describeAppliedProfile({
-        profile: headlineProfile,
-        applied: applyFilter,
-        totalZones,
-        netBefore,
-      });
-    } else if (profiles.length > 0) {
-      headline = '⚠️ همهٔ پیشنهادها با این لات حساب را صفر می‌کنند؛ چیزی اعمال نشد.';
-    } else {
-      headline = `✅ بررسی کامل انجام شد (${excludeH4Plus ? 'H4/D1/W1 از معاملات کنار گذاشته شدند' : 'همه تایم‌ها'}): ${winningExact.length} ناحیه سودده (با حداقل ${minSample} معامله و PF ≥ 1.0) شناسایی شد.`;
-    }
+    const hKey = headlineProfile ? profileSelectionKey(headlineProfile) : undefined;
+    const isAlreadyApplied = Boolean(
+      headlineProfile &&
+        (applyFilter ||
+          selectedStrategy?.profileKey === hKey ||
+          basketRules.some((r) => r.profileKeys?.includes(hKey!)))
+    );
 
-    const lines: string[] = [
-      headline,
-      m1Kept.length > 0
-        ? `🎯 از تایم‌فریم ۱ دقیقه (M1) ${m1Kept.length} ستاپ سودده نگه داشته شد: ${m1Kept.slice(0, 6).map((x) => `${x.key} (PF ${x.profitFactor})`).join(' · ')}`
-        : `⏱️ در تایم‌فریم ۱ دقیقه (M1) ناحیه سودده‌ای با حداقل ${minSample} معامله یافت نشد.`,
-      m5m15Kept.length > 0
-        ? `🏆 برترین نواحی M5 و M15: ${m5m15Kept.slice(0, 6).map((x) => `${x.key} (WR ${x.winRate}% · PF ${x.profitFactor})`).join(' · ')}`
-        : '',
-      badHours.length > 0
-        ? `🕒 ساعت‌های تله استاپ (UTC): ${badHours.map((h) => `${String(h.hourUtc).padStart(2, '0')}:00 (${h.sumR}R)`).join(' · ')}`
-        : `🕒 همه ساعت‌های روز متعادل بودند.`,
-    ].filter(Boolean);
+    const lines = buildSmartAuditLines({
+      cats,
+      chosenCategory,
+      rawSetups: effectiveRawSetups,
+      moneyCfg: effectiveMoneyCfg,
+      excludeH4Plus,
+      minSample,
+      applied: isAlreadyApplied,
+      baseEvaluatedTrades: baseSim.evaluatedTrades,
+      baseHourlySummary: baseReport.hourlySummary,
+    });
 
     setAutoAuditLines(lines);
   };
 
-  // Auto-run smart analysis on open or when dataset changes if enabled
+  // Defers synchronous search after browser paints the spinning button & status indicator
+  const runSmartWithSpinner = (opts?: {
+    applyFilter?: boolean;
+    notifyUser?: boolean;
+    riskThresholdsOverride?: RiskThresholds;
+  }) => {
+    if (isBusy) return;
+    const resolvedRisk = opts?.riskThresholdsOverride ?? flushAllRiskDrafts();
+    setIsAnalyzing(true);
+    const exec = () => {
+      try {
+        applySmartPreset({
+          ...opts,
+          riskThresholdsOverride: resolvedRisk,
+        });
+      } finally {
+        setIsAnalyzing(false);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => window.setTimeout(exec, 0));
+    } else {
+      setTimeout(exec, 0);
+    }
+  };
+
+  // Auto-run smart analysis on open or when dataset changes if enabled (standalone fallback only; FlagProDashboardApp owns lifted auto-smart)
   const lastDatasetSigRef = React.useRef<string>('');
   useEffect(() => {
     if (effectiveRawSetups.length === 0) {
       lastDatasetSigRef.current = '';
       return;
     }
-    if (!autoRunSmart) return;
-    if (lastDatasetSigRef.current === datasetSig && categories !== null) return;
+    const needsRun = lastDatasetSigRef.current !== datasetSig || categories === null || autoAuditLines === null;
+    if (
+      !shouldRunChildAutoSmart({
+        hasLiftedCategories: Boolean(onCategoriesChange),
+        autoRunSmart,
+        autoSmartPaused,
+        hasDataset: effectiveRawSetups.length > 0,
+        needsRun,
+      })
+    ) {
+      return;
+    }
     lastDatasetSigRef.current = datasetSig;
     applySmartPreset({
-      applyFilter: !activeFilter && !autoSmartPaused && basketRules.length === 0,
+      applyFilter: !activeFilter && !autoSmartPaused && basketRules.length === 0 && categories === null,
       notifyUser: false,
     });
-  }, [autoRunSmart, datasetSig, categories === null]);
+  }, [autoRunSmart, autoSmartPaused, datasetSig, categories === null]);
 
   const resetFilters = () => {
     userTouchedRef.current = false;
-    setEnabledTfs(
-      new Set(
-        excludeH4Plus ? ALL_TF_TAGS.filter((tf) => !MACRO_TF_TAGS.has(tf)) : ALL_TF_TAGS
-      )
-    );
-    setEnabledHours(new Set(Array.from({ length: 24 }, (_, i) => i)));
-    setSideFilter('ALL');
+    lastSyncedSigRef.current = 'NULL';
+    lastLocalEvalSigRef.current = '';
+    onCategoriesEvalSigChange?.('');
+    onPauseAutoSmart?.();
+    const defaults = buildDefaultLocalFilterState(excludeH4Plus);
+    setGrouping(defaults.grouping);
+    setEnabledTfs(new Set(defaults.enabledTfs));
+    setEnabledHours(new Set(defaults.enabledHours));
+    setSideFilter(defaults.sideFilter);
     setSelectedZoneKeys(new Set());
     setAutoAuditLines(null);
     setCategories(null);
@@ -1074,6 +1744,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
       setSelectedZoneKeys(new Set());
       setZoneSources({});
       setSelectedStrategy(null);
+      setGrouping('exact');
       setEnabledTfs(
         new Set(
           excludeH4Plus ? ALL_TF_TAGS.filter((tf) => !MACRO_TF_TAGS.has(tf)) : ALL_TF_TAGS
@@ -1124,6 +1795,39 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     if (nextRules !== basketRules) {
       syncUiFromRules(nextRules);
     }
+  };
+
+  const handleUnifyBasket = () => {
+    if (basketRules.length <= 1) return;
+    const res = unifyBasketWithBestModels({
+      basketRules,
+      rawSetups: effectiveRawSetups,
+      moneyCfg: effectiveMoneyCfg,
+      maxEquityDdCapPct: maxEqDdCapPct > 0 ? maxEqDdCapPct : undefined,
+      lockedSlMode,
+      lockedExitModel,
+      usePerRulePrev: basketOverrideMode === 'per_rule',
+    });
+    if (!res) {
+      onNotify('معاملهٔ بسته‌شده‌ای برای یکپارچه‌سازی این سبد یافت نشد.');
+      return;
+    }
+    userTouchedRef.current = true;
+    onResumeAutoSmart?.();
+    setGrouping(res.rule.grouping);
+    onBasketOverrideModeChange?.('per_rule');
+    syncUiFromRules([res.rule]);
+    setSelectedStrategy(null);
+    const slLabel = SL_MODE_SHORT_LABELS_FA[res.slMode] ?? res.slMode;
+    const exitLabel = EXIT_MODEL_SHORT_LABELS[res.exitModel] ?? res.exitModel;
+    const warnNote = res.accountWiped
+      ? ' (هشدار: افت ۱۰۰٪ با این حجم)'
+      : !res.withinDdCap
+        ? ' (فراتر از سقف افت انتخابی)'
+        : '';
+    onNotify(
+      `${basketRules.length.toLocaleString('fa-IR')} ردیف در یک قانون واحد ادغام شد · بهترین مدل: ${slLabel} و ${exitLabel} · سود: ${formatWholeDollar(res.prevNetProfit, { signed: true })} ← ${formatWholeDollar(res.netProfit, { signed: true })}${warnNote}`
+    );
   };
 
   const toggleZoneKey = (key: string) => {
@@ -1190,6 +1894,17 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     onNotify('فیلتر انتخابی روی نمودار رشد و کل داشبورد اعمال شد!');
   };
 
+  const basketHeaderModels = useMemo(
+    () =>
+      resolveBasketHeaderModels({
+        basketRules,
+        basketOverrideMode,
+        fallbackSlMode: moneyCfg.slModeOverride ?? 'atr_buffer',
+        fallbackExitModel: moneyCfg.exitModel,
+      }),
+    [basketRules, basketOverrideMode, moneyCfg.slModeOverride, moneyCfg.exitModel]
+  );
+
   const handleApplyToChart = () => {
     const multiSource =
       basketRules.length > 1
@@ -1199,6 +1914,11 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
         : selectedStrategy
         ? `${STRATEGY_CATEGORY_LABELS_FA[selectedStrategy.category]} · رتبه #${selectedStrategy.rank}`
         : 'انتخاب دستی';
+    const ruleExits =
+      basketOverrideMode === 'per_rule'
+        ? Array.from(new Set(basketRules.map((r) => r.exitModel).filter((m): m is ExitStrategyModel => Boolean(m))))
+        : [];
+    const lockExitModel = ruleExits.length === 1 ? ruleExits[0] : moneyCfg.exitModel;
     const lock = buildZoneLockFromSelection({
       filter: {
         allowedTfs: Array.from(enabledTfs),
@@ -1208,7 +1928,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
         grouping,
         ...(basketRules.length > 0 ? { rules: basketRules } : {}),
       },
-      exitModel: moneyCfg.exitModel,
+      exitModel: lockExitModel,
       nowMs: Date.now(),
       sourceLabel: multiSource,
     });
@@ -1230,36 +1950,121 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
 
   if (trades.length === 0) {
     return (
-      <div className="rounded-xl bg-[#0f172a] border border-[#1e293b] p-6 text-center text-slate-400 text-[13px]">
+      <div className="fp-card p-6 text-center fp-muted text-[13px]">
         هنوز معامله‌ای در منبع فعلی وجود ندارد. ابتدا از تب «بک‌تست عمیق» یک اجرا بگیرید.
       </div>
     );
   }
 
+  const comparisonStages = [
+    {
+      id: 'base',
+      label: '۱. کل بک‌تست (پایه)',
+      dotColor: 'var(--fp-text-soft)',
+      trades: baseReport.totalClosed,
+      winRate: baseReport.overallWinRate,
+      pf: baseReport.overallPf,
+      netMoney: baseReport.overallNetMoney,
+    },
+    {
+      id: 'filtered',
+      label: '۲. فیلتر فعلی شما',
+      dotColor: 'var(--fp-accent)',
+      trades: filteredReport.totalClosed,
+      winRate: filteredReport.overallWinRate,
+      pf: filteredReport.overallPf,
+      netMoney: filteredReport.overallNetMoney,
+    },
+    {
+      id: 'recommended',
+      label: '۳. نواحی پیشنهادیِ همین فیلتر',
+      dotColor: 'var(--fp-profit)',
+      trades: filteredReport.whatIfRecommended.trades,
+      winRate: filteredReport.whatIfRecommended.winRate,
+      pf: filteredReport.whatIfRecommended.profitFactor,
+      netMoney: filteredReport.whatIfRecommended.netMoney,
+    },
+  ];
+
   return (
-    <div className="space-y-4">
-      {/* Header & Controls */}
-      <div className="fp-card-elevated p-4 flex flex-wrap items-center justify-between gap-3 border-r-2 border-r-[#38bdf8]">
-        <div>
-          <h2 className="text-[15px] font-extrabold text-[#38bdf8] flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-400" />
-            <span>آزمایشگاه فیلتر و تحلیلگر هوشمند نواحی</span>
-          </h2>
-          <p className="text-[11.5px] text-slate-300 mt-0.5">
-            تایم‌فریم‌ها، ساعت‌های معامله و جهت را تیک بزنید یا از جدول ۲۰ استراتژی برتر استفاده کنید.
+    <div className="space-y-3.5">
+      {/* Studio Header Bar with Grouped Actions */}
+      <div className="fp-card-elevated px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[14.5px] font-extrabold fp-text flex items-center gap-2">
+              <Sparkles className="w-4 h-4 fp-warn shrink-0" />
+              <span>تحلیلگر هوشمند نواحی</span>
+            </h2>
+            <span className="fp-badge fp-badge-neutral">
+              {basketRules.length > 1
+                ? `سبد ${basketRules.length.toLocaleString('fa-IR')} قانون`
+                : selectedStrategy
+                  ? `${STRATEGY_CATEGORY_LABELS_FA[selectedStrategy.category]} #${selectedStrategy.rank}`
+                  : selectedZoneKeys.size > 0
+                    ? `${selectedZoneKeys.size.toLocaleString('fa-IR')} ناحیه انتخاب‌شده`
+                    : 'حالت فیلتر دستی'}
+            </span>
+          </div>
+          <p className="text-[11px] fp-muted">
+            استراتژی‌ها را مقایسه کنید، سبد دلخواه بسازید و خروجی نهایی را روی نمودار یا چارت اعمال کنید.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
           <button
             type="button"
-            onClick={handleApplyToEquity}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold cursor-pointer shadow"
+            disabled={isBusy}
+            aria-busy={isBusy}
+            onClick={() => runSmartWithSpinner()}
+            className="fp-btn-primary flex items-center gap-1.5 px-3.5 py-1.5 font-bold cursor-pointer disabled:opacity-75 disabled:cursor-wait"
           >
-            <TrendingUp className="w-3.5 h-3.5" />
+            {isBusy ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>در حال محاسبه...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>بررسی هوشمند</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopySummary()}
+            className="fp-btn-secondary flex items-center gap-1.5 px-2.5 py-1.5 font-semibold cursor-pointer"
+          >
+            <ClipboardCopy className="w-3.5 h-3.5 fp-violet" />
+            <span>کپی گزارش</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="fp-btn-secondary flex items-center gap-1 px-2.5 py-1.5 fp-muted cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>ریست</span>
+          </button>
+
+          <span
+            aria-hidden="true"
+            className="hidden sm:inline-block w-px h-5 mx-0.5"
+            style={{ backgroundColor: 'var(--fp-border-strong)' }}
+          />
+
+          <button
+            type="button"
+            onClick={handleApplyToEquity}
+            className="fp-btn-secondary flex items-center gap-1.5 px-3 py-1.5 font-bold cursor-pointer"
+          >
+            <TrendingUp className="w-3.5 h-3.5 fp-accent" />
             <span>
-              اعمال روی نمودار اکوئیتی
-              {selectedZoneKeys.size > 0 ? ` (${selectedZoneKeys.size} ناحیه)` : ''}
+              اعمال روی اکوئیتی
+              {selectedZoneKeys.size > 0 ? ` (${selectedZoneKeys.size})` : ''}
             </span>
           </button>
 
@@ -1267,1337 +2072,1445 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
             <button
               type="button"
               onClick={handleApplyToChart}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold cursor-pointer shadow"
+              className="fp-btn-profit flex items-center gap-1.5 px-3.5 py-1.5 font-extrabold cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5" />
               <span>
-                اعمال روی اندیکاتور فلگ‌پرو
-                {selectedZoneKeys.size > 0 ? ` (${selectedZoneKeys.size} ناحیه)` : ''}
+                اعمال روی چارت FlagPro
+                {selectedZoneKeys.size > 0 ? ` (${selectedZoneKeys.size})` : ''}
               </span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={() => applySmartPreset()}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>بررسی هوشمند و حذف نواحی بد</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#111a2e] hover:bg-slate-800 border border-slate-700/70 text-slate-200 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>ریست</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleCopySummary()}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer"
-          >
-            <ClipboardCopy className="w-3.5 h-3.5" />
-            <span>کپی گزارش</span>
-          </button>
         </div>
       </div>
 
-      {/* Strategy Rules Settings Strip (Visible & Persisted) */}
-      <div className="fp-card p-4 space-y-3 text-[12px] border-r-2 border-r-amber-400">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-4">
-            <span className="font-extrabold text-amber-300 flex items-center gap-1.5">
-              <Filter className="w-3.5 h-3.5" />
-              <span>قوانین ثابت و مدل خروج:</span>
-            </span>
-            <label className="flex items-center gap-2 cursor-pointer text-slate-200 font-semibold">
-              <input
-                type="checkbox"
-                checked={excludeH4Plus}
-                onChange={(e) => updateRuleExcludeH4(e.target.checked)}
-                className="w-4 h-4 accent-amber-400 cursor-pointer"
-              />
-              <span>باکس‌های H4 و بالاتر (H4, D1, W1) در محاسبات بمانند ولی معامله نشوند</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer text-emerald-300 font-bold">
-              <input
-                type="checkbox"
-                checked={autoRunSmart}
-                onChange={(e) => updateRuleAutoSmart(e.target.checked)}
-                className="w-4 h-4 accent-emerald-500 cursor-pointer"
-              />
-              <span>بررسی هوشمند اتوماتیک فعال باشد</span>
-            </label>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {onChangeExitModel && (
-              <label className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#060911] border border-slate-700/70">
-                <span className="text-slate-300">مدل خروج:</span>
-                <select
-                  value={moneyCfg.exitModel}
-                  onChange={(e) => onChangeExitModel(e.target.value as ExitStrategyModel)}
-                  className="fp-select px-2 py-0.5 text-cyan-300 font-bold"
-                >
-                  {EXIT_STRATEGY_MODELS.map((m) => (
-                    <option key={m.model} value={m.model}>
-                      {m.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <label className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#060911] border border-slate-700/70">
-              <span className="text-slate-300">حداقل معامله:</span>
-              <input
-                type="number"
-                min={2}
-                step={1}
-                value={minSample}
-                onChange={(e) => updateRuleMinSample(Number(e.target.value) || 3)}
-                dir="ltr"
-                className="fp-input fp-num w-14 px-1.5 py-0.5 text-center text-amber-300 font-bold"
-              />
-            </label>
-          </div>
-        </div>
-
-        {/* Separated Risk Thresholds Panel */}
-        <div className="pt-3 border-t border-[rgba(148,163,184,0.14)] space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="font-extrabold text-slate-200">مرزهای ریسک دسته‌بندی:</span>
-              <span className="text-[11px] text-slate-400">
-                شرایط ورود استراتژی‌ها به تب‌های «کم‌ریسک» و «ریسک متوسط»
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setRiskDrafts({});
-                saveRiskThresholds({ ...DEFAULT_RISK_THRESHOLDS });
-              }}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#111a2e] hover:bg-slate-800 border border-slate-700/70 text-[11px] text-slate-200 cursor-pointer"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>برگشت به پیش‌فرض</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {(
-              [
-                {
-                  title: 'کم‌ریسک',
-                  badgeCls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
-                  cardCls: 'border-emerald-500/35 bg-emerald-950/15',
-                  winKey: 'lowMinWinRate' as keyof RiskThresholds,
-                  ddKey: 'lowMaxEquityDdPct' as keyof RiskThresholds,
-                  weeksKey: 'lowMinActiveWeeks' as keyof RiskThresholds,
-                },
-                {
-                  title: 'ریسک متوسط',
-                  badgeCls: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-                  cardCls: 'border-amber-500/35 bg-amber-950/15',
-                  winKey: 'medMinWinRate' as keyof RiskThresholds,
-                  ddKey: 'medMaxEquityDdPct' as keyof RiskThresholds,
-                  weeksKey: 'medMinActiveWeeks' as keyof RiskThresholds,
-                },
-              ]
-            ).map((grp) => (
-              <div
-                key={grp.winKey}
-                className={`rounded-lg border p-3 space-y-2 ${grp.cardCls}`}
-              >
-                <div className="flex items-center justify-between">
-                  <span
-                    className={`px-2 py-0.5 rounded border text-[11px] font-extrabold ${grp.badgeCls}`}
-                  >
-                    {grp.title}
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {(
-                    [
-                      ['حداقل وین‌ریت (٪)', grp.winKey, 1],
-                      ['سقف افت حساب (٪)', grp.ddKey, 0.5],
-                      ['حداقل هفتهٔ فعال', grp.weeksKey, 1],
-                    ] as Array<[string, keyof RiskThresholds, number]>
-                  ).map(([label, key, step]) => (
-                    <label key={key} className="block space-y-1">
-                      <span className="block text-[10.5px] text-slate-300 truncate">
-                        {label}
-                      </span>
-                      <input
-                        type="number"
-                        min={0}
-                        step={step}
-                        value={riskDrafts[key] ?? String(riskThresholds[key])}
-                        onChange={(e) =>
-                          setRiskDrafts((prev) => ({ ...prev, [key]: e.target.value }))
-                        }
-                        onBlur={() => commitRiskDraft(key)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') commitRiskDraft(key);
-                        }}
-                        dir="ltr"
-                        className="fp-input fp-num w-full px-2 py-1 text-center text-white font-bold text-[12px]"
-                      />
-                    </label>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Top-20 Deterministic Grid-Search Strategies Table */}
-      {categories && (
-        <div className="fp-card p-4 space-y-3 border-r-2 border-r-[#38bdf8]">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="text-[13.5px] font-extrabold text-white flex flex-wrap items-center gap-2">
-              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>۲۰ استراتژی برتر استخراج‌شده (جستجوی قطعی {optimizerGridCount.toLocaleString('fa-IR')} ترکیب — «اعمال» جایگزین و «+ افزودن» نواحی را جمع می‌کند)</span>
-              {mergedProfileKeys.size > 1 && (
-                <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 text-[11px] font-bold">
-                  ترکیب {mergedProfileKeys.size.toLocaleString('fa-IR')} استراتژی ({selectedZoneKeys.size.toLocaleString('fa-IR')} ناحیه)
-                </span>
-              )}
-            </div>
-            <label className="flex items-center gap-2 text-[11.5px] px-2.5 py-1 rounded-lg bg-[#060911] border border-slate-700/70">
-              <span className="text-slate-300">حداکثر افت شناور مجاز:</span>
-              <select
-                value={maxEqDdCapPct}
-                onChange={(e) => setMaxEqDdCapPct(Number(e.target.value) || 0)}
-                className="fp-select px-2 py-0.5 text-amber-300 font-bold"
-              >
-                <option value={0}>بدون سقف</option>
-                <option value={30}>حداکثر ۳۰٪</option>
-                <option value={20}>حداکثر ۲۰٪</option>
-                <option value={15}>حداکثر ۱۵٪</option>
-                <option value={10}>حداکثر ۱۰٪</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-            {STRATEGY_CATEGORY_ORDER.map((id) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveCategory(id)}
-                className={`px-3 py-1.5 rounded-lg border font-extrabold cursor-pointer transition-all ${
-                  activeCategory === id
-                    ? 'bg-[#0284c7] border-[#38bdf8] text-white'
-                    : 'bg-[#060911] border-slate-700/70 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                {STRATEGY_CATEGORY_LABELS_FA[id]} ({categories[id].length.toLocaleString('fa-IR')})
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            {(
-              [
-                ['category_default', 'ترتیب پیشنهادی'],
-                ['weekly_consistency', 'پایدارترین هفتگی'],
-                ['worst_week', 'کمترین ضرر در بدترین هفته'],
-                ['composite', 'امتیاز جامع'],
-                ['net_profit', 'بیشترین سود'],
-                ['return_to_dd', 'سود به افت'],
-                ['win_rate', 'وین‌ریت'],
-                ['min_eq_dd', 'کمترین افت شناور'],
-                ['profit_factor', 'PF'],
-              ] as Array<[StrategyRankSortBy, string]>
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setRankSortBy(k)}
-                className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer transition-all ${
-                  rankSortBy === k
-                    ? 'bg-[#0284c7] border-[#38bdf8] text-white'
-                    : 'bg-[#060911] border-slate-700/70 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {(sortedTopProfiles ?? []).some((p) => p.accountWiped) && (
-            <div className="text-[12px] text-rose-300 font-bold p-3 mb-2 rounded-lg bg-rose-950/40 border border-rose-500/50">
-              ⚠ با این لات حساب صفر می‌شود (افت شناور ۱۰۰٪). ردیف‌های قرمز خودکار اعمال نمی‌شوند؛ لات یا سقف ریسک را کم کنید.
-            </div>
-          )}
-          {!sortedTopProfiles || sortedTopProfiles.length === 0 ? (
-            <div className="text-[12px] text-amber-300 p-3 rounded-lg bg-[#060911] border border-amber-500/30">
-              با مرزهای فعلی استراتژی‌ای در این دسته پیدا نشد؛ مرزها را در تنظیمات تغییر دهید.
-            </div>
-          ) : (
-            <div className="fp-table-wrap max-h-[360px] overflow-y-auto">
-              <table className="fp-table">
-                <thead>
-                  <tr>
-                    <th className="text-center">#</th>
-                    <th className="text-center">امتیاز</th>
-                    <th className="text-right">استاپ‌لاس</th>
-                    <th className="text-right">مدل خروج</th>
-                    <th className="text-center">تایم‌فریم‌ها</th>
-                    <th className="text-right">سشن معاملاتی</th>
-                    <th className="text-center">جهت</th>
-                    <th className="text-center">تعداد</th>
-                    <th className="text-center">WR</th>
-                    <th className="text-center">PF</th>
-                    <th className="text-center">سود خالص</th>
-                    <th className="text-center">افت شناور (EqDD)</th>
-                    <th className="text-center">سود/افت</th>
-                    <th className="text-center">۳۰٪ اخیر</th>
-                    <th className="text-center">هفته‌ها</th>
-                    <th className="text-center">عملیات</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedTopProfiles.map((prof) => {
-                    const isSelected =
-                      selectedStrategy?.category === activeCategory && selectedStrategy?.rank === prof.rank;
-                    return (
-                      <tr
-                        key={`${activeCategory}_${prof.rank}_${prof.slMode}_${prof.exitModel}_${prof.sessionId}`}
-                        onClick={() => applyProfile(prof)}
-                        className={`cursor-pointer ${
-                          prof.accountWiped ? 'bg-rose-950/50' : isSelected ? 'bg-[#0c4a6e]/45' : ''
-                        }`}
-                      >
-                        <td dir="ltr" className="text-center fp-num font-extrabold text-amber-300">
-                          {prof.rank}
-                        </td>
-                        <td dir="ltr" className="text-center fp-num font-extrabold text-[#38bdf8]">
-                          {prof.compositeScore.toFixed(1)}
-                        </td>
-                        <td className="text-right text-slate-200 font-semibold whitespace-nowrap">
-                          {prof.slModeTitleFa}
-                        </td>
-                        <td dir="ltr" className="text-right fp-num text-cyan-300 font-bold whitespace-nowrap">
-                          {EXIT_MODEL_SHORT_LABELS[prof.exitModel]}
-                        </td>
-                        <td dir="ltr" className="text-center fp-num text-slate-200">
-                          {prof.allowedTfs.join('+')}
-                        </td>
-                        <td className="text-right text-slate-300 whitespace-nowrap" title={prof.subtitleFa}>
-                          {prof.sessionTitleFa}
-                        </td>
-                        <td dir="ltr" className="text-center fp-num font-bold text-slate-200">
-                          {prof.side}
-                        </td>
-                        <td dir="ltr" className="text-center fp-num text-white font-semibold">
-                          {prof.trades}
-                        </td>
-                        <td dir="ltr" className="text-center fp-num font-bold text-emerald-400">
-                          {prof.winRate}%
-                        </td>
-                        <td dir="ltr" className="text-center fp-num font-bold text-sky-400">
-                          {prof.profitFactor}
-                        </td>
-                        <td dir="ltr" className="text-center fp-num font-extrabold text-emerald-300">
-                          +${prof.netProfit.toFixed(1)}
-                        </td>
-                        <td dir="ltr" className="text-center fp-num font-bold text-rose-400 whitespace-nowrap">
-                          {prof.maxEquityDdPct}% (${prof.maxEquityDdMoney})
-                          {prof.accountWiped && (
-                            <span className="block text-rose-300 font-extrabold">حساب صفر می‌شود</span>
-                          )}
-                        </td>
-                        <td dir="ltr" className="text-center fp-num font-bold text-amber-200">
-                          {prof.returnToDdRatio}x
-                        </td>
-                        <td dir="ltr" className="text-center fp-num text-[10.5px]">
-                          <span className={`fp-badge ${prof.oosConsistent ? 'fp-badge-profit' : 'fp-badge-warn'}`}>
-                            PF {prof.last30Pf ?? '—'} · {prof.last30Trades} معامله
-                          </span>
-                          {!prof.trainSplitActive ? (
-                            <span className="block text-amber-300 whitespace-nowrap">
-                              دیتای کافی برای آزمون ۷۰/۳۰ نیست
-                            </span>
-                          ) : (
-                            prof.last30Trades < 3 && (
-                              <span className="block text-amber-300 whitespace-nowrap">
-                                آزمون‌نشده (معاملهٔ کافی در ۳۰٪ آخر نیست)
-                              </span>
-                            )
-                          )}
-                        </td>
-                        <td className="text-center text-[10.5px] whitespace-nowrap">
-                          <span className="block text-slate-200">
-                            هفته‌های سودده: {prof.profitableWeeks.toLocaleString('fa-IR')} از{' '}
-                            {prof.activeWeeks.toLocaleString('fa-IR')} فعال (کل {prof.totalWeeks.toLocaleString('fa-IR')})
-                          </span>
-                          <span
-                            dir="ltr"
-                            className={`block fp-num font-bold ${prof.worstWeekMoney < 0 ? 'text-rose-400' : 'text-emerald-400'}`}
-                          >
-                            بدترین هفته: {prof.worstWeekMoney < 0 ? '−' : '+'}${Math.abs(prof.worstWeekMoney).toFixed(2)}
-                          </span>
-                          {activeCategory === 'topProfit' && (
-                            <span
-                              className={`fp-badge ${
-                                prof.riskClass === 'low'
-                                  ? 'fp-badge-profit'
-                                  : prof.riskClass === 'medium'
-                                    ? 'fp-badge-warn'
-                                    : 'fp-badge-loss'
-                              }`}
-                            >
-                              {RISK_CLASS_LABELS_FA[prof.riskClass]}
-                            </span>
-                          )}
-                        </td>
-                        <td className="text-center">
-                          <div className="flex items-center justify-center gap-1 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                applyProfile(prof);
-                              }}
-                              className={`px-2 py-1 rounded font-bold text-[10.5px] cursor-pointer ${
-                                isSelected
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-[#0284c7] hover:bg-[#0369a1] text-white'
-                              }`}
-                            >
-                              {isSelected ? 'فعال' : 'اعمال'}
-                            </button>
-                            {(() => {
-                              const pKey = profileSelectionKey(prof);
-                              const inList = isSelected || mergedProfileKeys.has(pKey);
-                              return (
-                                <button
-                                  type="button"
-                                  disabled={inList}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    mergeProfile(prof);
-                                  }}
-                                  title="افزودن نواحی، تایم‌فریم‌ها و ساعت‌های این ردیف به مجموعهٔ فعلی"
-                                  className={`px-2 py-1 rounded font-bold text-[10.5px] border transition-colors ${
-                                    inList
-                                      ? 'bg-cyan-950/50 border-cyan-500/40 text-cyan-300 cursor-default'
-                                      : 'bg-[#0f172a] hover:bg-cyan-900/50 border-cyan-500/50 text-cyan-200 cursor-pointer'
-                                  }`}
-                                >
-                                  {inList ? '✓ در لیست' : '+ افزودن'}
-                                </button>
-                              );
-                            })()}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+      {isBusy && (
+        <div
+          style={{
+            backgroundColor: 'var(--fp-primary-soft)',
+            borderColor: 'var(--fp-primary-border)',
+          }}
+          className="px-3.5 py-2 rounded-lg border flex items-center gap-2 text-[11.5px] font-bold fp-text"
+        >
+          <Loader2 className="w-4 h-4 animate-spin fp-accent shrink-0" />
+          <span>تحلیلگر هوشمند در حال محاسبه و ارزیابی بهترین ترکیب‌های استراتژی است...</span>
         </div>
       )}
 
-      {/* Active Selection Basket Summary: Selected Zones + Trading Hours */}
-      <div className="fp-card p-4 space-y-3 border-r-2 border-r-violet-400">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-violet-400 shrink-0" />
-            <h3 className="text-[13.5px] font-extrabold text-white">
-              سبد انتخابی فعلی (محدوده‌ها و ساعات معامله قبل از اعمال روی چارت)
-            </h3>
+      {/* Compact 3-Stage Impact Comparison Strip */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {comparisonStages.map((st) => (
+          <div key={st.id} className="fp-card px-3.5 py-2.5 space-y-2">
+            <div className="flex items-center gap-2 text-[11.5px] font-bold fp-text-secondary">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: st.dotColor }}
+              />
+              <span className="truncate">{st.label}</span>
+            </div>
+            <div className="grid grid-cols-4 gap-2 text-center">
+              <div>
+                <div className="text-[10px] fp-soft">معامله</div>
+                <div dir="ltr" className="fp-num text-[13px] font-extrabold fp-text">
+                  {st.trades}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] fp-soft">WR</div>
+                <div dir="ltr" className="fp-num text-[13px] font-extrabold fp-profit">
+                  {st.winRate ?? '—'}%
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] fp-soft">PF</div>
+                <div dir="ltr" className="fp-num text-[13px] font-extrabold fp-accent">
+                  {st.pf ?? '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] fp-soft">سود خالص</div>
+                <div
+                  dir="ltr"
+                  className={`fp-num text-[13px] font-extrabold ${
+                    st.netMoney >= 0 ? 'fp-profit' : 'fp-loss'
+                  }`}
+                >
+                  {formatWholeDollar(st.netMoney, { signed: true })}
+                </div>
+              </div>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="px-2 py-0.5 rounded bg-[#060911] border border-slate-700/70 text-slate-300">
-              استاپ:{' '}
-              <b className="text-amber-300">
-                {SL_MODE_LABELS_FA[moneyCfg.slModeOverride ?? 'atr_buffer']}
-              </b>
-            </span>
-            <span className="px-2 py-0.5 rounded bg-[#060911] border border-slate-700/70 text-slate-300">
-              خروج:{' '}
-              <b dir="ltr" className="fp-num text-cyan-300">
-                {EXIT_MODEL_SHORT_LABELS[moneyCfg.exitModel] ?? moneyCfg.exitModel}
-              </b>
-            </span>
-          </div>
+        ))}
+      </div>
+
+      {/* Connected 3-Tab Analyzer Workbench */}
+      <div className="fp-tabs-shell">
+        <div role="tablist" aria-label="بخش‌های تحلیلگر هوشمند" className="fp-tabs-bar">
+          {(
+            [
+              {
+                id: 'output' as AnalyzerSubTabId,
+                label: 'خروجی و سبد استراتژی',
+                icon: <Sparkles className="w-3.5 h-3.5 shrink-0" />,
+                badge:
+                  basketRules.length > 0
+                    ? `${basketRules.length.toLocaleString('fa-IR')} ردیف سبد`
+                    : categories
+                      ? `${categories.topProfit.length.toLocaleString('fa-IR')} استراتژی`
+                      : null,
+                accentColor: 'var(--fp-primary)',
+                badgeCls: 'fp-badge-accent',
+              },
+              {
+                id: 'zones' as AnalyzerSubTabId,
+                label: 'فیلتر دستی و نواحی',
+                icon: <Layers className="w-3.5 h-3.5 shrink-0" />,
+                badge:
+                  selectedZoneKeys.size > 0
+                    ? `${selectedZoneKeys.size.toLocaleString('fa-IR')} ناحیه`
+                    : `${filteredReport.recommendedZones.length.toLocaleString('fa-IR')} پیشنهادی`,
+                accentColor: 'var(--fp-profit)',
+                badgeCls: 'fp-badge-profit',
+              },
+              {
+                id: 'settings' as AnalyzerSubTabId,
+                label: 'تنظیمات و قوانین ریسک',
+                icon: <Sliders className="w-3.5 h-3.5 shrink-0" />,
+                badge: effectiveMinStopPips > 0 ? `SL ≥ ${effectiveMinStopPips}p` : 'SL آزاد',
+                accentColor: 'var(--fp-warn)',
+                badgeCls: 'fp-badge-warn',
+              },
+            ] as const
+          ).map((tab) => {
+            const active = activeSubTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveSubTab(tab.id)}
+                style={{ '--fp-tab-accent': tab.accentColor } as React.CSSProperties}
+                className="fp-tab-btn"
+              >
+                <span style={active ? { color: tab.accentColor } : undefined}>{tab.icon}</span>
+                <span>{tab.label}</span>
+                {tab.badge && (
+                  <span className={`fp-badge ${active ? tab.badgeCls : 'fp-badge-neutral'}`}>
+                    <bdi dir="ltr">{tab.badge}</bdi>
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-[11.5px]">
-          {basketRules.length > 0 ? (
-            <div className="lg:col-span-12 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <span className="text-slate-300 font-bold">
-                  قوانین مستقل سبد ({basketRules.length.toLocaleString('fa-IR')} قانون — مجموع{' '}
-                  {basketSummary.zones.length > 0
-                    ? `${basketSummary.zones.length.toLocaleString('fa-IR')} ناحیه`
-                    : 'همه نواحی'}):
-                </span>
-                <button
-                  type="button"
-                  onClick={() => syncUiFromRules([])}
-                  className="text-[10.5px] text-rose-400 hover:underline cursor-pointer"
-                >
-                  پاک کردن همه قوانین
-                </button>
-              </div>
+        <div className="fp-tab-panel space-y-4">
+          {/* TAB 1: OUTPUT, BASKET & TOP-20 WORKBENCH */}
+          {activeSubTab === 'output' && (
+            <div className="space-y-4">
+              {/* Top 2-Column Workbench: Live Equity Preview + Active Selection Basket */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* Right/Primary: Live Smooth Equity Curve + Audit Insights */}
+                <div className="lg:col-span-7 fp-card p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-[13.5px] font-bold fp-text flex items-center gap-1.5">
+                        <TrendingUp className="w-4 h-4 fp-accent shrink-0" />
+                        <span>
+                          پیش‌نمایش زنده اکوئیتی (
+                          <span className="fp-num">{filteredSim.kpis.totalTrades}</span> معامله)
+                        </span>
+                      </h3>
+                      <p className="text-[10.5px] fp-muted">
+                        هر انتخاب از جدول پایین یا تغییر سبد، نمودار را در لحظه به‌روز می‌کند.
+                      </p>
+                    </div>
+                    <div dir="ltr" className="fp-num flex items-center gap-2 text-[11px] font-bold">
+                      <span className="fp-badge fp-badge-neutral">
+                        پایه {formatWholeDollar(baseSim.kpis.netProfit, { signed: true })}
+                      </span>
+                      <span
+                        className={`fp-badge ${
+                          filteredSim.kpis.netProfit >= 0 ? 'fp-badge-profit' : 'fp-badge-loss'
+                        }`}
+                      >
+                        فعلی {formatWholeDollar(filteredSim.kpis.netProfit, { signed: true })} · PF{' '}
+                        {filteredSim.kpis.profitFactor}
+                      </span>
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {basketRules.map((rule, idx) => {
-                  const ruleHrsSorted = [...rule.allowedHours].sort((a, b) => a - b);
-                  const ruleHrsText =
-                    ruleHrsSorted.length === 24
-                      ? 'کل ۲۴ ساعت'
-                      : ruleHrsSorted.length === 0
-                      ? 'هیچ ساعتی'
-                      : describeHoursFa(ruleHrsSorted);
-                  return (
-                    <div
-                      key={rule.id}
-                      className="rounded-lg bg-[#060911] border border-slate-700/80 p-3 space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 font-bold text-[10.5px]">
-                            {rule.label ?? `قانون ${(idx + 1).toLocaleString('fa-IR')}`}
-                          </span>
-                          {rule.allowedTfs.map((tf) => (
-                            <span
-                              key={tf}
-                              dir="ltr"
-                              className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-200 font-bold text-[10px] fp-num"
-                            >
-                              {tf}
-                            </span>
-                          ))}
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              rule.side === 'BUY'
-                                ? 'bg-emerald-500/15 text-emerald-300'
-                                : rule.side === 'SELL'
-                                ? 'bg-rose-500/15 text-rose-300'
-                                : 'bg-slate-700/50 text-slate-200'
-                            }`}
-                          >
-                            {rule.side === 'ALL'
-                              ? 'خرید و فروش'
-                              : rule.side === 'BUY'
-                              ? 'فقط خرید'
-                              : 'فقط فروش'}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[10px] font-bold">
-                            SL: {SL_MODE_SHORT_LABELS_FA[rule.slMode ?? moneyCfg.slModeOverride ?? 'atr_buffer']}
-                          </span>
-                          <span dir="ltr" className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-[10px] font-bold fp-num">
-                            {EXIT_MODEL_SHORT_LABELS[rule.exitModel ?? moneyCfg.exitModel] ?? (rule.exitModel ?? moneyCfg.exitModel)}
-                          </span>
+                  <EquityCurveCanvas
+                    curve={filteredSim.curve}
+                    showDrawdown={true}
+                    startingBalance={effectiveMoneyCfg.startingBalance}
+                    height={270}
+                  />
+
+                  {autoAuditLines && autoAuditLines.length > 0 && (
+                    <div className="fp-well p-3 space-y-1 text-[11.5px] fp-text-secondary">
+                      <div className="font-bold fp-profit text-[12px] flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>خلاصهٔ تحلیل هوشمند</span>
+                      </div>
+                      {autoAuditLines.map((ln, idx) => (
+                        <div key={idx} className="leading-relaxed">
+                          {ln}
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {basketRules.length > 1 && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={idx === 0}
-                                onClick={() => handleMoveBasketRule(rule.id, -1)}
-                                title="افزایش اولویت (اولویت با ردیف بالاتر است؛ در صورت هم‌پوشانی فقط اولین قانون مطابق اجرا می‌شود)"
-                                className={`px-1 text-[11px] font-bold rounded ${
-                                  idx === 0
-                                    ? 'text-slate-600 cursor-default'
-                                    : 'text-slate-300 hover:text-cyan-300 cursor-pointer'
-                                }`}
-                              >
-                                ▲
-                              </button>
-                              <button
-                                type="button"
-                                disabled={idx === basketRules.length - 1}
-                                onClick={() => handleMoveBasketRule(rule.id, 1)}
-                                title="کاهش اولویت (اولویت با ردیف بالاتر است؛ در صورت هم‌پوشانی فقط اولین قانون مطابق اجرا می‌شود)"
-                                className={`px-1 text-[11px] font-bold rounded ${
-                                  idx === basketRules.length - 1
-                                    ? 'text-slate-600 cursor-default'
-                                    : 'text-slate-300 hover:text-cyan-300 cursor-pointer'
-                                }`}
-                              >
-                                ▼
-                              </button>
-                            </>
-                          )}
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Left/Inspector: Active Strategy Basket */}
+                <div className="lg:col-span-5 fp-card p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Lock className="w-4 h-4 fp-violet shrink-0" />
+                      <h3 className="text-[13.5px] font-extrabold fp-text">سبد انتخابی فعلی</h3>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[10.5px]">
+                      {basketHeaderModels.isMultiRulePerRule ? (
+                        <span className="fp-badge fp-badge-violet">مدل مستقل هر ردیف</span>
+                      ) : (
+                        <>
+                          <span className="fp-badge fp-badge-neutral">
+                            {SL_MODE_SHORT_LABELS_FA[basketHeaderModels.slMode]}
+                          </span>
+                          <span dir="ltr" className="fp-badge fp-badge-accent fp-num">
+                            {EXIT_MODEL_SHORT_LABELS[basketHeaderModels.exitModel] ??
+                              basketHeaderModels.exitModel}
+                          </span>
+                        </>
+                      )}
+                      {(activePreviewFilter !== null ||
+                        basketRules.length > 0 ||
+                        basketSummary.zones.length > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => syncUiFromRules([])}
+                          className="text-[10.5px] fp-loss hover:underline cursor-pointer mr-1"
+                        >
+                          پاک کردن
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {basketRules.length > 0 ? (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] fp-muted">
+                        <span>
+                          {basketRules.length > 1
+                            ? `${basketRules.length.toLocaleString('fa-IR')} قانون مستقل با اولویت از بالا به پایین — مجموع ${
+                                basketSummary.zones.length > 0
+                                  ? `${basketSummary.zones.length.toLocaleString('fa-IR')} ناحیه`
+                                  : 'همه نواحی'
+                              }`
+                            : `استراتژی فعال فعلی (${
+                                basketSummary.zones.length > 0
+                                  ? `${basketSummary.zones.length.toLocaleString('fa-IR')} ناحیه`
+                                  : 'همه نواحی'
+                              }) — برای ترکیب چند استراتژی، «+ افزودن» را در جدول بزنید.`}
+                        </span>
+                        {basketRules.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => removeBasketRule(rule.id)}
-                            title="حذف این قانون از سبد"
-                            className="text-slate-400 hover:text-rose-400 font-bold cursor-pointer px-1 text-[13px]"
+                            onClick={handleUnifyBasket}
+                            title="تمام ردیف‌های سبد را در یک قانون واحد ادغام کرده و پربازده‌ترین مدل SL و TP مشترک را انتخاب می‌کند"
+                            className="fp-btn-profit flex items-center gap-1 px-2.5 py-1 text-[10.5px] font-bold cursor-pointer shrink-0"
                           >
-                            ×
+                            <Sparkles className="w-3 h-3 shrink-0" />
+                            <span>یکپارچه‌سازی با بهترین SL/TP واحد</span>
                           </button>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] pt-1 border-t border-slate-800/80">
-                        <Clock className="w-3 h-3 text-amber-300 shrink-0" />
-                        <span className="text-slate-400">ساعت اختصاصی (ایران):</span>
-                        <span className="text-amber-300 font-bold">{ruleHrsText}</span>
-                        {ruleHrsSorted.length > 0 && ruleHrsSorted.length < 24 && (
-                          <span dir="ltr" className="text-[9.5px] text-slate-500 fp-num">
-                            (UTC {ruleHrsSorted.map((h) => `${String(h).padStart(2, '0')}`).join(',')})
-                          </span>
                         )}
                       </div>
 
-                      <div className="flex flex-wrap gap-1 pt-1">
-                        {rule.selectedZoneKeys.length === 0 ? (
-                          <span className="text-[10.5px] text-slate-400">همه نواحیِ این تایم‌فریم‌ها</span>
-                        ) : (
-                          rule.selectedZoneKeys.map((zk) => (
+                      <div className="space-y-2 max-h-[300px] overflow-y-auto pl-0.5">
+                        {basketRules.map((rule, idx) => {
+                          const ruleHrsSorted = [...rule.allowedHours].sort((a, b) => a - b);
+                          const ruleHrsText =
+                            ruleHrsSorted.length === 24
+                              ? 'کل ۲۴ ساعت'
+                              : ruleHrsSorted.length === 0
+                                ? 'هیچ ساعتی'
+                                : describeHoursFa(ruleHrsSorted);
+                          return (
                             <div
-                              key={zk}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#111a2e] border border-[#38bdf8]/35 text-[10.5px]"
+                              key={rule.id}
+                              className="fp-well-interactive p-2.5 space-y-2 text-[11px]"
                             >
-                              <bdi dir="ltr" className="fp-num font-bold text-white">
-                                {zk}
-                              </bdi>
-                              <button
-                                type="button"
-                                onClick={() => toggleZoneKey(zk)}
-                                title="حذف این ناحیه"
-                                className="text-slate-400 hover:text-rose-400 font-bold cursor-pointer px-0.5"
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="fp-badge fp-badge-violet">
+                                    {rule.label ?? `قانون ${(idx + 1).toLocaleString('fa-IR')}`}
+                                  </span>
+                                  {rule.allowedTfs.map((tf) => (
+                                    <span
+                                      key={tf}
+                                      dir="ltr"
+                                      className="fp-badge fp-badge-accent fp-num"
+                                    >
+                                      {tf}
+                                    </span>
+                                  ))}
+                                  <span
+                                    className={`fp-badge ${
+                                      rule.side === 'BUY'
+                                        ? 'fp-badge-profit'
+                                        : rule.side === 'SELL'
+                                          ? 'fp-badge-loss'
+                                          : 'fp-badge-neutral'
+                                    }`}
+                                  >
+                                    {rule.side === 'ALL'
+                                      ? 'خرید و فروش'
+                                      : rule.side === 'BUY'
+                                        ? 'فقط خرید'
+                                        : 'فقط فروش'}
+                                  </span>
+                                  <span className="fp-badge fp-badge-warn">
+                                    {SL_MODE_SHORT_LABELS_FA[rule.slMode ?? moneyCfg.slModeOverride ?? 'atr_buffer']}
+                                  </span>
+                                  <span dir="ltr" className="fp-badge fp-badge-neutral fp-num">
+                                    {EXIT_MODEL_SHORT_LABELS[rule.exitModel ?? moneyCfg.exitModel] ??
+                                      (rule.exitModel ?? moneyCfg.exitModel)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  {basketRules.length > 1 && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={idx === 0}
+                                        onClick={() => handleMoveBasketRule(rule.id, -1)}
+                                        title="افزایش اولویت"
+                                        className={`px-1 text-[10.5px] font-bold rounded ${
+                                          idx === 0
+                                            ? 'fp-soft cursor-default'
+                                            : 'fp-muted hover:text-[var(--fp-accent)] cursor-pointer'
+                                        }`}
+                                      >
+                                        ▲
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === basketRules.length - 1}
+                                        onClick={() => handleMoveBasketRule(rule.id, 1)}
+                                        title="کاهش اولویت"
+                                        className={`px-1 text-[10.5px] font-bold rounded ${
+                                          idx === basketRules.length - 1
+                                            ? 'fp-soft cursor-default'
+                                            : 'fp-muted hover:text-[var(--fp-accent)] cursor-pointer'
+                                        }`}
+                                      >
+                                        ▼
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => removeBasketRule(rule.id)}
+                                    title="حذف این قانون"
+                                    className="fp-muted hover:text-[var(--fp-loss)] font-bold cursor-pointer px-1 text-[13px]"
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div
+                                style={{ borderColor: 'var(--fp-border)' }}
+                                className="flex flex-wrap items-center gap-1.5 text-[10.5px] pt-1.5 border-t"
                               >
-                                ×
-                              </button>
+                                <Clock className="w-3 h-3 fp-warn shrink-0" />
+                                <span className="fp-muted">ساعت ایران:</span>
+                                <span className="fp-warn font-bold">{ruleHrsText}</span>
+                                {ruleHrsSorted.length > 0 && ruleHrsSorted.length < 24 && (
+                                  <span dir="ltr" className="text-[9.5px] fp-soft fp-num">
+                                    (UTC {ruleHrsSorted.map((h) => String(h).padStart(2, '0')).join(',')})
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap gap-1">
+                                {rule.selectedZoneKeys.length === 0 ? (
+                                  <span className="text-[10.5px] fp-muted">
+                                    همه نواحیِ این تایم‌فریم‌ها
+                                  </span>
+                                ) : (
+                                  rule.selectedZoneKeys.map((zk) => (
+                                    <div
+                                      key={zk}
+                                      className="fp-card inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px]"
+                                    >
+                                      <bdi dir="ltr" className="fp-num font-bold fp-text">
+                                        {zk}
+                                      </bdi>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleZoneKey(zk)}
+                                        title="حذف این ناحیه"
+                                        className="fp-muted hover:text-[var(--fp-loss)] font-bold cursor-pointer px-0.5"
+                                      >
+                                        ×
+                                      </button>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
                             </div>
-                          ))
+                          );
+                        })}
+                      </div>
+
+                      {basketRules.length > 1 && (
+                        <div className="fp-callout-profit text-[10.5px] px-2.5 py-1.5">
+                          هر گره فقط یک‌بار توسط اولین قانون منطبق (از بالا به پایین) با مدل SL و خروج خودش معامله می‌شود.
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 text-[11.5px]">
+                      <div className="fp-well p-3 space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="fp-muted">تایم‌فریم‌ها:</span>
+                          {basketSummary.tfs.length === 0 ? (
+                            <span className="fp-loss font-bold">هیچ تایم‌فریمی انتخاب نشده</span>
+                          ) : (
+                            basketSummary.tfs.map((tf) => (
+                              <span key={tf} dir="ltr" className="fp-badge fp-badge-accent fp-num">
+                                {tf}
+                              </span>
+                            ))
+                          )}
+                          <span className="fp-soft">·</span>
+                          <span
+                            className={`font-bold ${
+                              basketSummary.side === 'BUY'
+                                ? 'fp-profit'
+                                : basketSummary.side === 'SELL'
+                                  ? 'fp-loss'
+                                  : 'fp-text'
+                            }`}
+                          >
+                            {basketSummary.side === 'ALL'
+                              ? 'خرید و فروش'
+                              : basketSummary.side === 'BUY'
+                                ? 'فقط خرید'
+                                : 'فقط فروش'}
+                          </span>
+                        </div>
+                        <div
+                          style={{ borderColor: 'var(--fp-border)' }}
+                          className="pt-1.5 border-t flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]"
+                        >
+                          <span className="fp-muted flex items-center gap-1">
+                            <Clock className="w-3 h-3 fp-warn" />
+                            <span>ساعت ایران ({basketSummary.hoursCount.toLocaleString('fa-IR')}/۲۴):</span>
+                          </span>
+                          <span className="fp-warn font-bold">{basketSummary.hoursIranText}</span>
+                        </div>
+                      </div>
+
+                      <div className="fp-well p-3 space-y-2">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="fp-text-secondary font-bold">
+                            نواحی انتخاب‌شده (
+                            {basketSummary.zones.length > 0
+                              ? `${basketSummary.zones.length.toLocaleString('fa-IR')} مورد`
+                              : 'همه نواحی'}
+                            )
+                          </span>
+                          {basketSummary.zones.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => syncUiFromRules([])}
+                              className="text-[10.5px] fp-loss hover:underline cursor-pointer"
+                            >
+                              پاک کردن
+                            </button>
+                          )}
+                        </div>
+                        {basketSummary.zones.length === 0 ? (
+                          <div className="text-[11px] fp-muted">
+                            ناحیهٔ خاصی قفل نشده؛ همهٔ نواحی داخل تایم‌فریم‌ها و ساعت‌های بالا مجازند.
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5 max-h-[140px] overflow-y-auto">
+                            {basketSummary.zones.map(({ key }) => (
+                              <div
+                                key={key}
+                                className="fp-card inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px]"
+                              >
+                                <bdi dir="ltr" className="fp-num font-bold fp-text">
+                                  {key}
+                                </bdi>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleZoneKey(key)}
+                                  title="حذف این ناحیه"
+                                  className="fp-muted hover:text-[var(--fp-loss)] font-bold cursor-pointer px-0.5"
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </div>
                     </div>
-                  );
-                })}
+                  )}
+                </div>
               </div>
 
-              {basketRules.length > 1 && (
-                <div className="text-[10.5px] text-emerald-300/95 px-2.5 py-1.5 rounded bg-emerald-950/30 border border-emerald-500/30">
-                  ✅ ایزوله‌سازی کامل و اولویت ترتیبی فعال است: هر گره فقط یک بار توسط اولین قانونِ مطابق (از بالا به پایین) با مدل SL و خروجِ اختصاصی خودش اجرا می‌شود.
+              {/* Bottom Full-Width Card: Streamlined Top-20 Strategies Table */}
+              {categories && (
+                <div className="fp-card p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-[13.5px] font-extrabold fp-text flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 fp-warn shrink-0" />
+                        <span>۲۰ استراتژی برتر</span>
+                      </h3>
+                      <span className="fp-badge fp-badge-neutral">
+                        {optimizerGridCount.toLocaleString('fa-IR')} ترکیب بررسی‌شده
+                      </span>
+                      {mergedProfileKeys.size > 1 && (
+                        <span className="fp-badge fp-badge-accent">
+                          ترکیب {mergedProfileKeys.size.toLocaleString('fa-IR')} استراتژی
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      {/* Category Segmented Pills */}
+                      <div className="fp-pill-group">
+                        {STRATEGY_CATEGORY_ORDER.map((id) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setActiveCategory(id)}
+                            data-active={activeCategory === id}
+                            className="fp-pill-btn"
+                          >
+                            {STRATEGY_CATEGORY_LABELS_FA[id]} ({categories[id].length.toLocaleString('fa-IR')})
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Clean Sort Dropdown replacing 9 noisy buttons */}
+                      <label className="fp-well flex items-center gap-1.5 px-2.5 py-1">
+                        <span className="fp-muted">مرتب‌سازی:</span>
+                        <select
+                          value={rankSortBy}
+                          onChange={(e) => setRankSortBy(e.target.value as StrategyRankSortBy)}
+                          className="bg-transparent font-bold fp-text outline-none cursor-pointer"
+                        >
+                          {STRATEGY_SORT_OPTIONS.map(([k, label]) => (
+                            <option key={k} value={k}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="fp-well flex items-center gap-1.5 px-2.5 py-1">
+                        <span className="fp-muted">سقف افت:</span>
+                        <select
+                          value={maxEqDdCapPct}
+                          onChange={(e) => setMaxEqDdCapPct(Number(e.target.value) || 0)}
+                          className="bg-transparent font-bold fp-warn outline-none cursor-pointer"
+                        >
+                          <option value={0}>بدون سقف</option>
+                          <option value={30}>≤ ۳۰٪</option>
+                          <option value={20}>≤ ۲۰٪</option>
+                          <option value={15}>≤ ۱۵٪</option>
+                          <option value={10}>≤ ۱۰٪</option>
+                        </select>
+                      </label>
+
+                      {(activeCategory === 'low' ||
+                        activeCategory === 'medium' ||
+                        activeCategory === 'topProfit') &&
+                        sortedTopProfiles &&
+                        sortedTopProfiles.length > 0 && (() => {
+                          const addable = sortedTopProfiles.filter(
+                            (p) =>
+                              !p.accountWiped &&
+                              !mergedProfileKeys.has(profileSelectionKey(p)) &&
+                              !(selectedStrategy?.category === activeCategory && selectedStrategy?.rank === p.rank)
+                          );
+                          return (
+                            <button
+                              type="button"
+                              disabled={addable.length === 0}
+                              onClick={() => commitProfilesToBasket(sortedTopProfiles, activeCategory, true)}
+                              title="افزودن همهٔ استراتژی‌های امن این جدول به سبد انتخابی فعلی"
+                              className={`px-2.5 py-1 font-bold flex items-center gap-1 border transition-colors ${
+                                addable.length === 0
+                                  ? 'fp-badge-accent cursor-default opacity-80'
+                                  : 'fp-btn-profit cursor-pointer'
+                              }`}
+                            >
+                              <span>
+                                {addable.length === 0
+                                  ? '✓ همه در سبد'
+                                  : `+ افزودن همه به سبد (${addable.length})`}
+                              </span>
+                            </button>
+                          );
+                        })()}
+                    </div>
+                  </div>
+
+                  {(sortedTopProfiles ?? []).some((p) => p.accountWiped) && (
+                    <div className="fp-callout-loss text-[11.5px] fp-loss font-bold px-3 py-2">
+                      با این حجم معامله، ردیف‌های قرمز حساب را صفر می‌کنند (افت ۱۰۰٪). لات یا سقف ریسک را کاهش دهید.
+                    </div>
+                  )}
+
+                  {!sortedTopProfiles || sortedTopProfiles.length === 0 ? (
+                    <div className="fp-callout-warn text-[12px] fp-warn p-3">
+                      با مرزهای فعلی استراتژی‌ای در این دسته پیدا نشد؛ مرزها را در تب «تنظیمات و قوانین ریسک» تغییر دهید.
+                    </div>
+                  ) : (
+                    <div className="fp-table-wrap max-h-[380px] overflow-y-auto">
+                      <table className="fp-table fp-table-compact text-[11px]">
+                        <thead>
+                          <tr>
+                            <th className="text-center px-1.5">#</th>
+                            <th className="text-right px-1.5">استراتژی و سشن</th>
+                            <th className="text-right px-1.5">مدل اجرا</th>
+                            <th className="text-center px-1.5">آمار و PF</th>
+                            <th className="text-center px-1.5">سود خالص</th>
+                            <th className="text-center px-1.5">افت شناور</th>
+                            <th className="text-center px-1.5">پایداری</th>
+                            <th className="text-center px-1.5">عملیات</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sortedTopProfiles.map((prof) => {
+                            const isSelected =
+                              selectedStrategy?.category === activeCategory &&
+                              selectedStrategy?.rank === prof.rank;
+                            const pKey = profileSelectionKey(prof);
+                            const inList = isSelected || mergedProfileKeys.has(pKey);
+                            return (
+                              <tr
+                                key={`${activeCategory}_${prof.rank}_${prof.slMode}_${prof.exitModel}_${prof.sessionId}`}
+                                onClick={() => applyProfile(prof)}
+                                style={
+                                  prof.accountWiped
+                                    ? { backgroundColor: 'var(--fp-loss-soft)' }
+                                    : isSelected
+                                      ? { backgroundColor: 'var(--fp-table-selected)' }
+                                      : undefined
+                                }
+                                className="cursor-pointer"
+                              >
+                                <td dir="ltr" className="text-center px-1.5 fp-num whitespace-nowrap">
+                                  <div className="font-extrabold fp-warn">#{prof.rank}</div>
+                                  <div className="text-[10px] font-bold fp-accent">
+                                    {prof.compositeScore.toFixed(1)}
+                                  </div>
+                                </td>
+                                <td className="text-right px-1.5">
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    <span dir="ltr" className="fp-num font-bold fp-text">
+                                      {prof.allowedTfs.join('+')}
+                                    </span>
+                                    <span
+                                      dir="ltr"
+                                      className={`fp-badge fp-num ${
+                                        prof.side === 'BUY'
+                                          ? 'fp-badge-profit'
+                                          : prof.side === 'SELL'
+                                            ? 'fp-badge-loss'
+                                            : 'fp-badge-neutral'
+                                      }`}
+                                    >
+                                      {prof.side}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] fp-muted truncate max-w-[125px]" title={prof.subtitleFa}>
+                                    {prof.sessionTitleFa}
+                                  </div>
+                                </td>
+                                <td className="text-right px-1.5 whitespace-nowrap">
+                                  <div className="text-[10.5px] font-semibold fp-text-secondary">
+                                    {SL_MODE_SHORT_LABELS_FA[prof.slMode]}
+                                  </div>
+                                  <div dir="ltr" className="text-[10px] fp-num fp-cyan font-bold">
+                                    {EXIT_MODEL_SHORT_LABELS[prof.exitModel]}
+                                  </div>
+                                </td>
+                                <td dir="ltr" className="text-center px-1.5 fp-num whitespace-nowrap">
+                                  <div>
+                                    <span className="font-bold fp-text">{prof.trades}</span>
+                                    <span className="fp-soft mx-1">·</span>
+                                    <span className="font-bold fp-profit">{prof.winRate}%</span>
+                                  </div>
+                                  <div className="text-[10px]">
+                                    <span className="font-bold fp-accent">PF {prof.profitFactor}</span>
+                                    <span className="fp-soft mx-1">·</span>
+                                    <span className="font-bold fp-warn">{prof.returnToDdRatio}x</span>
+                                  </div>
+                                </td>
+                                <td dir="ltr" className="text-center px-1.5 fp-num font-extrabold fp-profit whitespace-nowrap">
+                                  {formatWholeDollar(prof.netProfit, { signed: true })}
+                                </td>
+                                <td dir="ltr" className="text-center px-1.5 fp-num font-bold fp-loss whitespace-nowrap">
+                                  <div>{prof.maxEquityDdPct}%</div>
+                                  <div className="text-[10px] fp-muted">
+                                    ({formatWholeDollar(prof.maxEquityDdMoney)})
+                                  </div>
+                                  {prof.accountWiped && (
+                                    <span className="block text-[9.5px] font-extrabold fp-loss">صفر می‌شود</span>
+                                  )}
+                                </td>
+                                <td className="text-center px-1.5 text-[10px] whitespace-nowrap">
+                                  <div className="flex items-center justify-center gap-1">
+                                    <span
+                                      dir="ltr"
+                                      className={`fp-badge fp-num ${
+                                        prof.oosConsistent ? 'fp-badge-profit' : 'fp-badge-warn'
+                                      }`}
+                                      title={
+                                        !prof.trainSplitActive
+                                          ? 'دیتای کافی برای آزمون ۷۰/۳۰ نیست'
+                                          : prof.last30Trades < 3
+                                            ? 'معاملهٔ کافی در ۳۰٪ آخر نیست'
+                                            : 'آزمون ۳۰٪ اخیر'
+                                      }
+                                    >
+                                      PF {prof.last30Pf ?? '—'} · {prof.last30Trades}t
+                                    </span>
+                                    {activeCategory === 'topProfit' && prof.riskClass && (
+                                      <span
+                                        className={`fp-badge ${
+                                          prof.riskClass === 'low'
+                                            ? 'fp-badge-profit'
+                                            : prof.riskClass === 'medium'
+                                              ? 'fp-badge-warn'
+                                              : 'fp-badge-loss'
+                                        }`}
+                                      >
+                                        {RISK_CLASS_LABELS_FA[prof.riskClass]}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="fp-muted mt-0.5">
+                                    {prof.profitableWeeks.toLocaleString('fa-IR')}/
+                                    {prof.activeWeeks.toLocaleString('fa-IR')}هفته ·{' '}
+                                    <span
+                                      dir="ltr"
+                                      className={`fp-num font-bold ${
+                                        prof.worstWeekMoney < 0 ? 'fp-loss' : 'fp-profit'
+                                      }`}
+                                    >
+                                      {formatWholeDollar(prof.worstWeekMoney, { signed: true })}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="text-center px-1.5">
+                                  <div className="flex items-center justify-center gap-1 whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        applyProfile(prof);
+                                      }}
+                                      className={`px-2 py-1 font-bold text-[10.5px] cursor-pointer ${
+                                        isSelected ? 'fp-btn-profit' : 'fp-btn-primary'
+                                      }`}
+                                    >
+                                      {isSelected ? 'فعال' : 'اعمال'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={inList}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        mergeProfile(prof);
+                                      }}
+                                      title="افزودن به سبد انتخابی فعلی"
+                                      className={`px-2 py-1 font-bold text-[10.5px] border transition-colors ${
+                                        inList
+                                          ? 'fp-badge-accent cursor-default'
+                                          : 'fp-btn-secondary fp-accent cursor-pointer'
+                                      }`}
+                                    >
+                                      {inList ? '✓ سبد' : '+ افزودن'}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          ) : (
-            <>
-              {/* Left/First: Manual Timeframes, Side & Hours */}
-              <div className="lg:col-span-5 rounded-lg bg-[#060911] border border-slate-800 p-3 space-y-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-slate-400">تایم‌فریم‌ها:</span>
-                  {basketSummary.tfs.length === 0 ? (
-                    <span className="text-rose-400 font-bold">هیچ تایم‌فریمی انتخاب نشده</span>
-                  ) : (
-                    basketSummary.tfs.map((tf) => (
-                      <span
-                        key={tf}
-                        dir="ltr"
-                        className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-200 font-bold fp-num"
-                      >
-                        {tf}
-                      </span>
-                    ))
-                  )}
-                  <span className="text-slate-600">|</span>
-                  <span className="text-slate-400">جهت:</span>
-                  <span
-                    className={`font-bold ${
-                      basketSummary.side === 'BUY'
-                        ? 'text-emerald-400'
-                        : basketSummary.side === 'SELL'
-                        ? 'text-rose-400'
-                        : 'text-white'
-                    }`}
-                  >
-                    {basketSummary.side === 'ALL'
-                      ? 'خرید و فروش'
-                      : basketSummary.side === 'BUY'
-                      ? 'فقط خرید'
-                      : 'فقط فروش'}
-                  </span>
+          )}
+
+          {/* TAB 2: MANUAL FILTERS, HOURS HEATMAP & ZONE CATALOG */}
+          {activeSubTab === 'zones' && (
+            <div className="space-y-4">
+              {/* Filter Studio Card */}
+              <div className="fp-card p-4 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[12px] font-bold fp-text-secondary flex items-center gap-1 ml-1">
+                      <Filter className="w-3.5 h-3.5 fp-accent" />
+                      <span>تایم‌فریم‌ها:</span>
+                    </span>
+                    {baseReport.allTimeframes.map((tf) => {
+                      const active = enabledTfs.has(tf.tfTag);
+                      const isPos = tf.sumR >= 0;
+                      return (
+                        <button
+                          key={tf.tfTag}
+                          type="button"
+                          onClick={() => toggleTf(tf.tfTag)}
+                          className={`px-2.5 py-1 border text-[11.5px] font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                            active
+                              ? isPos
+                                ? 'fp-callout-profit fp-profit'
+                                : 'fp-callout-accent fp-accent'
+                              : 'fp-well fp-soft line-through opacity-60'
+                          }`}
+                        >
+                          <span dir="ltr" className="fp-num">{tf.tfTag}</span>
+                          <span dir="ltr" className={`fp-num text-[10px] ${isPos ? 'fp-profit' : 'fp-loss'}`}>
+                            ({tf.sumR >= 0 ? '+' : ''}{tf.sumR.toFixed(0)}R)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                    <div className="fp-pill-group">
+                      {(['ALL', 'BUY', 'SELL'] as const).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => {
+                            clearBasketRulesMode();
+                            setSideFilter(s);
+                          }}
+                          data-active={sideFilter === s}
+                          style={
+                            sideFilter === s
+                              ? s === 'BUY'
+                                ? { backgroundColor: 'var(--fp-profit)', color: 'var(--fp-on-profit, #ffffff)' }
+                                : s === 'SELL'
+                                  ? { backgroundColor: 'var(--fp-loss)', color: '#ffffff' }
+                                  : undefined
+                              : undefined
+                          }
+                          className="fp-pill-btn font-bold"
+                        >
+                          {s === 'ALL' ? 'همه جهت‌ها' : s}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="fp-pill-group">
+                      {(
+                        [
+                          ['tf_role_family', 'تایم + خانواده'],
+                          ['role_family', 'خانواده'],
+                          ['exact', 'جزئیات دقیق'],
+                        ] as Array<[NodeGroupingMode, string]>
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            clearBasketRulesMode();
+                            setGrouping(mode);
+                          }}
+                          data-active={grouping === mode}
+                          className="fp-pill-btn"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="fp-well flex items-center gap-1.5 px-2.5 py-1">
+                      <span className="fp-muted">حداقل نمونه:</span>
+                      <FpNumberField
+                        min={2}
+                        step={1}
+                        value={minSample}
+                        onChange={(raw) => updateRuleMinSample(Number(raw) || 3)}
+                        widthClass="w-[62px]"
+                        inputClassName="fp-warn"
+                        ariaLabel="حداقل نمونه"
+                      />
+                    </label>
+                  </div>
                 </div>
 
-                <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400 flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5 text-amber-300" />
-                      <span>ساعت‌های مجاز معامله ({basketSummary.hoursCount.toLocaleString('fa-IR')} از ۲۴ ساعت):</span>
+                {/* Calm Session Presets + 24-Hour Heatmap Grid */}
+                <div style={{ borderColor: 'var(--fp-border)' }} className="pt-3 border-t space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                    <span className="font-bold fp-text-secondary flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 fp-warn" />
+                      <span>ساعت‌های ورود (UTC / ایران — برای روشن/خاموش کردن کلیک کنید)</span>
                     </span>
-                    <span className="text-amber-300 font-bold">{basketSummary.hoursIranText}</span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearBasketRulesMode();
+                          setEnabledHours(new Set(Array.from({ length: 24 }, (_, i) => i)));
+                        }}
+                        className="fp-accent hover:underline cursor-pointer"
+                      >
+                        همه ساعت‌ها
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearBasketRulesMode();
+                          setEnabledHours(
+                            new Set(baseReport.hourlySummary.filter((h) => h.sumR > 0).map((h) => h.hourUtc))
+                          );
+                        }}
+                        className="fp-profit hover:underline cursor-pointer"
+                      >
+                        فقط ساعت‌های مثبت
+                      </button>
+                    </div>
                   </div>
-                  {basketSummary.hoursCount > 0 && basketSummary.hoursCount < 24 && (
-                    <div className="flex flex-wrap gap-1 pt-0.5">
-                      {basketSummary.hoursIranChips.map((ir, idx) => (
-                        <span
-                          key={basketSummary.hoursUtcChips[idx]}
-                          dir="ltr"
-                          title={`UTC ${basketSummary.hoursUtcChips[idx]}`}
-                          className="px-1.5 py-0.5 rounded bg-[#111a2e] border border-amber-500/30 text-[10px] fp-num text-amber-200"
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {MARKET_SESSION_PRESETS.map((preset) => {
+                      const isPresetActive =
+                        enabledHours.size === preset.hoursUtc.length &&
+                        preset.hoursUtc.every((hr) => enabledHours.has(hr));
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            clearBasketRulesMode();
+                            setEnabledHours(new Set(preset.hoursUtc));
+                          }}
+                          title={`${preset.titleFa} (${preset.iranRangeFa})`}
+                          className={`px-2.5 py-1 text-[10.5px] font-semibold transition-all cursor-pointer ${
+                            isPresetActive ? 'fp-btn-primary' : 'fp-btn-secondary fp-text-secondary'
+                          }`}
                         >
-                          {ir} IR ({basketSummary.hoursUtcChips[idx]} UTC)
-                        </span>
+                          <span>{preset.titleFa}</span>
+                          <span className="text-[9.5px] opacity-80 mr-1">({preset.iranRangeFa})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-6 sm:grid-cols-12 gap-1.5">
+                    {baseReport.hourlySummary.map((h) => {
+                      const active = enabledHours.has(h.hourUtc);
+                      const isPos = h.sumR >= 0;
+                      const iranTime = utcHourToIranLabel(h.hourUtc);
+                      return (
+                        <button
+                          key={h.hourUtc}
+                          type="button"
+                          onClick={() => toggleHour(h.hourUtc)}
+                          data-active={active}
+                          data-pos={isPos}
+                          title={`${String(h.hourUtc).padStart(2, '0')}:00 UTC (${iranTime} ایران) · ${h.total} ترید · WR ${h.winRate ?? '—'}% · PF ${h.profitFactor ?? '—'}`}
+                          className="fp-hour-btn"
+                        >
+                          <div dir="ltr" className="fp-num text-[10.5px] font-bold fp-text">
+                            {String(h.hourUtc).padStart(2, '0')}:00
+                          </div>
+                          <div dir="ltr" className="fp-num text-[9px] fp-muted">
+                            {iranTime} IR
+                          </div>
+                          <div dir="ltr" className={`fp-num text-[9.5px] font-bold ${isPos ? 'fp-profit' : 'fp-loss'}`}>
+                            {h.sumR >= 0 ? '+' : ''}
+                            {h.sumR.toFixed(0)}R
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Direction Summary Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {filteredReport.directionSummary.map((d) => (
+                  <div key={d.side} className="fp-card px-4 py-2.5 flex items-center justify-between text-[12px]">
+                    <span className={`font-extrabold ${d.side === 'BUY' ? 'fp-profit' : 'fp-loss'}`}>
+                      عملکرد جهت {d.side}
+                    </span>
+                    <div dir="ltr" className="flex items-center gap-4 fp-num">
+                      <span className="fp-text-secondary">{d.total} ترید</span>
+                      <span className="fp-profit font-bold">WR {d.winRate ?? '—'}%</span>
+                      <span className="fp-accent font-bold">PF {d.profitFactor ?? '—'}</span>
+                      <span className={`font-extrabold ${d.sumR >= 0 ? 'fp-profit' : 'fp-loss'}`}>
+                        {d.sumR >= 0 ? '+' : ''}
+                        {d.sumR}R
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Recommended vs Avoid Lists */}
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                <div className="fp-card p-4 space-y-3">
+                  <h3 className="text-[13.5px] font-bold fp-profit flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      نواحی خوب و پیشنهادی (
+                      <span className="fp-num">{filteredReport.recommendedZones.length}</span>)
+                    </span>
+                  </h3>
+                  {filteredReport.recommendedZones.length === 0 ? (
+                    <div className="text-[12px] fp-muted">
+                      با حداقل نمونه {minSample} معامله، ناحیه‌ای با PF بالای 1.25 در این فیلتر پیدا نشد.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredReport.recommendedZones.map((item) => (
+                        <AnalyzerZoneCard
+                          key={item.row.key}
+                          item={item}
+                          variant="recommended"
+                          selectable={true}
+                          checked={selectedZoneKeys.has(item.row.key)}
+                          onToggle={() => toggleZoneKey(item.row.key)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="fp-card p-4 space-y-3">
+                  <h3 className="text-[13.5px] font-bold fp-loss flex items-center gap-2">
+                    <AlertOctagon className="w-4 h-4" />
+                    <span>
+                      نواحی فرسایشی و ضررده (
+                      <span className="fp-num">{filteredReport.avoidZones.length}</span>)
+                    </span>
+                  </h3>
+                  {filteredReport.avoidZones.length === 0 ? (
+                    <div className="text-[12px] fp-muted">
+                      ناحیهٔ ضررده عمده با این حداقل نمونه در فیلتر فعلی یافت نشد.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredReport.avoidZones.map((item) => (
+                        <AnalyzerZoneCard key={item.row.key} item={item} variant="avoid" />
                       ))}
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Right/Second: Manual Selected Zones List */}
-              <div className="lg:col-span-7 rounded-lg bg-[#060911] border border-slate-800 p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-300 font-bold">
-                    محدوده‌های انتخاب‌شده ({basketSummary.zones.length > 0 ? `${basketSummary.zones.length.toLocaleString('fa-IR')} ناحیه` : 'همه نواحی'}):
-                  </span>
-                  {basketSummary.zones.length > 0 && (
+              {/* Rare Exact Setups + Big-Mover Zones */}
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                <div className="fp-card p-4 space-y-3">
+                  <div>
+                    <h3 className="text-[13.5px] font-bold fp-warn flex items-center gap-2">
+                      <Sparkles className="w-4 h-4" />
+                      <span>
+                        ستاپ‌های دقیق و کمیابِ پرسود (
+                        <span className="fp-num">{filteredReport.rareExactSetups.length}</span>)
+                      </span>
+                    </h3>
+                    <p className="text-[11px] fp-muted mt-0.5">
+                      اسم دقیق تک‌تک گره‌های سودده با حداقل ۳ معامله و PF ≥ 1.8، حتی در حالت گروه‌بندی خانواده.
+                    </p>
+                  </div>
+                  {filteredReport.rareExactSetups.length === 0 ? (
+                    <div className="text-[12px] fp-muted">موردی در فیلتر فعلی یافت نشد.</div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredReport.rareExactSetups.map((item) => (
+                        <AnalyzerZoneCard
+                          key={item.row.key}
+                          item={item}
+                          variant="rare"
+                          selectable={true}
+                          checked={selectedZoneKeys.has(item.row.key)}
+                          onToggle={() => toggleZoneKey(item.row.key)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="fp-card p-4 space-y-3">
+                  <div>
+                    <h3 className="text-[13.5px] font-bold fp-violet flex items-center gap-2">
+                      <TrendingUp className="w-4 h-4" />
+                      <span>
+                        نواحی پرحرکت و شکارچی TP5 / TP6 (
+                        <span className="fp-num">{filteredReport.bigMoverZones.length}</span>)
+                      </span>
+                    </h3>
+                    <p className="text-[11px] fp-muted mt-0.5">
+                      نواحی با بیشترین درصد رسیدن به TP5 (6R)، TP6 (10R) و بالاترین میانگین حرکت (MFE).
+                    </p>
+                  </div>
+                  {filteredReport.bigMoverZones.length === 0 ? (
+                    <div className="text-[12px] fp-muted">
+                      در این فیلتر هنوز ناحیه‌ای با حرکت بزرگ یافت نشد.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredReport.bigMoverZones.map((item) => (
+                        <AnalyzerZoneCard
+                          key={`bm_${item.row.key}`}
+                          item={item}
+                          variant="big_mover"
+                          selectable={true}
+                          checked={selectedZoneKeys.has(item.row.key)}
+                          onToggle={() => toggleZoneKey(item.row.key)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: STRATEGY RULES & RISK THRESHOLDS */}
+          {activeSubTab === 'settings' && (
+            <div className="space-y-4 text-[12px]">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* Card 1: Execution & Optimizer Behavior */}
+                <div className="fp-card p-4 space-y-3">
+                  <div className="flex items-center gap-2 font-extrabold fp-text">
+                    <Filter className="w-4 h-4 fp-warn shrink-0" />
+                    <span>قوانین ساختار و رفتار بررسی هوشمند</span>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="fp-well-interactive p-2.5 flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={excludeH4Plus}
+                        onChange={(e) => updateRuleExcludeH4(e.target.checked)}
+                        style={{ accentColor: 'var(--fp-warn)' }}
+                        className="w-4 h-4 mt-0.5 cursor-pointer shrink-0"
+                      />
+                      <div>
+                        <div className="font-bold fp-text">حذف باکس‌های H4 و بالاتر از معاملات</div>
+                        <div className="text-[11px] fp-muted">
+                          ساختارهای H4، D1 و W1 برای والد و منشأ باقی می‌مانند ولی رویشان ترید باز نمی‌شود.
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="fp-well-interactive p-2.5 flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoRunSmart}
+                        onChange={(e) => updateRuleAutoSmart(e.target.checked)}
+                        style={{ accentColor: 'var(--fp-profit)' }}
+                        className="w-4 h-4 mt-0.5 cursor-pointer shrink-0"
+                      />
+                      <div>
+                        <div className="font-bold fp-profit">اجرای خودکار بررسی هوشمند</div>
+                        <div className="text-[11px] fp-muted">
+                          در صورت نداشتن سبد ذخیره‌شده، هنگام باز کردن نماد بهترین تنظیمات را پیدا می‌کند.
+                        </div>
+                      </div>
+                    </label>
+
+                    <label className="fp-well-interactive p-2.5 flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={lockOptimizerModels}
+                        onChange={(e) => updateRuleLockModels(e.target.checked)}
+                        style={{ accentColor: 'var(--fp-accent)' }}
+                        className="w-4 h-4 mt-0.5 cursor-pointer shrink-0"
+                      />
+                      <div>
+                        <div className="font-bold fp-accent">قفل مدل استاپ و خروج روی انتخاب فعلی من</div>
+                        <div className="text-[11px] fp-muted">
+                          وقتی روشن است، بهینه‌ساز فقط با استاپ و مدل خروج انتخاب‌شدهٔ خودتان می‌گردد.
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Card 2: Base Exit Model & Sample / SL Constraints */}
+                <div className="fp-card p-4 space-y-3">
+                  <div className="flex items-center gap-2 font-extrabold fp-text">
+                    <Sliders className="w-4 h-4 fp-accent shrink-0" />
+                    <span>محدودیت‌های نمونه و مدل خروج پایه</span>
+                  </div>
+
+                  <div className="space-y-3">
+                    {onChangeExitModel && (
+                      <label className="block space-y-1">
+                        <span className="text-[11px] fp-muted font-semibold">مدل خروج پایه:</span>
+                        <select
+                          value={moneyCfg.exitModel}
+                          onChange={(e) => onChangeExitModel(e.target.value as ExitStrategyModel)}
+                          className="fp-select w-full px-2.5 py-1.5 fp-cyan font-bold"
+                        >
+                          {EXIT_STRATEGY_MODELS.map((m) => (
+                            <option key={m.model} value={m.model}>
+                              {m.title}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="fp-well p-3 space-y-1.5 block">
+                        <span className="block text-[11px] fp-muted font-semibold">
+                          حداقل تعداد معامله (نمونه)
+                        </span>
+                        <FpNumberField
+                          min={2}
+                          step={1}
+                          value={minSample}
+                          onChange={(raw) => updateRuleMinSample(Number(raw) || 3)}
+                          widthClass="w-full"
+                          inputClassName="fp-warn"
+                          ariaLabel="حداقل معامله"
+                        />
+                      </label>
+
+                      <label
+                        title="حداقل فاصلهٔ استاپ‌لاس از ورود به پیپ؛ باکس‌هایی با استاپ کوچک‌تر نادیده گرفته می‌شوند (۰ = بدون فیلتر)"
+                        className="fp-well p-3 space-y-1.5 block"
+                      >
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="fp-accent font-semibold">حداقل استاپ مجاز (پیپ)</span>
+                          <span className="fp-soft">{effectiveMinStopPips === 0 ? 'غیرفعال' : '۰ = آزاد'}</span>
+                        </div>
+                        <FpNumberField
+                          min={0}
+                          step={0.1}
+                          value={effectiveMinStopPips}
+                          onChange={(raw) => {
+                            const n = parseFloat(raw);
+                            updateRuleMinStopPips(Number.isFinite(n) ? n : 0);
+                          }}
+                          widthClass="w-full"
+                          inputClassName="fp-accent"
+                          ariaLabel="حداقل استاپ مجاز"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Card 3: Category Risk Thresholds */}
+              <div className="fp-card p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-extrabold fp-text">مرزهای ریسک دسته‌بندی استراتژی‌ها</span>
+                      <span className="fp-badge fp-badge-profit text-[10px]">
+                        ذخیرهٔ خودکار فعال
+                      </span>
+                      {riskSavedAt > 0 && (
+                        <span className="text-[10.5px] fp-profit font-semibold">
+                          ذخیره شد ✓
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] fp-muted">
+                      با خروج از فیلد، زدن دکمه‌های ▲/▼ یا زدن «بررسی هوشمند»، تغییرات خودکار ذخیره می‌شوند؛ برای اطمینان می‌توانید دکمهٔ روبه‌رو را هم بزنید.
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => syncUiFromRules([])}
-                      className="text-[10.5px] text-rose-400 hover:underline cursor-pointer"
+                      disabled={isBusy}
+                      onClick={() => {
+                        const saved = saveRiskThresholds(flushAllRiskDrafts());
+                        runSmartWithSpinner({
+                          applyFilter: false,
+                          notifyUser: false,
+                          riskThresholdsOverride: saved,
+                        });
+                        onNotify('مرزهای ریسک ذخیره و دسته‌بندی استراتژی‌ها بازمحاسبه شد.');
+                      }}
+                      className="fp-btn-primary flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-75"
                     >
-                      پاک کردن نواحی
+                      {isBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Save className="w-3 h-3" />
+                      )}
+                      <span>ذخیره و بازمحاسبه</span>
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRiskDrafts({});
+                        saveRiskThresholds({ ...DEFAULT_RISK_THRESHOLDS });
+                      }}
+                      className="fp-btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>برگشت به پیش‌فرض</span>
+                    </button>
+                  </div>
                 </div>
 
-                {basketSummary.zones.length === 0 ? (
-                  <div className="text-[11px] text-slate-400">
-                    ناحیهٔ خاصی تیک نخورده است؛ همهٔ نواحیِ داخل تایم‌فریم‌ها و ساعت‌های بالا مجاز هستند.
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5 max-h-[130px] overflow-y-auto">
-                    {basketSummary.zones.map(({ key }) => (
-                      <div
-                        key={key}
-                        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#111a2e] border border-[#38bdf8]/40 text-[11px]"
-                      >
-                        <bdi dir="ltr" className="fp-num font-bold text-white">
-                          {key}
-                        </bdi>
-                        <button
-                          type="button"
-                          onClick={() => toggleZoneKey(key)}
-                          title="حذف این ناحیه از سبد"
-                          className="text-slate-400 hover:text-rose-400 font-bold cursor-pointer px-0.5"
-                        >
-                          ×
-                        </button>
+                <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+                  {(
+                    [
+                      {
+                        title: 'کم‌ریسک',
+                        badgeCls: 'fp-badge fp-badge-profit',
+                        cardCls: 'fp-callout-profit',
+                        winKey: 'lowMinWinRate' as RiskNumericField,
+                        ddPctKey: 'lowMaxEquityDdPct' as RiskNumericField,
+                        ddMoneyKey: 'lowMaxEquityDdMoney' as RiskNumericField,
+                        unitKey: 'lowDdUnit' as const,
+                        weeksKey: 'lowMinActiveWeeks' as RiskNumericField,
+                      },
+                      {
+                        title: 'ریسک متوسط',
+                        badgeCls: 'fp-badge fp-badge-warn',
+                        cardCls: 'fp-callout-warn',
+                        winKey: 'medMinWinRate' as RiskNumericField,
+                        ddPctKey: 'medMaxEquityDdPct' as RiskNumericField,
+                        ddMoneyKey: 'medMaxEquityDdMoney' as RiskNumericField,
+                        unitKey: 'medDdUnit' as const,
+                        weeksKey: 'medMinActiveWeeks' as RiskNumericField,
+                      },
+                      {
+                        title: 'پرریسک',
+                        badgeCls: 'fp-badge fp-badge-loss',
+                        cardCls: 'fp-callout-loss',
+                        winKey: 'highMinWinRate' as RiskNumericField,
+                        ddPctKey: 'highMaxEquityDdPct' as RiskNumericField,
+                        ddMoneyKey: 'highMaxEquityDdMoney' as RiskNumericField,
+                        unitKey: 'highDdUnit' as const,
+                        weeksKey: 'highMinActiveWeeks' as RiskNumericField,
+                      },
+                    ]
+                  ).map((grp) => {
+                    const ddUnit = riskThresholds[grp.unitKey];
+                    const isUsd = ddUnit === 'usd';
+                    const activeDdKey = isUsd ? grp.ddMoneyKey : grp.ddPctKey;
+                    return (
+                      <div key={grp.winKey} className={`p-3 space-y-2 ${grp.cardCls}`}>
+                        <div className="flex items-center justify-between">
+                          <span className={grp.badgeCls}>{grp.title}</span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <label className="block space-y-1">
+                            <span className="block text-[10.5px] fp-text-secondary truncate">
+                              حداقل وین‌ریت (٪)
+                            </span>
+                            <FpNumberField
+                              min={0}
+                              max={100}
+                              step={1}
+                              value={riskDrafts[grp.winKey] ?? String(riskThresholds[grp.winKey])}
+                              onChange={(raw) =>
+                                setRiskDrafts((prev) => ({ ...prev, [grp.winKey]: raw }))
+                              }
+                              onStep={(next) => commitRiskDraft(grp.winKey, next)}
+                              onBlur={() => commitRiskDraft(grp.winKey)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitRiskDraft(grp.winKey);
+                              }}
+                              widthClass="w-full"
+                              ariaLabel={`${grp.title} - حداقل وین‌ریت (٪)`}
+                            />
+                          </label>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[10.5px] fp-text-secondary truncate">
+                                سقف افت ({isUsd ? '$' : '٪'})
+                              </span>
+                              <div
+                                className="fp-pill-group text-[10px] shrink-0"
+                                role="group"
+                                aria-label={`واحد سقف افت ${grp.title}`}
+                              >
+                                {(['pct', 'usd'] as const).map((unit) => (
+                                  <button
+                                    key={unit}
+                                    type="button"
+                                    data-active={ddUnit === unit}
+                                    onClick={() => switchRiskDdUnit(grp.unitKey, activeDdKey, unit)}
+                                    title={unit === 'pct' ? 'سقف افت به درصد (٪)' : 'سقف افت به دلار ($)'}
+                                    className="fp-pill-btn !px-1.5 !py-0.5 font-bold cursor-pointer"
+                                  >
+                                    {unit === 'pct' ? '٪' : '$'}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <FpNumberField
+                              min={0}
+                              max={isUsd ? undefined : 100}
+                              step={isUsd ? 1 : 0.5}
+                              value={riskDrafts[activeDdKey] ?? String(riskThresholds[activeDdKey])}
+                              onChange={(raw) =>
+                                setRiskDrafts((prev) => ({ ...prev, [activeDdKey]: raw }))
+                              }
+                              onStep={(next) => commitRiskDraft(activeDdKey, next)}
+                              onBlur={() => commitRiskDraft(activeDdKey)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitRiskDraft(activeDdKey);
+                              }}
+                              widthClass="w-full"
+                              ariaLabel={`${grp.title} - سقف افت حساب (${isUsd ? '$' : '٪'})`}
+                            />
+                          </div>
+
+                          <label className="block space-y-1">
+                            <span className="block text-[10.5px] fp-text-secondary truncate">
+                              حداقل هفتهٔ فعال
+                            </span>
+                            <FpNumberField
+                              min={1}
+                              step={1}
+                              value={riskDrafts[grp.weeksKey] ?? String(riskThresholds[grp.weeksKey])}
+                              onChange={(raw) =>
+                                setRiskDrafts((prev) => ({ ...prev, [grp.weeksKey]: raw }))
+                              }
+                              onStep={(next) => commitRiskDraft(grp.weeksKey, next)}
+                              onBlur={() => commitRiskDraft(grp.weeksKey)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitRiskDraft(grp.weeksKey);
+                              }}
+                              widthClass="w-full"
+                              ariaLabel={`${grp.title} - حداقل هفتهٔ فعال`}
+                            />
+                          </label>
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Interactive Filter Strip: Timeframes + Direction + Grouping + Min Sample */}
-      <div className="fp-card p-4 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12px] font-bold text-slate-300 flex items-center gap-1">
-              <Filter className="w-3.5 h-3.5 text-[#38bdf8]" />
-              <span>تایم‌فریم‌ها:</span>
-            </span>
-            {baseReport.allTimeframes.map((tf) => {
-              const active = enabledTfs.has(tf.tfTag);
-              const isPos = tf.sumR >= 0;
-              return (
-                <button
-                  key={tf.tfTag}
-                  type="button"
-                  onClick={() => toggleTf(tf.tfTag)}
-                  className={`px-2.5 py-1 rounded-lg border text-[11.5px] font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                    active
-                      ? isPos
-                        ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200'
-                        : 'bg-[#0c4a6e]/55 border-[#38bdf8] text-white'
-                      : 'bg-[#060911] border-slate-800 text-slate-500 line-through'
-                  }`}
-                >
-                  <span dir="ltr" className="fp-num">{tf.tfTag}</span>
-                  <span dir="ltr" className={`fp-num text-[10px] ${isPos ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    ({tf.sumR >= 0 ? '+' : ''}{tf.sumR.toFixed(0)}R)
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-            {/* Direction */}
-            <div className="flex items-center gap-1 rounded-lg bg-[#060911] border border-slate-700/70 p-0.5">
-              {(['ALL', 'BUY', 'SELL'] as const).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => {
-                    clearBasketRulesMode();
-                    setSideFilter(s);
-                  }}
-                  className={`px-2.5 py-1 rounded-md font-bold cursor-pointer ${
-                    sideFilter === s
-                      ? s === 'BUY'
-                        ? 'bg-emerald-600 text-white'
-                        : s === 'SELL'
-                        ? 'bg-rose-600 text-white'
-                        : 'bg-[#0284c7] text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {s === 'ALL' ? 'همه جهت‌ها' : s}
-                </button>
-              ))}
-            </div>
-
-            {/* Grouping */}
-            <div className="flex items-center gap-1 rounded-lg bg-[#060911] border border-slate-700/70 p-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  clearBasketRulesMode();
-                  setGrouping('tf_role_family');
-                }}
-                className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
-                  grouping === 'tf_role_family' ? 'bg-[#0284c7] text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                تایم + خانواده
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  clearBasketRulesMode();
-                  setGrouping('role_family');
-                }}
-                className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
-                  grouping === 'role_family' ? 'bg-[#0284c7] text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                خانواده
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  clearBasketRulesMode();
-                  setGrouping('exact');
-                }}
-                className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
-                  grouping === 'exact' ? 'bg-[#0284c7] text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                جزئیات دقیق
-              </button>
-            </div>
-
-            <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#060911] border border-slate-700/70">
-              <span className="text-slate-300">حداقل نمونه:</span>
-              <input
-                type="number"
-                min={2}
-                step={1}
-                value={minSample}
-                onChange={(e) => updateRuleMinSample(Number(e.target.value) || 3)}
-                dir="ltr"
-                className="fp-input fp-num w-12 px-1 py-0.5 text-center text-amber-300 font-bold"
-              />
-            </label>
-          </div>
-        </div>
-
-        {/* 24-Hour Interactive UTC Filter Strip */}
-        <div className="pt-2.5 border-t border-[rgba(148,163,184,0.14)] space-y-2">
-          <div className="flex items-center justify-between text-[11.5px]">
-            <span className="font-bold text-slate-300 flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-amber-300" />
-              <span>ساعت‌های ورود (UTC — برای حذف ساعت‌های ضررده کلیک کنید):</span>
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  clearBasketRulesMode();
-                  setEnabledHours(new Set(Array.from({ length: 24 }, (_, i) => i)));
-                }}
-                className="text-[#38bdf8] hover:underline cursor-pointer"
-              >
-                همه ساعت‌ها
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  clearBasketRulesMode();
-                  setEnabledHours(
-                    new Set(baseReport.hourlySummary.filter((h) => h.sumR > 0).map((h) => h.hourUtc))
-                  );
-                }}
-                className="text-emerald-400 hover:underline cursor-pointer"
-              >
-                فقط ساعت‌های مثبت
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {MARKET_SESSION_PRESETS.map((preset) => {
-              const isPresetActive =
-                enabledHours.size === preset.hoursUtc.length &&
-                preset.hoursUtc.every((hr) => enabledHours.has(hr));
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => {
-                    clearBasketRulesMode();
-                    setEnabledHours(new Set(preset.hoursUtc));
-                  }}
-                  title={`${preset.titleFa} (${preset.iranRangeFa})`}
-                  className={`px-2 py-1 rounded-lg border text-[10.5px] font-semibold transition-all cursor-pointer ${
-                    isPresetActive
-                      ? 'bg-[#0284c7] border-[#38bdf8] text-white shadow'
-                      : 'bg-[#060911] border-slate-700/70 text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  <span>{preset.titleFa}</span>
-                  <span className="text-[9.5px] opacity-80 mr-1">({preset.iranRangeFa})</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-6 sm:grid-cols-12 gap-1.5">
-            {baseReport.hourlySummary.map((h) => {
-              const active = enabledHours.has(h.hourUtc);
-              const isPos = h.sumR >= 0;
-              const iranTime = utcHourToIranLabel(h.hourUtc);
-              return (
-                <button
-                  key={h.hourUtc}
-                  type="button"
-                  onClick={() => toggleHour(h.hourUtc)}
-                  title={`${String(h.hourUtc).padStart(2, '0')}:00 UTC (${iranTime} ایران) · ${h.total} ترید · WR ${h.winRate ?? '—'}% · PF ${h.profitFactor ?? '—'}`}
-                  className={`p-1.5 rounded-lg border text-center transition-all cursor-pointer ${
-                    active
-                      ? isPos
-                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
-                        : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
-                      : 'bg-[#060911] border-slate-800 text-slate-600 opacity-50'
-                  }`}
-                >
-                  <div dir="ltr" className="fp-num text-[10.5px] font-bold">{String(h.hourUtc).padStart(2, '0')}:00</div>
-                  <div dir="ltr" className="fp-num text-[9px] text-slate-400">{iranTime} IR</div>
-                  <div dir="ltr" className={`fp-num text-[9.5px] ${isPos ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {h.sumR >= 0 ? '+' : ''}{h.sumR.toFixed(0)}R
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Live Comparison: Baseline vs Current Ticks vs Recommended Zones */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-        <div className="fp-card p-3.5 space-y-2">
-          <div className="text-[12px] font-bold text-slate-400">۱. کل بک‌تست (بدون هیچ فیلتری)</div>
-          <div className="grid grid-cols-4 gap-2 text-center">
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">تعداد</div><div dir="ltr" className="fp-num font-bold text-white">{baseReport.totalClosed}</div></div>
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">WR</div><div dir="ltr" className="fp-num font-bold text-emerald-400">{baseReport.overallWinRate ?? '—'}%</div></div>
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">PF</div><div dir="ltr" className="fp-num font-bold text-sky-400">{baseReport.overallPf ?? '—'}</div></div>
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">سود/ضرر</div><div dir="ltr" className={`fp-num font-bold ${baseReport.overallNetMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{baseReport.overallNetMoney >= 0 ? '+' : '-'}${Math.abs(baseReport.overallNetMoney).toFixed(0)}</div></div>
-          </div>
-        </div>
-
-        <div className="fp-card p-3.5 space-y-2 border-r-2 border-r-[#38bdf8]">
-          <div className="text-[12px] font-bold text-[#38bdf8]">۲. نتیجه با تیک‌های فعلی شما (تایم + ساعت + جهت)</div>
-          <div className="grid grid-cols-4 gap-2 text-center">
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">تعداد</div><div dir="ltr" className="fp-num font-bold text-white">{filteredReport.totalClosed}</div></div>
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">WR</div><div dir="ltr" className="fp-num font-bold text-emerald-400">{filteredReport.overallWinRate ?? '—'}%</div></div>
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">PF</div><div dir="ltr" className="fp-num font-bold text-sky-400">{filteredReport.overallPf ?? '—'}</div></div>
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">سود/ضرر</div><div dir="ltr" className={`fp-num font-bold ${filteredReport.overallNetMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{filteredReport.overallNetMoney >= 0 ? '+' : '-'}${Math.abs(filteredReport.overallNetMoney).toFixed(0)}</div></div>
-          </div>
-        </div>
-
-        <div className="fp-card p-3.5 space-y-2 border-r-2 border-r-emerald-400">
-          <div className="text-[12px] font-bold text-emerald-300 flex items-center gap-1.5">
-            <TrendingUp className="w-3.5 h-3.5" />
-            <span>۳. فقط نواحی پیشنهادیِ داخل همین فیلتر</span>
-          </div>
-          <div className="grid grid-cols-4 gap-2 text-center">
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">تعداد</div><div dir="ltr" className="fp-num font-bold text-white">{filteredReport.whatIfRecommended.trades}</div></div>
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">WR</div><div dir="ltr" className="fp-num font-bold text-emerald-400">{filteredReport.whatIfRecommended.winRate ?? '—'}%</div></div>
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">PF</div><div dir="ltr" className="fp-num font-bold text-sky-400">{filteredReport.whatIfRecommended.profitFactor ?? '—'}</div></div>
-            <div className="p-2 rounded-lg bg-[#060911]"><div className="text-[10px] text-slate-400">سود خالص</div><div dir="ltr" className={`fp-num font-bold ${filteredReport.whatIfRecommended.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{filteredReport.whatIfRecommended.netMoney >= 0 ? '+' : '-'}${Math.abs(filteredReport.whatIfRecommended.netMoney).toFixed(0)}</div></div>
-          </div>
-        </div>
-      </div>
-
-      {/* Auto-Audit Narrative Report + Live Before/After Equity Curve */}
-      {autoAuditLines && (
-        <div className="fp-card p-4 space-y-2 text-[12px] text-emerald-100 border-r-2 border-r-emerald-400">
-          <div className="font-extrabold text-emerald-300 text-[13.5px] flex items-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>گزارش خودکار تحلیل هوشمند</span>
-          </div>
-          {autoAuditLines.map((ln, idx) => (
-            <div key={idx} className="leading-relaxed">
-              {ln}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Live Inline Equity Curve for Selected Zones vs Unfiltered */}
-      <div className="fp-card p-4 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-[14px] font-bold text-[#38bdf8] flex items-center gap-1.5">
-              <TrendingUp className="w-4 h-4 shrink-0" />
-              <span>نمودار زنده اکوئیتی بر اساس نواحی و تیک‌های فعلی (<span className="fp-num">{filteredSim.kpis.totalTrades}</span> معامله)</span>
-            </h3>
-            <p className="text-[11px] text-slate-400">
-              با هر تیک روی نواحی، تایم‌فریم‌ها یا ساعت‌ها، منحنی رشد سرمایه در لحظه آپدیت می‌شود.
-            </p>
-          </div>
-          <div dir="ltr" className="fp-num flex items-center gap-3 text-[11.5px] font-bold">
-            <span className="text-slate-400">
-              بدون فیلتر: {baseSim.kpis.netProfit >= 0 ? '+' : ''}${baseSim.kpis.netProfit}
-            </span>
-            <span className={filteredSim.kpis.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-              با فیلتر فعلی: {filteredSim.kpis.netProfit >= 0 ? '+' : ''}${filteredSim.kpis.netProfit} (PF {filteredSim.kpis.profitFactor})
-            </span>
-          </div>
-        </div>
-        <EquityCurveCanvas
-          curve={filteredSim.curve}
-          showDrawdown={true}
-          startingBalance={moneyCfg.startingBalance}
-          height={250}
-        />
-      </div>
-
-      {/* Direction Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {filteredReport.directionSummary.map((d) => (
-          <div key={d.side} className="fp-card px-4 py-2.5 flex items-center justify-between text-[12px]">
-            <span className={`font-extrabold ${d.side === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}`}>
-              عملکرد جهت {d.side} (در فیلتر فعلی)
-            </span>
-            <div dir="ltr" className="flex items-center gap-4 fp-num">
-              <span className="text-slate-300">{d.total} ترید</span>
-              <span className="text-emerald-400 font-bold">WR {d.winRate ?? '—'}%</span>
-              <span className="text-sky-400 font-bold">PF {d.profitFactor ?? '—'}</span>
-              <span className={`font-extrabold ${d.sumR >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {d.sumR >= 0 ? '+' : ''}{d.sumR}R
-              </span>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Recommended vs Avoid Lists */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        <div className="fp-card p-4 space-y-3 border-r-2 border-r-emerald-500">
-          <h3 className="text-[14px] font-bold text-emerald-400 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4" />
-            <span>نواحی خوب و پیشنهادی (<span className="fp-num">{filteredReport.recommendedZones.length}</span>)</span>
-          </h3>
-          {filteredReport.recommendedZones.length === 0 ? (
-            <div className="text-[12px] text-slate-400">
-              با حداقل نمونه {minSample} معامله، ناحیه‌ای با PF بالای 1.25 در این فیلتر پیدا نشد (حداقل نمونه را کمتر کنید).
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {filteredReport.recommendedZones.map((item) => {
-                const checked = selectedZoneKeys.has(item.row.key);
-                return (
-                <div
-                  key={item.row.key}
-                  onClick={() => toggleZoneKey(item.row.key)}
-                  className={`rounded-lg p-3 flex items-center justify-between gap-3 cursor-pointer border transition-all ${
-                    checked
-                      ? 'bg-[#0c4a6e]/40 border-[#38bdf8]'
-                      : 'bg-[#060911] border-slate-800 hover:border-slate-600'
-                  }`}
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => {}}
-                        className="w-3.5 h-3.5 accent-[#38bdf8] cursor-pointer"
-                      />
-                      <bdi dir="ltr" className="fp-num font-bold text-white text-[12.5px]">
-                        {item.row.key}
-                      </bdi>
-                      <span className={`fp-badge ${item.consistent7030 ? 'fp-badge-profit' : 'fp-badge-warn'}`}>
-                        {item.consistent7030 ? 'پایدار ۷۰/۳۰' : 'نیاز به پایش'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-400">{item.reasonFa}</div>
-                    {item.row.total > 0 && (
-                      <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                        <span dir="ltr" className="text-[10.5px] fp-num">
-                          <span className="text-emerald-300">TP1 {item.row.tp1Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-cyan-300">TP2 {item.row.tp2Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-sky-300">TP3 {item.row.tp3Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-amber-300">TP4 {item.row.tp4Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-violet-300">TP5 {item.row.tp5Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-fuchsia-300 font-bold">TP6 {item.row.tp6Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-slate-300">Max {(item.row.maxMfeR ?? 0).toFixed(1)}R</span>
-                        </span>
-                        {item.row.bestExitModel && (
-                          <span className="fp-badge fp-badge-warn">
-                            بهترین خروج: <bdi dir="ltr" className="fp-num">{item.row.bestExitShortLabel}</bdi>
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="text-left shrink-0">
-                    <div dir="ltr" className="fp-num text-[13px] font-extrabold text-emerald-400">
-                      +${item.row.netMoney.toFixed(1)}
-                    </div>
-                    <div dir="ltr" className="fp-num text-[11px] text-sky-400">
-                      WR {item.row.winRate ?? '—'}% · PF {item.row.profitFactor ?? '—'}
-                    </div>
-                  </div>
-                </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <div className="fp-card p-4 space-y-3 border-r-2 border-r-rose-500">
-          <h3 className="text-[14px] font-bold text-rose-400 flex items-center gap-2">
-            <AlertOctagon className="w-4 h-4" />
-            <span>نواحی فرسایشی و ضررده (<span className="fp-num">{filteredReport.avoidZones.length}</span>)</span>
-          </h3>
-          {filteredReport.avoidZones.length === 0 ? (
-            <div className="text-[12px] text-slate-400">
-              ناحیه‌ی ضررده عمده با این حداقل نمونه در فیلتر فعلی یافت نشد.
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {filteredReport.avoidZones.map((item) => (
-                <div
-                  key={item.row.key}
-                  className="rounded-lg bg-[#060911] border border-slate-800 p-3 flex items-center justify-between gap-3"
-                >
-                  <div className="space-y-1">
-                    <bdi dir="ltr" className="fp-num font-bold text-white text-[12.5px]">
-                      {item.row.key}
-                    </bdi>
-                    <div className="text-[11px] text-slate-400">{item.reasonFa}</div>
-                    {item.row.total > 0 && (
-                      <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                        <span dir="ltr" className="text-[10.5px] fp-num">
-                          <span className="text-emerald-300">TP1 {item.row.tp1Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-cyan-300">TP2 {item.row.tp2Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-sky-300">TP3 {item.row.tp3Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-amber-300">TP4 {item.row.tp4Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-violet-300">TP5 {item.row.tp5Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-fuchsia-300 font-bold">TP6 {item.row.tp6Pct ?? 0}%</span>
-                          <span className="text-slate-600"> · </span>
-                          <span className="text-slate-300">Max {(item.row.maxMfeR ?? 0).toFixed(1)}R</span>
-                        </span>
-                        {item.row.bestExitModel && (
-                          <span className="fp-badge fp-badge-warn">
-                            بهترین خروج: <bdi dir="ltr" className="fp-num">{item.row.bestExitShortLabel}</bdi>
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="text-left shrink-0">
-                    <div dir="ltr" className="fp-num text-[13px] font-extrabold text-rose-400">
-                      -${Math.abs(item.row.netMoney).toFixed(1)}
-                    </div>
-                    <div dir="ltr" className="fp-num text-[11px] text-slate-400">
-                      WR {item.row.winRate ?? '—'}% · PF {item.row.profitFactor ?? '—'}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-        {/* Section 2 Always-Visible: Exact Rare & High-Edge Setups (n >= 3, PF >= 1.8) */}
-      <div className="fp-card p-4 space-y-3 border-r-2 border-r-amber-400">
-        <div>
-          <h3 className="text-[14px] font-bold text-amber-300 flex items-center gap-2">
-            <Sparkles className="w-4 h-4" />
-            <span>
-              ستاپ‌های دقیق و کمیابِ پرسود (حداقل ۳ معامله و PF ≥ 1.8 — <span className="fp-num">{filteredReport.rareExactSetups.length}</span> مورد)
-            </span>
-          </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            حتی اگر حالت «تایم + خانواده» را انتخاب کرده باشید، اینجا اسم دقیق تک‌تک گره‌های خاص و سودده (مثل M5 ▼ Swap1[Origin] یا M15 ▲ Origin(H4,H1)/Swap2[Origin]) را می‌بینید.
-          </p>
-        </div>
-        {filteredReport.rareExactSetups.length === 0 ? (
-          <div className="text-[12px] text-slate-400">موردی در فیلتر فعلی یافت نشد.</div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-            {filteredReport.rareExactSetups.map((item) => {
-              const checked = selectedZoneKeys.has(item.row.key);
-              return (
-              <div
-                key={item.row.key}
-                onClick={() => toggleZoneKey(item.row.key)}
-                className={`rounded-lg p-2.5 flex items-center justify-between gap-2 cursor-pointer border transition-all ${
-                  checked
-                    ? 'bg-[#0c4a6e]/40 border-[#38bdf8]'
-                    : 'bg-[#060911] border-slate-800 hover:border-slate-600'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => {}}
-                      className="w-3.5 h-3.5 accent-[#38bdf8] cursor-pointer"
-                    />
-                    <bdi dir="ltr" className="fp-num font-bold text-white text-[12px] truncate">
-                      {item.row.key}
-                    </bdi>
-                    {item.consistent7030 && (
-                      <span className="fp-badge fp-badge-profit">۷۰/۳۰</span>
-                    )}
-                  </div>
-                  <div className="text-[10.5px] text-slate-400 mt-0.5">{item.reasonFa}</div>
-                  {item.row.total > 0 && (
-                    <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                        <span dir="ltr" className="text-[10px] fp-num">
-                        <span className="text-emerald-300">{item.row.tp1Pct ?? 0}%</span>
-                        <span className="text-slate-600">/</span>
-                        <span className="text-cyan-300">{item.row.tp2Pct ?? 0}%</span>
-                        <span className="text-slate-600">/</span>
-                        <span className="text-sky-300">{item.row.tp3Pct ?? 0}%</span>
-                        <span className="text-slate-600">/</span>
-                        <span className="text-amber-300">{item.row.tp4Pct ?? 0}%</span>
-                        <span className="text-slate-600">/</span>
-                        <span className="text-violet-300">{item.row.tp5Pct ?? 0}%</span>
-                        <span className="text-slate-600">/</span>
-                        <span className="text-fuchsia-300 font-bold">{item.row.tp6Pct ?? 0}%</span>
-                      </span>
-                      {item.row.bestExitModel && (
-                        <span className="fp-badge fp-badge-warn fp-num">
-                          <bdi dir="ltr">{item.row.bestExitShortLabel}</bdi>
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div dir="ltr" className="text-right shrink-0 fp-num font-extrabold text-emerald-400 text-[12px]">
-                  +${item.row.netMoney.toFixed(1)}
+                    );
+                  })}
                 </div>
               </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Section 3: Big-Mover Zones (TP5 / TP6 & High MFE Hunters) */}
-      <div className="fp-card p-4 space-y-3 border-r-2 border-r-fuchsia-500">
-        <div>
-          <h3 className="text-[14px] font-bold text-fuchsia-300 flex items-center gap-2">
-            <TrendingUp className="w-4 h-4" />
-            <span>
-              نواحی پرحرکت و روندساز (شکارچی TP5 / TP6 و بیشترین MFE —{' '}
-              <span className="fp-num">{filteredReport.bigMoverZones.length}</span> مورد)
-            </span>
-          </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            نواحی‌ای که بالاترین درصد رسیدن به TP5 (6R)، TP6 (10R) و بیشترین میانگین حرکت (MFE) را ثبت کرده‌اند؛ مناسب مدل‌های رانر و پلکانی ۶ پله.
-          </p>
+            </div>
+          )}
         </div>
-        {filteredReport.bigMoverZones.length === 0 ? (
-          <div className="text-[12px] text-slate-400">
-            در این فیلتر هنوز ناحیه‌ای با حرکت بزرگ (TP4+/TP5+ یا میانگین MFE ≥ 2R) یافت نشد.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-            {filteredReport.bigMoverZones.map((item) => {
-              const checked = selectedZoneKeys.has(item.row.key);
-              return (
-                <div
-                  key={`bm_${item.row.key}`}
-                  onClick={() => toggleZoneKey(item.row.key)}
-                  className={`rounded-lg p-2.5 flex items-center justify-between gap-2 cursor-pointer border transition-all ${
-                    checked
-                      ? 'bg-[#0c4a6e]/40 border-[#38bdf8]'
-                      : 'bg-[#060911] border-slate-800 hover:border-slate-600'
-                  }`}
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => {}}
-                        className="w-3.5 h-3.5 accent-[#38bdf8] cursor-pointer"
-                      />
-                      <bdi dir="ltr" className="fp-num font-bold text-white text-[12px] truncate">
-                        {item.row.key}
-                      </bdi>
-                    </div>
-                    <div className="text-[10.5px] text-slate-400">{item.reasonFa}</div>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span dir="ltr" className="text-[10.5px] fp-num">
-                        <span className="text-amber-300">TP4 {item.row.tp4Pct ?? 0}%</span>
-                        <span className="text-slate-600"> · </span>
-                        <span className="text-violet-300 font-semibold">TP5 {item.row.tp5Pct ?? 0}%</span>
-                        <span className="text-slate-600"> · </span>
-                        <span className="text-fuchsia-300 font-bold">TP6 {item.row.tp6Pct ?? 0}%</span>
-                      </span>
-                      {item.row.bestExitModel && (
-                        <span className="fp-badge fp-badge-warn fp-num">
-                          <bdi dir="ltr">{item.row.bestExitShortLabel}</bdi>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="text-left shrink-0">
-                    <div dir="ltr" className="fp-num text-[12px] font-extrabold text-fuchsia-300">
-                      Max {(item.row.maxMfeR ?? 0).toFixed(1)}R
-                    </div>
-                    <div dir="ltr" className="fp-num text-[10.5px] text-slate-400">
-                      Ø {(item.row.avgMfeR ?? 0).toFixed(2)}R
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
       </div>
     </div>
   );

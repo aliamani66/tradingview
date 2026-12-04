@@ -672,6 +672,9 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
   if (TRADE_FILTERS_ACTIVE && !rejectedReason && settings.onlyTradeKings && !isGoldenKing) {
     rejectedReason = 'خارج از لیست سلاطین برگزیده (Kings Only)';
   }
+  if (!rejectedReason && settings.minStopPips > 0 && activeOutcome.riskPips < settings.minStopPips) {
+    rejectedReason = `حداقل استاپ مجاز (${settings.minStopPips} پیپ)`;
+  }
 
   const sign = isBuy ? 1 : -1;
   return {

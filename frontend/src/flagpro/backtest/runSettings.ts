@@ -44,6 +44,7 @@ export function buildBacktestSettings(base: FlagProSettings): FlagProSettings {
   s.autoRevealM1Reactions = false;
   s.showIndepPivotSourceNodes = false;
   s.enableTradeSimulation = true;
+  s.minStopPips = 0;
   s.zoneLock = null;
   // Live-chart trade-ledger choice; fixed so a stored run never depends on it
   s.zoneLockApplyMode = 'reset';

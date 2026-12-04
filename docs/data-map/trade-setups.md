@@ -38,6 +38,7 @@
 | `frontend/src/flagpro/overlay/useFlagProChartMount.tsx` | carry, show | `FlagProChartHud` | Passes the snapshot trades to the chart and shows a trade in the hover HUD. |
 | `frontend/src/flagpro/store/useFlagProStore.ts` | carry | `HoveredFlagBoxState` | Holds the trade of the hovered box. |
 | `frontend/src/flagpro/types.ts` | define | `SimulatedTradeSetup`, `FlagProComputedSnapshot` | Defines the setup shape and the snapshot lists trades and allEvaluatedTrades. |
+| `frontend/src/flagpro/ui/FlagProSidebarPanel.tsx` | show | `renderTradeRow`, `SimulatedTradeSetup` | Renders each simulated trade row in the sidebar live-trades drawer and recent trades preview. |
 | `frontend/src/flagpro/ui/ZoneLockRulesCard.tsx` | use | `ZoneLockRulesCard`, `SimulatedTradeSetup` | Passes evaluated trades into `collectAvailableBoxChoices` for rule box picking. |
 | `frontend/src/flagpro/ui/zoneLockSummary.ts` | use | `collectAvailableBoxChoices`, `SimulatedTradeSetup` | Aggregates box counts from boxes and `SimulatedTradeSetup[]` for rule picking. |
 

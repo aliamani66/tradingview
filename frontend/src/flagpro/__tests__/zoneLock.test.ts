@@ -422,7 +422,7 @@ describe('buildZoneLockFromSelection', () => {
           selectedZoneKeys: ['M5 Origin(H4) BU'],
           grouping: 'exact',
           slMode: 'fixed_pips',
-          exitModel: 'fixed_2r',
+          exitModel: 'scale_50_tp1_50_tp2',
           profileKeys: ['pk1', 'pk2'],
         },
       ],
@@ -430,6 +430,13 @@ describe('buildZoneLockFromSelection', () => {
     const normalized = normalizeZoneLock(withRuleMeta);
     expect(normalized?.rules?.[0]).toEqual(withRuleMeta.rules![0]);
     expect(normalizeZoneLock({ ...withRuleMeta, allowedTfs: [] })).toBeNull();
+    // Deprecated fixed/BE-only exit models are dropped cleanly when normalizing stored locks/rules
+    expect(normalizeZoneLock({ ...VALID_LOCK, exitModel: 'fixed_2r' })).toBeNull();
+    const deprecatedRule = normalizeZoneLock({
+      ...VALID_LOCK,
+      rules: [{ ...withRuleMeta.rules![0], exitModel: 'be_tp1_full_tp2' }],
+    });
+    expect(deprecatedRule?.rules?.[0]?.exitModel).toBeUndefined();
   });
 
   it('collectZoneLockRequiredTfs maps explicit allowedTfs into canonical FlagProTimeframe values including uppercase 1D and 1W', () => {

@@ -369,14 +369,20 @@ export function simulateFlagProTrades(params: {
         settings.exitModel
       );
       if (spec !== null) {
-        box.hasTradeEntered = true;
-        const ev = evaluateTradeWithExitModel(
-          tradeItem,
-          spec.slMode,
-          spec.exitModel,
-          spec.rule
-        );
-        activeTrades.push(cloneTradeWithExecution(tradeItem, ev));
+        const effectiveRiskPips =
+          tradeItem.slModes?.[spec.slMode]?.riskPips ?? tradeItem.riskPips;
+        const blockedByMinStop =
+          settings.minStopPips > 0 && effectiveRiskPips < settings.minStopPips;
+        if (!blockedByMinStop) {
+          box.hasTradeEntered = true;
+          const ev = evaluateTradeWithExitModel(
+            tradeItem,
+            spec.slMode,
+            spec.exitModel,
+            spec.rule
+          );
+          activeTrades.push(cloneTradeWithExecution(tradeItem, ev));
+        }
       }
     } else if (
       (box.passesRoleFilter ||

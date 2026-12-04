@@ -62,6 +62,18 @@ def test_coverage_endpoint_with_data(env):
     assert body["days"] == [{"day": "1970-01-02", "bars": 3}]
 
 
+def test_symbols_inventory_endpoint(env):
+    client, store, _ = env
+    assert client.get("/api/backtest/symbols").json() == {"symbols": []}
+    store.upsert_m1("XAUUSD", _bars(2, 120_000))
+    store.upsert_m1("EURUSD", _bars(4, 60_000))
+    body = client.get("/api/backtest/symbols").json()
+    assert body["symbols"] == [
+        {"symbol": "EURUSD", "first_ms": 60_000, "last_ms": 240_000, "bars": 4},
+        {"symbol": "XAUUSD", "first_ms": 120_000, "last_ms": 180_000, "bars": 2},
+    ]
+
+
 def test_candles_pagination(env):
     client, store, _ = env
     store.upsert_m1("EURUSD", _bars(5))

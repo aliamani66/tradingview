@@ -50,6 +50,56 @@ export function inspectWindowFor(trade: BacktestTrade): {
   return { fromMs, toMs };
 }
 
+/**
+ * Computes a bounded backend inspect-window `[fromMs, toMs]` (<= 14 days ending after the
+ * newest trade exit) together with an anchor & focus timestamp for rendering all journal trades.
+ */
+export function journalInspectSpanFor(trades: readonly BacktestTrade[]): {
+  fromMs: number;
+  toMs: number;
+  minEntryMs: number;
+  maxExitMs: number;
+  anchorTimeMs: number;
+  focusEntryTimeMs: number;
+} | null {
+  if (!trades || trades.length === 0) return null;
+
+  let earliestStart = Infinity;
+  let minEntryMs = Infinity;
+  let maxEntryMs = 0;
+  let maxExitMs = 0;
+
+  for (let i = 0; i < trades.length; i++) {
+    const tr = trades[i];
+    const startTs = tr.boxGeometry?.t1Ms || tr.boxStartTimeMs || tr.entryTimeMs;
+    const endTs =
+      !tr.isOpen && tr.exitTimeMs && tr.exitTimeMs >= tr.entryTimeMs
+        ? tr.exitTimeMs
+        : tr.entryTimeMs;
+    if (startTs < earliestStart) earliestStart = startTs;
+    if (tr.entryTimeMs < minEntryMs) minEntryMs = tr.entryTimeMs;
+    if (tr.entryTimeMs > maxEntryMs) maxEntryMs = tr.entryTimeMs;
+    if (endTs > maxExitMs) maxExitMs = endTs;
+  }
+
+  const safeMaxSpan = MAX_SPAN_MS - 2 * HOUR_MS;
+  const toMs = maxExitMs + PADDING_MS;
+  const fromMs = Math.max(earliestStart - PADDING_MS, toMs - safeMaxSpan);
+  const anchorTimeMs =
+    maxExitMs - minEntryMs <= 10 * 86_400_000
+      ? Math.round((minEntryMs + maxExitMs) / 2)
+      : maxEntryMs;
+
+  return {
+    fromMs,
+    toMs,
+    minEntryMs,
+    maxExitMs,
+    anchorTimeMs,
+    focusEntryTimeMs: maxEntryMs,
+  };
+}
+
 export function replayStartMs(trade: BacktestTrade): number {
   return trade.entryTimeMs - 60_000;
 }

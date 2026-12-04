@@ -2,6 +2,7 @@ import React from 'react';
 import { Save, Send, Trash2, TrendingUp } from 'lucide-react';
 import { SavedDashboardScenario } from '../types';
 import { EquityPoint } from './analyticsEngine';
+import { formatWholeDollar } from './dashboardFormat';
 import { EquityCurveCanvas } from './EquityCurveCanvas';
 
 export interface DashboardEquityTabProps {
@@ -46,18 +47,18 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
       <div className="fp-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-[14px] font-bold text-[#38bdf8] flex items-center gap-2">
+            <h2 className="text-[14px] font-bold fp-accent flex items-center gap-2">
               <TrendingUp className="w-4 h-4 shrink-0" />
               <span>منحنی تعاملی رشد سرمایه و افت حساب (Drawdown)</span>
             </h2>
-            <p className="text-[11px] text-slate-400 mt-0.5">
+            <p className="text-[11px] fp-muted mt-0.5">
               موس را روی نقاط نمودار ببرید تا تاریخ، ساعت و جزئیات معامله به معامله نمایش داده شود.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             {basketSummaryInfo && basketSummaryInfo.ruleCount > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 font-bold">
+                <span className="fp-badge fp-badge-violet">
                   سبد فعال: {basketSummaryInfo.ruleCount} قانون ·{' '}
                   {basketSummaryInfo.overrideMode === 'per_rule' ? 'مستقل هر ردیف' : 'حالت سراسری'}
                 </span>
@@ -65,7 +66,7 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
                   <button
                     type="button"
                     onClick={basketSummaryInfo.onRestorePerRule}
-                    className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+                    className="fp-btn-secondary px-2 py-0.5 rounded fp-warn font-bold cursor-pointer"
                   >
                     بازگشت به مدل مستقل هر ردیف
                   </button>
@@ -74,7 +75,7 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
                   <button
                     type="button"
                     onClick={basketSummaryInfo.onApplyBasketToChart}
-                    className="px-2 py-0.5 rounded bg-violet-600 hover:bg-violet-500 text-white font-bold cursor-pointer"
+                    className="fp-btn-primary px-2.5 py-0.5 rounded font-bold cursor-pointer"
                   >
                     اعمال سبد روی چارت
                   </button>
@@ -86,14 +87,14 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
                 {equityDateSpan.start} → {equityDateSpan.end}
               </span>
             )}
-            <label className="flex items-center gap-1.5 text-[11.5px] cursor-pointer text-slate-300">
+            <label className="flex items-center gap-1.5 text-[11.5px] cursor-pointer fp-text-secondary">
               <input
                 type="checkbox"
                 checked={showDrawdown}
                 onChange={(e) => onToggleShowDrawdown(e.target.checked)}
-                className="accent-[#38bdf8]"
+                style={{ accentColor: 'var(--fp-primary)' }}
               />
-              <span>نمایش سقف سرمایه، افت شناور و میله‌های دراوداون</span>
+              <span>نمایش سقف سرمایه، افت شناور و نوار دراوداون</span>
             </label>
           </div>
         </div>
@@ -107,13 +108,16 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
       </div>
 
       <div className="fp-card p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[rgba(148,163,184,0.14)] pb-2.5">
+        <div
+          style={{ borderColor: 'var(--fp-border)' }}
+          className="flex flex-wrap items-center justify-between gap-3 border-b pb-2.5"
+        >
           <div>
-            <h2 className="text-[13.5px] font-bold text-amber-300 flex items-center gap-2">
+            <h2 className="text-[13.5px] font-bold fp-warn flex items-center gap-2">
               <Save className="w-4 h-4 shrink-0" />
               <span>سناریوها و چیدمان‌های ذخیره‌شده در دیتابیس</span>
             </h2>
-            <p className="text-[11px] text-slate-400 mt-0.5">
+            <p className="text-[11px] fp-muted mt-0.5">
               هر ترکیب از باکس‌ها، تایم‌فریم‌ها و فیلترها را ذخیره و با یک کلیک روی چارت اعمال کنید.
             </p>
           </div>
@@ -129,7 +133,7 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
             <button
               type="button"
               onClick={onSaveScenario}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11.5px] font-bold cursor-pointer shrink-0"
+              className="fp-btn-profit flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11.5px] font-bold cursor-pointer shrink-0"
             >
               <Save className="w-3.5 h-3.5" />
               <span>ذخیره در دیتابیس</span>
@@ -152,7 +156,7 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
             <tbody>
               {savedScenarios.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-6 text-center text-slate-500">
+                  <td colSpan={6} className="p-6 text-center fp-soft">
                     هنوز سناریویی ذخیره نکرده‌اید. چیدمان دلخواه را بسازید و دکمه «ذخیره در دیتابیس» را بزنید.
                   </td>
                 </tr>
@@ -160,25 +164,25 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
                 savedScenarios.map((sc) => (
                   <tr key={sc.id}>
                     <td>
-                      <div className="font-bold text-white">{sc.name}</div>
-                      <div className="text-[10.5px] text-slate-400">{sc.description}</div>
+                      <div className="font-bold fp-text">{sc.name}</div>
+                      <div className="text-[10.5px] fp-muted">{sc.description}</div>
                     </td>
-                    <td dir="ltr" className="text-center fp-num">
+                    <td dir="ltr" className="text-center fp-num fp-text">
                       {sc.metricsSummary?.trades ?? 0}
                     </td>
-                    <td dir="ltr" className="text-center fp-num font-bold text-emerald-400">
+                    <td dir="ltr" className="text-center fp-num font-bold fp-profit">
                       {sc.metricsSummary?.winRate ?? 0}%
                     </td>
-                    <td dir="ltr" className="text-center fp-num font-semibold text-sky-400">
+                    <td dir="ltr" className="text-center fp-num font-semibold fp-accent">
                       {sc.metricsSummary?.profitFactor ?? 0}
                     </td>
                     <td
                       dir="ltr"
                       className={`text-center fp-num font-bold ${
-                        (sc.metricsSummary?.netMoney ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        (sc.metricsSummary?.netMoney ?? 0) >= 0 ? 'fp-profit' : 'fp-loss'
                       }`}
                     >
-                      ${sc.metricsSummary?.netMoney ?? 0}
+                      {formatWholeDollar(sc.metricsSummary?.netMoney ?? 0, { signed: true })}
                     </td>
                     <td>
                       <div className="flex items-center justify-center gap-1.5">
@@ -186,7 +190,7 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
                           type="button"
                           onClick={() => onApplyScenario(sc)}
                           title="اعمال مستقیم این سناریو روی چارت زنده"
-                          className="px-2 py-1 rounded bg-[#0284c7] hover:bg-[#0369a1] text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
+                          className="fp-btn-primary px-2.5 py-1 rounded text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
                         >
                           <Send className="w-3 h-3" />
                           <span>اعمال</span>
@@ -195,7 +199,7 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
                           type="button"
                           onClick={() => onDeleteScenario(sc.id)}
                           title="حذف سناریو"
-                          className="p-1 rounded text-slate-400 hover:text-rose-400 cursor-pointer"
+                          className="p-1 rounded fp-muted hover:text-[var(--fp-loss)] cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>

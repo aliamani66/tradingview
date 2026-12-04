@@ -9,9 +9,10 @@ FlagPro world:
 - `tradeStopLoss.calculateSetupStopLoss` picks the SL price (4 modes, then `slMinPips` / `slMaxPips` clamps and a protective-side guarantee).
 - `singleNodeSim.simulateSingleNodeTrade` computes `risk = max(2 x pointSize, abs(entry - sl))` and `riskPips = risk / pipSize` for the active mode and for every SL mode; they are stored in `SimulatedTradeSetup.risk` / `.riskPips` and `SingleSlModeOutcome.riskPrice` / `.riskPips`.
 - `tradeFilters` uses the unrounded active riskPips for the friction filter and the smart score (`calculateSmartSetupScore`).
-- `analyticsEngine.computePortfolioSimulation` takes the riskPips of the chosen SL mode, floors it at 1.5 pips and turns it into `riskMoney`; money = R x riskMoney. `backtestAnalyzer.extractTopStrategies` repeats the same formula with `slRiskMoneyArr`.
+- `analyticsEngine.computePortfolioSimulation` takes the riskPips of the chosen SL mode, skips setups with `riskPips < minStopPips` when `minStopPips > 0` (default 2.2), floors it at 1.5 pips and turns it into `riskMoney`; money = R x riskMoney. `backtestAnalyzer.extractTopStrategies` repeats the same `minStopPips` check and `slRiskMoneyArr` formula.
+- Chart execution (`singleNodeSim.ts`, `tradeSimulator.ts`) also skips setups whose effective SL `riskPips < settings.minStopPips` (unless `settings.minStopPips <= 0`, e.g. raw stored backtests via `runSettings.ts`); user controls `minStopPips` in `FlagProSidebarPanel`, `DashboardHeaderKpis` and `BacktestAnalyzerView`.
 - Shown: chart label `SL price (Np)`, journal column Risk (pips), average SL pips in the SL battle.
-- Anti-SL friction filter (`ANTI_SL_FILTER_DEFS`) removes setups with riskPips below 2.2.
+- Legacy anti-SL friction filter (`ANTI_SL_FILTER_DEFS`) also removes setups with riskPips below 2.2.
 
 Manual trading (independent): `riskRewardOverlay.ts` (risk money from account size and percent) and `mt5_service.py` (`_calculate_risk_volume`, lot size from risk money) use the word risk money for the paper / live order size, not the FlagPro stop distance.
 

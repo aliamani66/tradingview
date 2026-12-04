@@ -5,17 +5,18 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   BarChart3,
-  Crown,
   Database,
   DollarSign,
   Download,
   Globe,
   History,
   Layers,
+  Palette,
   RefreshCw,
   Scale,
   ShieldAlert,
   Sparkles,
+  Square,
   Target,
   TrendingUp,
   Wallet,
@@ -26,13 +27,21 @@ import { StoredSymbolSummary } from '../sync/flagProSyncBus';
 import { FlagProComputedSnapshot, StopLossMode } from '../types';
 import {
   AntiSlFilterId,
+  DEFAULT_LOT_SIZE,
+  DEFAULT_STARTING_BALANCE,
   EXIT_STRATEGY_MODELS,
   ExitStrategyModel,
   PortfolioKpis,
 } from './analyticsEngine';
 import { AnalyzerDashboardFilter } from './BacktestAnalyzerView';
+import type { BacktestRunLiveStatus } from './BacktestPanel';
 import { DashboardSource, describeRun } from './dataSource';
+import { formatWholeDollar } from './dashboardFormat';
+import { DASHBOARD_THEMES, DashboardThemeId } from './dashboardThemes';
 import { DatasetScopeMode } from './dashboardTypes';
+import { FpNumberField } from './FpNumberField';
+import { EXIT_MODEL_SHORT_LABELS } from './nodeTypeTable';
+import { SL_MODE_SHORT_LABELS_FA } from '../ui/zoneLockSummary';
 
 export interface DashboardHeaderKpisProps {
   snapshot: FlagProComputedSnapshot | null;
@@ -45,11 +54,11 @@ export interface DashboardHeaderKpisProps {
   isRunSource: boolean;
   scopeMode: DatasetScopeMode;
   onChangeScopeMode: (mode: DatasetScopeMode) => void;
-  pickedKingKeysCount: number;
   rawPoolCount: number;
   activeSetupsCount: number;
-  onRunAutoOptimizer: () => void;
   onReloadFromDb: () => void;
+  backtestLiveStatus?: BacktestRunLiveStatus | null;
+  onJumpToBacktest?: () => void;
   analyzerFilter: AnalyzerDashboardFilter | null;
   onClearAnalyzerFilter: () => void;
   enabledAntiSlFilters: Set<AntiSlFilterId>;
@@ -63,21 +72,27 @@ export interface DashboardHeaderKpisProps {
   onChangeCommissionPerLot: (v: number) => void;
   pipValuePerStdLot: number;
   onChangePipValuePerStdLot: (v: number) => void;
+  minStopPips: number;
+  onChangeMinStopPips: (v: number) => void;
   slModeOverride: StopLossMode;
   onChangeSlMode: (v: StopLossMode) => void;
   exitModel: ExitStrategyModel;
   onChangeExitModel: (v: ExitStrategyModel) => void;
   onExportCsv: () => void;
   kpis: PortfolioKpis;
+  themeId: DashboardThemeId;
+  onChangeTheme: (next: DashboardThemeId) => void;
   basketOverrideNotice?: {
     ruleCount: number;
     overrideMode: 'per_rule' | 'global_override';
+    singleRuleSlMode?: StopLossMode;
+    singleRuleExitModel?: ExitStrategyModel;
     onRestorePerRule: () => void;
   };
 }
 
 /**
- * Compact OLED top header, slim active-filter chips, simulation toolbar, and 2-tier KPI hierarchy.
+ * Multi-theme dashboard top bar, theme switcher, custom numeric steppers, and 6 elevated Hero KPI tiles.
  */
 export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
   snapshot,
@@ -90,11 +105,11 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
   isRunSource,
   scopeMode,
   onChangeScopeMode,
-  pickedKingKeysCount,
   rawPoolCount,
   activeSetupsCount,
-  onRunAutoOptimizer,
   onReloadFromDb,
+  backtestLiveStatus,
+  onJumpToBacktest,
   analyzerFilter,
   onClearAnalyzerFilter,
   enabledAntiSlFilters,
@@ -107,22 +122,27 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
   onChangeCommissionPerLot,
   pipValuePerStdLot,
   onChangePipValuePerStdLot,
+  minStopPips,
+  onChangeMinStopPips,
   slModeOverride,
   onChangeSlMode,
   exitModel,
   onChangeExitModel,
   onExportCsv,
   kpis,
+  themeId,
+  onChangeTheme,
   basketOverrideNotice,
 }) => {
   const isProfitable = kpis.netProfit >= 0;
+  const isPositiveR = kpis.totalNetR >= 0;
 
   return (
-    <div className="space-y-2">
+    <div className="fp-top-deck p-3 space-y-2.5">
       {/* Compact Single-Row Top Header */}
-      <header className="fp-card-elevated px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      <header className="fp-card-elevated px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <h1 className="text-[13.5px] font-extrabold text-white tracking-tight flex items-center gap-1.5">
+          <h1 className="text-[14px] font-extrabold fp-text tracking-tight flex items-center gap-1.5">
             <span>داشبورد تحلیلی FlagPro</span>
           </h1>
           {snapshot && (
@@ -141,11 +161,45 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Theme Switcher Pill */}
+          <div
+            title="انتخاب تم رنگی داشبورد"
+            className="fp-pill-group text-[10.5px]"
+          >
+            <span className="px-1.5 fp-muted flex items-center" aria-hidden="true">
+              <Palette className="w-3.5 h-3.5" />
+            </span>
+            {DASHBOARD_THEMES.map((t) => {
+              const active = themeId === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => onChangeTheme(t.id)}
+                  data-active={active}
+                  className="fp-pill-btn flex items-center gap-1.5"
+                >
+                  <span className="flex items-center gap-0.5 shrink-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full border shadow-sm"
+                      style={{ backgroundColor: t.swatches[0], borderColor: 'var(--fp-border-strong)' }}
+                    />
+                    <span
+                      className="w-2.5 h-2.5 rounded-full border shadow-sm"
+                      style={{ backgroundColor: t.swatches[1], borderColor: 'var(--fp-border-strong)' }}
+                    />
+                  </span>
+                  <span>{t.shortFa}</span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* Source Selector */}
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#060911] border border-slate-700/70">
-            <History className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
-            <span className="text-[10.5px] text-slate-400">منبع:</span>
+          <div className="fp-well flex items-center gap-1.5 px-2.5 py-1 rounded-lg">
+            <History className="w-3.5 h-3.5 fp-accent shrink-0" />
+            <span className="text-[10.5px] fp-muted">منبع:</span>
             <select
               value={dataSource.kind === 'run' ? `run:${dataSource.runId}` : 'live'}
               onChange={(e) => {
@@ -156,13 +210,11 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
                   onChangeDataSource({ kind: 'live' });
                 }
               }}
-              className="bg-transparent text-[11.5px] font-bold text-amber-300 outline-none cursor-pointer max-w-[270px]"
+              className="bg-transparent text-[11.5px] font-bold fp-warn outline-none cursor-pointer max-w-[260px]"
             >
-              <option value="live" className="bg-[#0c1220] text-white">
-                چارت زنده
-              </option>
+              <option value="live">چارت زنده</option>
               {storedRuns.map((r) => (
-                <option key={r.id} value={`run:${r.id}`} className="bg-[#0c1220] text-white">
+                <option key={r.id} value={`run:${r.id}`}>
                   {describeRun(r)}
                 </option>
               ))}
@@ -171,21 +223,21 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
 
           {/* DB Symbol Switcher (Live Only) */}
           {dataSource.kind === 'live' && (
-            <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[#060911] border border-slate-700/70">
-              <Database className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+            <div className="fp-well flex items-center gap-1 px-2 py-1 rounded-lg">
+              <Database className="w-3.5 h-3.5 fp-accent shrink-0" />
               <select
                 value={selectedSymbol}
                 onChange={(e) => onSelectSymbol(e.target.value)}
                 dir="ltr"
-                className="bg-transparent text-[11.5px] font-bold text-[#38bdf8] fp-num outline-none cursor-pointer"
+                className="bg-transparent text-[11.5px] font-bold fp-accent fp-num outline-none cursor-pointer"
               >
                 {storedSymbols.length === 0 && snapshot && (
-                  <option value={snapshot.symbol} className="bg-[#0c1220]">
+                  <option value={snapshot.symbol}>
                     {snapshot.symbol} ({snapshot.chartTf})
                   </option>
                 )}
                 {storedSymbols.map((s) => (
-                  <option key={s.symbol} value={s.symbol} className="bg-[#0c1220]">
+                  <option key={s.symbol} value={s.symbol}>
                     {s.symbol} ({s.chart_tf} · {s.raw_trades})
                   </option>
                 ))}
@@ -195,14 +247,19 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
 
           {/* Scope Mode Pills (Live Only) */}
           {!isRunSource && (
-            <div className="flex rounded-lg bg-[#060911] border border-slate-700/70 p-0.5 text-[10.5px]">
+            <div className="fp-pill-group text-[10.5px]">
               <button
                 type="button"
+                disabled={analyzerFilter !== null}
+                title={
+                  analyzerFilter !== null
+                    ? 'تا زمان فعال‌بودن فیلتر تحلیلگر، کل دیتای خام مبنا قرار می‌گیرد؛ برای مشاهدهٔ صرفاً فیلتر چارت، فیلتر تحلیلگر را پاک کنید'
+                    : 'نمایش معاملات فیلترشده روی چارت'
+                }
                 onClick={() => onChangeScopeMode('chart_filtered')}
-                className={`flex items-center gap-1 px-2 py-1 rounded-md font-semibold cursor-pointer ${
-                  scopeMode === 'chart_filtered'
-                    ? 'bg-[#0284c7] text-white'
-                    : 'text-slate-400 hover:text-white'
+                data-active={analyzerFilter === null && scopeMode === 'chart_filtered'}
+                className={`fp-pill-btn flex items-center gap-1 ${
+                  analyzerFilter !== null ? 'opacity-50 cursor-not-allowed' : ''
                 }`}
               >
                 <Target className="w-3 h-3" />
@@ -211,48 +268,48 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeScopeMode('raw_unfiltered')}
-                className={`flex items-center gap-1 px-2 py-1 rounded-md font-semibold cursor-pointer ${
-                  scopeMode === 'raw_unfiltered'
-                    ? 'bg-[#0284c7] text-white'
-                    : 'text-slate-400 hover:text-white'
-                }`}
+                data-active={analyzerFilter !== null || scopeMode === 'raw_unfiltered'}
+                className="fp-pill-btn flex items-center gap-1"
               >
                 <Globe className="w-3 h-3" />
                 <span>خام (<span className="fp-num">{rawPoolCount}</span>)</span>
               </button>
-              {pickedKingKeysCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onChangeScopeMode('custom_kings')}
-                  className={`flex items-center gap-1 px-2 py-1 rounded-md font-semibold cursor-pointer ${
-                    scopeMode === 'custom_kings'
-                      ? 'bg-amber-600 text-white'
-                      : 'text-amber-300 hover:text-white'
-                  }`}
-                >
-                  <Crown className="w-3 h-3" />
-                  <span>گلچین (<span className="fp-num">{pickedKingKeysCount}</span>)</span>
-                </button>
-              )}
             </div>
           )}
 
-          {!isRunSource && (
-            <button
-              type="button"
-              onClick={onRunAutoOptimizer}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold cursor-pointer"
-            >
-              <Sparkles className="w-3 h-3" />
-              <span>بهینه‌ساز خودکار</span>
-            </button>
+          {backtestLiveStatus?.running && (
+            <div className="fp-callout-profit flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px]">
+              <button
+                type="button"
+                onClick={onJumpToBacktest}
+                title={backtestLiveStatus.stageText}
+                className="flex items-center gap-1.5 font-bold fp-profit cursor-pointer"
+              >
+                <span
+                  className="w-2 h-2 rounded-full animate-pulse"
+                  style={{ backgroundColor: 'var(--fp-profit)' }}
+                />
+                <span dir="ltr" className="fp-num">
+                  بک‌تست {backtestLiveStatus.symbol} · {backtestLiveStatus.pct.toFixed(0)}%
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={backtestLiveStatus.onCancel}
+                title="لغو اجرای بک‌تست عمیق"
+                className="fp-btn-danger flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer"
+              >
+                <Square className="w-2.5 h-2.5" />
+                <span>لغو</span>
+              </button>
+            </div>
           )}
 
           <button
             type="button"
             onClick={onReloadFromDb}
             title="بارگذاری مجدد از دیتابیس SQLite"
-            className="p-1.5 rounded-lg bg-[#060911] hover:bg-slate-800 border border-slate-700/70 text-slate-300 cursor-pointer"
+            className="fp-btn-secondary p-1.5 rounded-lg cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
@@ -261,11 +318,12 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
 
       {/* Slim Active Filter Chips Bar */}
       {(analyzerFilter || enabledAntiSlFilters.size > 0) && (
-        <div className="rounded-lg bg-[#0c4a6e]/25 border border-[#38bdf8]/40 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="fp-callout-accent rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sky-200 font-semibold flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              دیتای فعال: <strong className="text-white fp-num">{activeSetupsCount}</strong> از <span className="fp-num">{rawPoolCount}</span>
+            <span className="fp-text-secondary font-semibold flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 fp-warn" />
+              دیتای فعال: <strong className="fp-text fp-num">{activeSetupsCount}</strong> از{' '}
+              <span className="fp-num">{rawPoolCount}</span>
             </span>
             {analyzerFilter && (
               <span className="fp-badge fp-badge-accent">
@@ -274,14 +332,27 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
                 {analyzerFilter.side !== 'ALL' ? ` · ${analyzerFilter.side}` : ''}
               </span>
             )}
-            {basketOverrideNotice && basketOverrideNotice.ruleCount > 0 && (
-              <span className="fp-badge fp-badge-neutral">
-                سبد {basketOverrideNotice.ruleCount} قانون:{' '}
-                {basketOverrideNotice.overrideMode === 'per_rule'
-                  ? 'مستقل هر ردیف'
-                  : 'سراسری'}
-              </span>
-            )}
+            {basketOverrideNotice &&
+              (basketOverrideNotice.ruleCount > 1 || basketOverrideNotice.overrideMode === 'global_override' ? (
+                <span className="fp-badge fp-badge-violet">
+                  {basketOverrideNotice.ruleCount > 1
+                    ? `سبد ${basketOverrideNotice.ruleCount} قانون: `
+                    : 'مدل دستی سراسری: '}
+                  {basketOverrideNotice.overrideMode === 'per_rule'
+                    ? 'مستقل هر ردیف'
+                    : 'سراسری'}
+                </span>
+              ) : (basketOverrideNotice.singleRuleSlMode || basketOverrideNotice.singleRuleExitModel) ? (
+                <span className="fp-badge fp-badge-violet">
+                  اجرای استراتژی:{' '}
+                  {SL_MODE_SHORT_LABELS_FA[basketOverrideNotice.singleRuleSlMode ?? slModeOverride]}
+                  {' · '}
+                  <bdi dir="ltr" className="fp-num">
+                    {EXIT_MODEL_SHORT_LABELS[basketOverrideNotice.singleRuleExitModel ?? exitModel] ??
+                      (basketOverrideNotice.singleRuleExitModel ?? exitModel)}
+                  </bdi>
+                </span>
+              ) : null)}
             {enabledAntiSlFilters.size > 0 && (
               <span className="fp-badge fp-badge-neutral">
                 {enabledAntiSlFilters.size} فیلتر ضد استاپ فعال
@@ -295,7 +366,7 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
                 <button
                   type="button"
                   onClick={basketOverrideNotice.onRestorePerRule}
-                  className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10.5px] font-bold cursor-pointer"
+                  className="fp-btn-secondary px-2 py-0.5 rounded text-[10.5px] font-bold fp-warn cursor-pointer"
                 >
                   بازگشت به مدل مستقل هر ردیف
                 </button>
@@ -304,7 +375,7 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
               <button
                 type="button"
                 onClick={onClearAnalyzerFilter}
-                className="flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-white text-[10.5px] font-bold cursor-pointer"
+                className="fp-btn-danger flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold cursor-pointer"
               >
                 <X className="w-3 h-3" />
                 <span>پاک‌کردن فیلتر تحلیلگر</span>
@@ -314,7 +385,7 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
               <button
                 type="button"
                 onClick={onClearAntiSlFilters}
-                className="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-white text-[10.5px] font-bold cursor-pointer"
+                className="fp-btn-secondary px-2 py-0.5 rounded text-[10.5px] font-bold cursor-pointer"
               >
                 خاموش‌کردن فیلترهای ضد استاپ
               </button>
@@ -323,62 +394,60 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
         </div>
       )}
 
-      {/* Compact Capital & Simulation Toolbar */}
-      <div className="fp-card px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <div className="flex flex-wrap items-center gap-2.5">
+      {/* Compact Capital & Simulation Toolbar with Custom Stepper Fields */}
+      <div className="fp-card px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1">
-            <span className="text-slate-400">بالانس ($):</span>
-            <input
-              type="number"
+            <span className="fp-muted font-medium">بالانس ($):</span>
+            <FpNumberField
               min={10}
+              step={50}
               value={startingBalance}
-              onChange={(e) => onChangeStartingBalance(Math.max(10, Number(e.target.value) || 100))}
-              dir="ltr"
-              className="fp-input fp-num w-18 px-1.5 py-0.5 text-center font-bold text-white"
+              onChange={(raw) => onChangeStartingBalance(Math.max(10, Number(raw) || DEFAULT_STARTING_BALANCE))}
+              widthClass="w-[74px]"
+              ariaLabel="بالانس شروع"
             />
           </label>
           <label className="flex items-center gap-1">
-            <span className="text-slate-400">لات:</span>
-            <input
-              type="number"
+            <span className="fp-muted font-medium">لات:</span>
+            <FpNumberField
               min={0.01}
               step={0.01}
               value={lotSize}
-              onChange={(e) => onChangeLotSize(Math.max(0.01, Number(e.target.value) || 0.04))}
-              dir="ltr"
-              className="fp-input fp-num w-16 px-1.5 py-0.5 text-center font-bold text-[#38bdf8]"
+              onChange={(raw) => onChangeLotSize(Math.max(0.01, Number(raw) || DEFAULT_LOT_SIZE))}
+              widthClass="w-[68px]"
+              inputClassName="fp-accent"
+              ariaLabel="حجم معامله"
             />
           </label>
           <label className="flex items-center gap-1">
-            <span className="text-slate-400">کمیسیون ($):</span>
-            <input
-              type="number"
+            <span className="fp-muted font-medium">کمیسیون ($):</span>
+            <FpNumberField
               min={0}
               step={0.5}
               value={commissionPerLot}
-              onChange={(e) => onChangeCommissionPerLot(Math.max(0, Number(e.target.value) || 0))}
-              dir="ltr"
-              className="fp-input fp-num w-14 px-1.5 py-0.5 text-center font-bold text-white"
+              onChange={(raw) => onChangeCommissionPerLot(Math.max(0, Number(raw) || 0))}
+              widthClass="w-[60px]"
+              ariaLabel="کمیسیون"
             />
           </label>
           <label className="flex items-center gap-1">
-            <span className="text-slate-400">ارزش پیپ ($):</span>
-            <input
-              type="number"
+            <span className="fp-muted font-medium">ارزش پیپ ($):</span>
+            <FpNumberField
               min={0.1}
-              step={0.1}
+              step={0.5}
               value={pipValuePerStdLot}
-              onChange={(e) => onChangePipValuePerStdLot(Math.max(0.1, Number(e.target.value) || 1))}
-              dir="ltr"
-              className="fp-input fp-num w-14 px-1.5 py-0.5 text-center font-bold text-white"
+              onChange={(raw) => onChangePipValuePerStdLot(Math.max(0.1, Number(raw) || 1))}
+              widthClass="w-[60px]"
+              ariaLabel="ارزش پیپ"
             />
           </label>
           <label className="flex items-center gap-1">
-            <span className="text-slate-400">استاپ:</span>
+            <span className="fp-muted font-medium">استاپ:</span>
             <select
               value={slModeOverride}
               onChange={(e) => onChangeSlMode(e.target.value as StopLossMode)}
-              className="fp-select px-2 py-0.5 text-cyan-300 font-semibold cursor-pointer"
+              className="fp-select px-1.5 py-1 fp-cyan font-semibold cursor-pointer"
             >
               <option value="atr_buffer">ATR + بافر</option>
               <option value="fixed_pips">پیپ ثابت</option>
@@ -387,11 +456,11 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
             </select>
           </label>
           <label className="flex items-center gap-1">
-            <span className="text-slate-400">مدل خروج:</span>
+            <span className="fp-muted font-medium">مدل خروج:</span>
             <select
               value={exitModel}
               onChange={(e) => onChangeExitModel(e.target.value as ExitStrategyModel)}
-              className="fp-select px-2 py-0.5 text-amber-300 font-semibold cursor-pointer max-w-[220px]"
+              className="fp-select px-1.5 py-1 fp-warn font-semibold cursor-pointer max-w-[185px]"
             >
               {EXIT_STRATEGY_MODELS.map((m) => (
                 <option key={m.model} value={m.model}>
@@ -400,154 +469,232 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
               ))}
             </select>
           </label>
+          <label
+            className="flex items-center gap-1"
+            title="حداقل فاصله استاپ مجاز (پیپ) برای جلوگیری از خوردن سود توسط اسپرد و کمیسیون (پیش‌فرض ۲.۲؛ ۰ = خاموش)"
+          >
+            <span className="fp-warn font-semibold">حداقل SL (پیپ):</span>
+            <FpNumberField
+              min={0}
+              step={0.1}
+              value={minStopPips}
+              onChange={(raw) => {
+                const v = Number(raw);
+                onChangeMinStopPips(Number.isFinite(v) ? Math.max(0, v) : 0);
+              }}
+              widthClass="w-[62px]"
+              inputClassName="fp-warn"
+              ariaLabel="حداقل فاصله استاپ"
+            />
+          </label>
         </div>
 
         <button
           type="button"
           onClick={onExportCsv}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
+          className="fp-btn-secondary flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer shrink-0"
         >
-          <Download className="w-3.5 h-3.5" />
+          <Download className="w-3.5 h-3.5 fp-profit" />
           <span>خروجی CSV</span>
         </button>
       </div>
 
-      {/* 2-Tier KPI Hierarchy */}
-      {/* Tier 1: 5 Hero Financial Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2">
+      {/* 2-Tier KPI Hierarchy — Tier 1: 6 Elevated Hero KPI Tiles */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
         {/* Hero 1: Net Profit */}
-        <div
-          className={`fp-card-elevated px-3 py-2 flex flex-col justify-between min-w-0 border-r-2 ${
-            isProfitable ? 'border-r-emerald-400' : 'border-r-rose-500'
-          }`}
-        >
-          <div className="flex items-center justify-between text-[10.5px] text-slate-400">
-            <span>سود خالص</span>
-            <TrendingUp className={`w-3.5 h-3.5 shrink-0 ${isProfitable ? 'text-emerald-400' : 'text-rose-400'}`} />
+        <div className="fp-kpi-tile px-3.5 py-2.5 flex flex-col justify-between min-w-0">
+          <div
+            className="fp-kpi-tile-strip"
+            style={{ backgroundColor: isProfitable ? 'var(--fp-profit)' : 'var(--fp-loss)' }}
+          />
+          <div className="flex items-center justify-between text-[11px] fp-muted">
+            <span className="font-semibold">سود خالص</span>
+            <span
+              style={{
+                backgroundColor: isProfitable ? 'var(--fp-profit-soft)' : 'var(--fp-loss-soft)',
+              }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+            >
+              <TrendingUp className={`w-3.5 h-3.5 ${isProfitable ? 'fp-profit' : 'fp-loss'}`} />
+            </span>
           </div>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1.5">
             <span
               dir="ltr"
-              className={`fp-num text-[17px] font-extrabold ${
-                isProfitable ? 'text-emerald-400' : 'text-rose-400'
+              className={`fp-num text-[18px] font-extrabold ${
+                isProfitable ? 'fp-profit' : 'fp-loss'
               }`}
             >
-              {isProfitable ? '+' : ''}${kpis.netProfit}
+              {formatWholeDollar(kpis.netProfit, { signed: true })}
             </span>
             <span
               dir="ltr"
               className={`inline-flex items-center gap-0.5 fp-num text-[10.5px] font-bold ${
-                isProfitable ? 'text-emerald-300' : 'text-rose-300'
+                isProfitable ? 'fp-profit' : 'fp-loss'
               }`}
             >
               {isProfitable ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
               {kpis.netProfitPct >= 0 ? '+' : ''}{kpis.netProfitPct}%
             </span>
           </div>
+          <div className="text-[10px] fp-soft mt-1">بازده خالص حساب</div>
         </div>
 
-        {/* Hero 2: Final Balance */}
-        <div className="fp-card-elevated px-3 py-2 flex flex-col justify-between min-w-0 border-r-2 border-r-amber-400">
-          <div className="flex items-center justify-between text-[10.5px] text-slate-400">
-            <span>بالانس نهایی</span>
-            <Wallet className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          </div>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1">
-            <span dir="ltr" className="fp-num text-[17px] font-extrabold text-amber-300">
-              ${kpis.finalBalance}
+        {/* Hero 2: Trades Count & Total R (Promoted to Tier 1 Hero Tile) */}
+        <div className="fp-kpi-tile px-3.5 py-2.5 flex flex-col justify-between min-w-0">
+          <div
+            className="fp-kpi-tile-strip"
+            style={{ backgroundColor: isPositiveR ? 'var(--fp-accent)' : 'var(--fp-loss)' }}
+          />
+          <div className="flex items-center justify-between text-[11px] fp-muted">
+            <span className="font-semibold">معاملات / مجموع R</span>
+            <span
+              style={{ backgroundColor: 'var(--fp-accent-soft)' }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+            >
+              <BarChart3 className="w-3.5 h-3.5 fp-accent" />
             </span>
-            <span dir="ltr" className="fp-num text-[10px] text-slate-400">
-              سقف: ${kpis.peakBalance}
+          </div>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1.5">
+            <span dir="ltr" className="fp-num text-[18px] font-extrabold fp-text">
+              {kpis.totalTrades}
+            </span>
+            <span
+              dir="ltr"
+              className={`fp-badge fp-num font-extrabold ${
+                isPositiveR ? 'fp-badge-profit' : 'fp-badge-loss'
+              }`}
+            >
+              {kpis.totalNetR >= 0 ? '+' : ''}{kpis.totalNetR}R
+            </span>
+          </div>
+          <div className="text-[10px] fp-soft mt-1">
+            امید ریاضی: <span dir="ltr" className="fp-num fp-text-secondary font-semibold">{kpis.avgTradeR}R</span>
+          </div>
+        </div>
+
+        {/* Hero 3: Final Balance */}
+        <div className="fp-kpi-tile px-3.5 py-2.5 flex flex-col justify-between min-w-0">
+          <div className="fp-kpi-tile-strip" style={{ backgroundColor: 'var(--fp-warn)' }} />
+          <div className="flex items-center justify-between text-[11px] fp-muted">
+            <span className="font-semibold">بالانس نهایی</span>
+            <span
+              style={{ backgroundColor: 'var(--fp-warn-soft)' }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+            >
+              <Wallet className="w-3.5 h-3.5 fp-warn" />
+            </span>
+          </div>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1.5">
+            <span dir="ltr" className="fp-num text-[18px] font-extrabold fp-warn">
+              {formatWholeDollar(kpis.finalBalance)}
+            </span>
+          </div>
+          <div className="text-[10px] fp-soft mt-1">
+            سقف: <span dir="ltr" className="fp-num fp-text-secondary font-semibold">{formatWholeDollar(kpis.peakBalance)}</span>
+          </div>
+        </div>
+
+        {/* Hero 4: Max Drawdown */}
+        <div className="fp-kpi-tile px-3.5 py-2.5 flex flex-col justify-between min-w-0">
+          <div className="fp-kpi-tile-strip" style={{ backgroundColor: 'var(--fp-loss)' }} />
+          <div className="flex items-center justify-between text-[11px] fp-muted">
+            <span className="font-semibold">حداکثر افت (DD)</span>
+            <span
+              style={{ backgroundColor: 'var(--fp-loss-soft)' }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 fp-loss" />
+            </span>
+          </div>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1.5">
+            <span dir="ltr" className="fp-num text-[18px] font-extrabold fp-loss">
+              {formatWholeDollar(kpis.maxDdMoney)}
+            </span>
+            <span dir="ltr" className="fp-num text-[10.5px] font-bold fp-muted">
+              {kpis.maxDdPct}%
+            </span>
+          </div>
+          <div className="text-[10px] fp-soft mt-1">
+            شناور (Eq):{' '}
+            <span dir="ltr" className="fp-num fp-text-secondary font-semibold">
+              {formatWholeDollar(kpis.maxEquityDdMoney)} ({kpis.maxEquityDdPct}%)
             </span>
           </div>
         </div>
 
-        {/* Hero 3: Max Drawdown */}
-        <div className="fp-card-elevated px-3 py-2 flex flex-col justify-between min-w-0 border-r-2 border-r-rose-500">
-          <div className="flex items-center justify-between text-[10.5px] text-slate-400">
-            <span>حداکثر افت (DD)</span>
-            <ShieldAlert className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-          </div>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1">
-            <span dir="ltr" className="fp-num text-[17px] font-extrabold text-rose-400">
-              ${kpis.maxDdMoney}
-            </span>
-            <span dir="ltr" className="fp-num text-[10px] text-slate-400">
-              {kpis.maxDdPct}% · Eq: {kpis.maxEquityDdPct}%
+        {/* Hero 5: Profit Factor */}
+        <div className="fp-kpi-tile px-3.5 py-2.5 flex flex-col justify-between min-w-0">
+          <div className="fp-kpi-tile-strip" style={{ backgroundColor: 'var(--fp-primary)' }} />
+          <div className="flex items-center justify-between text-[11px] fp-muted">
+            <span className="font-semibold">پرافیت فاکتور</span>
+            <span
+              style={{ backgroundColor: 'var(--fp-primary-soft)' }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+            >
+              <Scale className="w-3.5 h-3.5" style={{ color: 'var(--fp-primary)' }} />
             </span>
           </div>
-        </div>
-
-        {/* Hero 4: Profit Factor */}
-        <div className="fp-card-elevated px-3 py-2 flex flex-col justify-between min-w-0 border-r-2 border-r-sky-400">
-          <div className="flex items-center justify-between text-[10.5px] text-slate-400">
-            <span>پرافیت فاکتور</span>
-            <Scale className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
-          </div>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1">
-            <span dir="ltr" className="fp-num text-[17px] font-extrabold text-[#38bdf8]">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1.5">
+            <span dir="ltr" className="fp-num text-[18px] font-extrabold fp-accent">
               {kpis.profitFactor}
             </span>
-            <span className="text-[10px] text-slate-400">نسبت سود/ضرر</span>
           </div>
+          <div className="text-[10px] fp-soft mt-1">نسبت سود به ضرر</div>
         </div>
 
-        {/* Hero 5: Win Rate */}
-        <div className="fp-card-elevated px-3 py-2 flex flex-col justify-between min-w-0 border-r-2 border-r-emerald-400 col-span-2 sm:col-span-2 xl:col-span-1">
-          <div className="flex items-center justify-between text-[10.5px] text-slate-400">
-            <span>وین‌ریت</span>
-            <Target className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+        {/* Hero 6: Win Rate */}
+        <div className="fp-kpi-tile px-3.5 py-2.5 flex flex-col justify-between min-w-0">
+          <div className="fp-kpi-tile-strip" style={{ backgroundColor: 'var(--fp-profit)' }} />
+          <div className="flex items-center justify-between text-[11px] fp-muted">
+            <span className="font-semibold">وین‌ریت</span>
+            <span
+              style={{ backgroundColor: 'var(--fp-profit-soft)' }}
+              className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+            >
+              <Target className="w-3.5 h-3.5 fp-profit" />
+            </span>
           </div>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1">
-            <span dir="ltr" className="fp-num text-[17px] font-extrabold text-emerald-400">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 mt-1.5">
+            <span dir="ltr" className="fp-num text-[18px] font-extrabold fp-profit">
               {kpis.winRate}%
             </span>
-            <span dir="ltr" className="fp-num text-[10px] text-slate-400">
+            <span dir="ltr" className="fp-num text-[10.5px] fp-muted font-semibold">
               {kpis.wins}W / {kpis.losses}L
             </span>
           </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">
+          <div className="text-[10px] fp-soft mt-1 truncate">
             برد {kpis.wins} · باخت {kpis.losses} · سربه‌سر {kpis.breakevenTrades} · باز {kpis.openTrades}
           </div>
         </div>
       </div>
 
-      {/* Tier 2: Compact Secondary Metrics Strip */}
-      <div className="fp-card px-3 py-1.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
-        <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-slate-400">
-            <DollarSign className="w-3.5 h-3.5 text-slate-500" />
+      {/* Tier 2: Balanced Compact Secondary Metrics Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
+        <div className="fp-card px-3.5 py-2 flex items-center justify-between">
+          <span className="flex items-center gap-1.5 fp-muted">
+            <DollarSign className="w-3.5 h-3.5 fp-soft" />
             <span>بالانس شروع</span>
           </span>
-          <span dir="ltr" className="fp-num font-bold text-white">${kpis.startingBalance}</span>
+          <span dir="ltr" className="fp-num font-bold fp-text">{formatWholeDollar(kpis.startingBalance)}</span>
         </div>
 
-        <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-slate-400">
-            <BarChart3 className="w-3.5 h-3.5 text-slate-500" />
-            <span>معاملات / مجموع R</span>
-          </span>
-          <span dir="ltr" className="fp-num font-bold text-white">
-            {kpis.totalTrades} <span className="text-amber-300">({kpis.totalNetR}R)</span>
-          </span>
-        </div>
-
-        <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-slate-400">
-            <Activity className="w-3.5 h-3.5 text-slate-500" />
+        <div className="fp-card px-3.5 py-2 flex items-center justify-between">
+          <span className="flex items-center gap-1.5 fp-muted">
+            <Activity className="w-3.5 h-3.5 fp-soft" />
             <span>امید ریاضی ترید</span>
           </span>
-          <span dir="ltr" className="fp-num font-bold text-purple-300">
-            ${kpis.avgTradeMoney} <span className="text-slate-400">({kpis.avgTradeR}R)</span>
+          <span dir="ltr" className="fp-num font-bold fp-violet">
+            {formatWholeDollar(kpis.avgTradeMoney)} <span className="fp-muted">({kpis.avgTradeR}R)</span>
           </span>
         </div>
 
-        <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-slate-400">
-            <Layers className="w-3.5 h-3.5 text-slate-500" />
+        <div className="fp-card px-3.5 py-2 flex items-center justify-between">
+          <span className="flex items-center gap-1.5 fp-muted">
+            <Layers className="w-3.5 h-3.5 fp-soft" />
             <span>باز همزمان (بیشینه/میانگین)</span>
           </span>
-          <span dir="ltr" className="fp-num font-bold text-cyan-300">
+          <span dir="ltr" className="fp-num font-bold fp-cyan">
             {kpis.maxConcurrent} / {kpis.avgConcurrent}
           </span>
         </div>

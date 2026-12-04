@@ -116,6 +116,13 @@ export type FlagProBroadcastMessage =
       trade: BacktestTrade;
       exitModel?: ExitStrategyModel;
       slMode?: StopLossMode;
+      mode?: 'replay' | 'normal';
+      sentAtMs: number;
+    }
+  | {
+      type: 'show_journal_trades_on_chart';
+      symbol: string;
+      trades: BacktestTrade[];
       sentAtMs: number;
     }
   | {
@@ -215,6 +222,12 @@ export function sendDashboardCommandToChart(
         trade: BacktestTrade;
         exitModel?: ExitStrategyModel;
         slMode?: StopLossMode;
+        mode?: 'replay' | 'normal';
+      }
+    | {
+        type: 'show_journal_trades_on_chart';
+        symbol: string;
+        trades: BacktestTrade[];
       }
 ): void {
   if (msg.type === 'apply_settings_to_chart') {

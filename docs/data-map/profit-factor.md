@@ -7,7 +7,7 @@
 
 FlagPro dashboard (world 1): `computePortfolioSimulation` accumulates `grossProfit` and `grossLoss` from each closed trade netMoney and returns `kpis.profitFactor`. `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns`, `buildChainAnalytics`, `buildTimeframeSummary`, `buildNodeTypeTable`, `buildMouthDpTable` and `analyzeBacktestRun` each repeat the same gp / gl formula for their own rows.
 FlagPro optimizer (part of world 1): `searchStrategies` accumulates gp and gl in typed arrays per zone, session and side, computes `pf` per candidate, scores it (`pfNorm`, capped at 4) and returns `OptimizerProfile.profitFactor` from `sim.kpis.profitFactor`.
-Views: `DashboardHeaderKpis`, `DashboardKingsTab`, `DashboardMonitoringTabs`, `DashboardOptimizationTabs`, `DashboardChainsTab`, `NodeTypeTableView`, `MouthDpTableView` and `BacktestAnalyzerView` only show or sort the field. `FlagProDashboardApp` also uses kings `profitFactor >= 1.3` to pick winners for auto-optimization and saves it in the scenario summary shown by `DashboardEquityTab`.
+Views: `DashboardHeaderKpis`, `DashboardMonitoringTabs`, `DashboardOptimizationTabs`, `DashboardChainsTab`, `NodeTypeTableView`, `MouthDpTableView` and `BacktestAnalyzerView` only show or sort the field. `FlagProDashboardApp` saves it in the scenario summary shown by `DashboardEquityTab`.
 Manual-trading journal (world 2, independent): `get_journal_analytics` computes `profit_factor` from `net_pnl`; `TradingAnalyticsModal` shows it.
 Paper backtest report (world 3, independent): `compute_and_export_backtest` computes `profit_factor` from `pnl_money`, uses it for the verdict; `BacktestReportModal` shows it.
 The FlagPro chart snapshot (`stats` in `types.ts`) has no profit factor.
@@ -24,10 +24,9 @@ The FlagPro chart snapshot (`stats` in `types.ts`) has no profit factor.
 | `frontend/src/flagpro/dashboard/DashboardChainsTab.tsx` | show | `profitFactor` | Shows PF per chain row from buildChainAnalytics. |
 | `frontend/src/flagpro/dashboard/DashboardEquityTab.tsx` | show | `profitFactor`, `metricsSummary` | Shows PF saved inside each stored scenario summary. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `profitFactor`, `kpis` | Header card showing simulation kpis.profitFactor. |
-| `frontend/src/flagpro/dashboard/DashboardKingsTab.tsx` | show, use | `profitFactor`, `onToggleSort` | Shows and sorts pattern-king rows by profitFactor. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `profitFactor`, `onToggleSort` | Shows weekly breakdown PF and allows sorting by it. |
 | `frontend/src/flagpro/dashboard/DashboardOptimizationTabs.tsx` | show, use | `profitFactor`, `kpis`, `onToggleSlSort` | Shows PF of exit-model rows, the four stop-loss mode battle and period cards, with sort. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use, carry | `profitFactor`, `metricsSummary`, `handleRunAutoOptimizer` | Keeps kings with netMoney above 0 and PF at least 1.3 as auto-optimizer winners; copies sim.kpis.profitFactor into the saved scenario. |
+| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry | `profitFactor`, `metricsSummary` | Copies sim.kpis.profitFactor into the saved scenario. |
 | `frontend/src/flagpro/dashboard/mouthDpTable.ts` | compute, define | `toRow`, `MouthDpRow`, `profitFactor` | gp / gl via closed trades, 2 decimals, 99.9 if no loss, null when no closed trades. |
 | `frontend/src/flagpro/dashboard/MouthDpTableView.tsx` | show, use | `formatPf`, `profitFactor` | Formats and sorts the mouth-DP profit factor column. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute, define | `finalizeSplit`, `buildTimeframeSummary`, `buildNodeTypeTable`, `TypeSplitStats`, `NodeTypeRow`, `profitFactor` | gp / gl, 2 decimals, 99.9 if no loss, null when no closed trades; 3 compute sites (split, timeframe, zone row). |
@@ -43,4 +42,4 @@ The FlagPro chart snapshot (`stats` in `types.ts`) has no profit factor.
 - Cap when there is no loss differs: all TypeScript sites return 99.9, `backend/backtest_service.py:compute_and_export_backtest` and `backend/journal_service.py:get_journal_analytics` return 99.99.
 - No-data value differs: `analyticsEngine.ts` returns 0, while `nodeTypeTable.ts`, `mouthDpTable.ts` and `backtestAnalyzer.ts` return null when there are no closed trades.
 - Gross-profit boundary: the frontend puts netMoney == 0 into gross profit (>= 0) and Python puts pnl == 0 into losses (<= 0); no effect on the ratio because the amount is 0.
-- Thresholds for "good" differ by screen: `BacktestReportModal.tsx` uses 1.3, `TradingAnalyticsModal.tsx` uses 1.2, `FlagProDashboardApp.tsx` auto-optimizer uses 1.3, `buildPatternKingsLeaderboard` verdicts use 1.6 and 1.15, `backtestAnalyzer.ts` uses 1.05 and 1.8.
+- Thresholds for "good" differ by screen: `BacktestReportModal.tsx` uses 1.3, `TradingAnalyticsModal.tsx` uses 1.2, `buildPatternKingsLeaderboard` verdicts use 1.6 and 1.15, `backtestAnalyzer.ts` uses 1.05 and 1.8.

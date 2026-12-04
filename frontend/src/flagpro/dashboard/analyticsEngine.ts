@@ -193,13 +193,17 @@ export function defaultPipValuePerStdLot(symbol: string): number {
   return 10;
 }
 
+export const DEFAULT_STARTING_BALANCE = 200;
+export const DEFAULT_LOT_SIZE = 0.01;
+
 export interface DashboardMoneyConfig {
-  startingBalance: number; // default $100
-  lotSize: number;         // default 0.04 lot (4 x 0.01 tranches)
+  startingBalance: number; // default $200
+  lotSize: number;         // default 0.01 lot
   pipValuePerStdLot: number; // default $10 per pip per 1.00 lot
   commissionPerLot: number;  // default $6 per 1.00 lot
   exitModel: ExitStrategyModel;
   slModeOverride?: StopLossMode;
+  minStopPips?: number;    // optional minimum allowed stop distance in pips (0/undefined = off)
   zoneFilter?: ZoneFilterFields | null;
   usePerRuleModels?: boolean;
 }
@@ -394,8 +398,8 @@ export function computePortfolioSimulation(
     sorted = filtered;
     specsByIdx = specs;
   }
-  const startBal = Math.max(10, cfg.startingBalance || 100);
-  const lot = Math.max(0.01, cfg.lotSize || 0.04);
+  const startBal = Math.max(10, cfg.startingBalance || DEFAULT_STARTING_BALANCE);
+  const lot = Math.max(0.01, cfg.lotSize || DEFAULT_LOT_SIZE);
   const pipVal = Math.max(0.1, cfg.pipValuePerStdLot || 10);
   const commPerTrade = Math.max(0, (cfg.commissionPerLot || 0) * lot);
 
@@ -500,12 +504,10 @@ export function computePortfolioSimulation(
     }
   };
 
+  const minStop = Math.max(0, cfg.minStopPips ?? 0);
   const n = sorted.length;
   for (let i = 0; i < n; i++) {
     const s = sorted[i];
-    flushClosedBefore(s.entryTimeMs);
-    liveOpen++;
-
     const spec = specsByIdx ? specsByIdx[i] : null;
     const perTradeOverride =
       !spec && opts?.perTradeSpecs
@@ -525,6 +527,13 @@ export function computePortfolioSimulation(
         : 'atr_buffer'
       : chosenSlMode;
     const modeRes = s.slModes?.[resolvedMode];
+    const rawStopPips = (modeRes ? modeRes.riskPips : s.riskPips) ?? 0;
+    if (minStop > 0 && rawStopPips > 0 && rawStopPips < minStop) {
+      continue;
+    }
+
+    flushClosedBefore(s.entryTimeMs);
+    liveOpen++;
     const effectiveSlPrice = modeRes ? modeRes.slPrice : s.slPrice;
     const resolved = resolveEffectiveRForExitModel(s, activeExitModel, resolvedMode);
 

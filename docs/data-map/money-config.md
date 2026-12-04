@@ -1,6 +1,6 @@
 # money-config — ورودی‌های پولی: لات، ارزش پیپ، کمیسیون
 
-- Meaning: Three user-set inputs for the FlagPro dashboard money simulation: `lotSize` (default 0.04), `pipValuePerStdLot` (money per pip per 1.00 lot, default 10) and `commissionPerLot` (default 6 per 1.00 lot, charged once per closed trade as `commissionPerLot * lot`). Separately the broker-account side carries a real `commission` per position/deal from MT5, and the live-chart filter has its own `brokerCommissionPerLot`.
+- Meaning: Three user-set inputs for the FlagPro dashboard money simulation: `lotSize` (default `0.01`), `pipValuePerStdLot` (money per pip per 1.00 lot, default 10) and `commissionPerLot` (default 6 per 1.00 lot, charged once per closed trade as `commissionPerLot * lot`). Separately the broker-account side carries a real `commission` per position/deal from MT5, and the live-chart filter has its own `brokerCommissionPerLot`.
 - Detect: `pip_?value|lot_?size|commission`
 
 ## Flow
@@ -17,12 +17,12 @@
 |---|---|---|---|
 | `frontend/src/components/BottomTradingDock.tsx` | show | `commission` | Shows the real MT5 position commission in a tooltip; unrelated to dashboard lot/commission inputs. |
 | `frontend/src/components/TradingAnalyticsModal.tsx` | show | `commission`, `total_commission` | Shows per-trade and total real broker commission from the journal. |
-| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computePortfolioSimulation`, `DashboardMoneyConfig`, `defaultPipValuePerStdLot`, `commissionMoney` | Variant A: risk floor 1.5 pips, commission only on closed trades, lot floor 0.01, pipVal floor 0.1. |
+| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computePortfolioSimulation`, `DashboardMoneyConfig`, `DEFAULT_LOT_SIZE`, `defaultPipValuePerStdLot`, `commissionMoney` | Variant A: risk floor 1.5 pips, commission only on closed trades, lot floor 0.01 (default `DEFAULT_LOT_SIZE` 0.01), pipVal floor 0.1. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute | `analyzeBacktestRun`, `moneyCfg`, `commPerTrade` | Re-implements the same money formula (floors 0.01 / 0.1 / 1.5 pips) for the optimizer sweep. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | carry | `moneyCfg` | Passes the money config to the analyzer and re-runs it when lot, pip value or commission change. |
-| `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | carry, show | `lotSize`, `commissionPerLot`, `pipValuePerStdLot`, `onChangeLotSize` | Input boxes that clamp values and call the change handlers. |
+| `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | carry, show | `lotSize`, `commissionPerLot`, `pipValuePerStdLot`, `onChangeLotSize` | Input boxes that clamp values (falling back to `DEFAULT_LOT_SIZE` 0.01 on invalid lot) and call the change handlers. |
 | `frontend/src/flagpro/dashboard/DashboardOptimizationTabs.tsx` | show | `lotSize` | Only prints the lot size in a section title. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | define, carry | `lotSize`, `pipValuePerStdLot`, `commissionPerLot`, `moneyCfg`, `defaultPipValuePerStdLot` | Owns the state (defaults 0.04 / 10 / 6) and builds `moneyCfg`. |
+| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | define, carry | `lotSize`, `pipValuePerStdLot`, `commissionPerLot`, `moneyCfg`, `defaultPipValuePerStdLot` | Owns the state (defaults `DEFAULT_LOT_SIZE` 0.01 / 10 / 6) and builds `moneyCfg`. |
 | `frontend/src/flagpro/engine/tradeFilters.ts` | use | `isRewardLessThanFriction`, `brokerCommissionPerLot` | Converts commission to pips as `brokerCommissionPerLot / 10` and filters trades whose risk is too small. |
 | `frontend/src/flagpro/types.ts` | define | `brokerCommissionPerLot` | Field in `FlagProSettings` with default 6.0 in the default settings object. |
 | `frontend/src/types/chart.ts` | define | `commission` | Types of broker position and journal trade/KPI commission. |
@@ -32,5 +32,5 @@
 
 ## Inconsistencies
 
-- `DashboardHeaderKpis.tsx` input handlers fall back to `0.04` for lot, `0` for commission and `1` for pip value on invalid input, while `FlagProDashboardApp.tsx` and `computePortfolioSimulation` default the pip value to 10; an empty pip-value box becomes 1.
+- `DashboardHeaderKpis.tsx` input handlers fall back to `DEFAULT_LOT_SIZE` (`0.01`) for lot, `0` for commission and `1` for pip value on invalid input, while `FlagProDashboardApp.tsx` and `computePortfolioSimulation` default the pip value to 10; an empty pip-value box becomes 1.
 - `tradeFilters.ts:isRewardLessThanFriction` converts commission to pips with a hard-coded `/ 10`, ignoring the dashboard `pipValuePerStdLot` and the symbol; its `brokerCommissionPerLot` (types.ts default 6.0) is a separate setting from the dashboard `commissionPerLot` (also 6) and the two are never synchronised.

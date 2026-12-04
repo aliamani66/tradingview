@@ -42,7 +42,7 @@ const SAMPLE_LOCK: ZoneLockSettings = {
   side: 'BUY',
   selectedZoneKeys: ['M5 ▲ Origin(H1)'],
   grouping: 'exact',
-  exitModel: 'fixed_2r',
+  exitModel: 'scale_50_tp1_50_tp2',
   appliedAtMs: 1700000000000,
   sourceLabel: 'تست سبد',
   rules: [
@@ -55,7 +55,7 @@ const SAMPLE_LOCK: ZoneLockSettings = {
       selectedZoneKeys: ['M5 ▲ Origin(H1)'],
       grouping: 'exact',
       slMode: 'fixed_pips',
-      exitModel: 'fixed_2r',
+      exitModel: 'scale_50_tp1_50_tp2',
       profileKeys: ['pk1'],
     },
   ],
@@ -94,12 +94,12 @@ describe('flagProSyncBus atomic merge & persistent store timestamp', () => {
 
     sendDashboardCommandToChart({
       type: 'apply_settings_to_chart',
-      settingsPatch: { exitModel: 'fixed_2r' },
+      settingsPatch: { exitModel: 'scale_50_tp1_50_tp2' },
     });
     const merged = readPendingChartSettingsCommand();
     expect(merged).not.toBeNull();
     expect(merged!.settingsPatch.zoneLock).toEqual(SAMPLE_LOCK);
-    expect(merged!.settingsPatch.exitModel).toBe('fixed_2r');
+    expect(merged!.settingsPatch.exitModel).toBe('scale_50_tp1_50_tp2');
     expect(merged!.appliedAtMs).toBeGreaterThan(first!.appliedAtMs);
   });
 
@@ -108,7 +108,7 @@ describe('flagProSyncBus atomic merge & persistent store timestamp', () => {
 
     useFlagProStore.getState().applyExternalSettingsPatch({
       zoneLock: SAMPLE_LOCK,
-      exitModel: 'fixed_2r',
+      exitModel: 'scale_50_tp1_50_tp2',
       zoneLockApplyMode: 'reset',
       basketOverrideMode: 'per_rule',
       tablesUseActiveFilter: true,
@@ -117,7 +117,7 @@ describe('flagProSyncBus atomic merge & persistent store timestamp', () => {
 
     const st = useFlagProStore.getState().settings as unknown as Record<string, unknown>;
     expect(st.zoneLockApplyMode).toBe('keep');
-    expect(st.exitModel).toBe('fixed_2r');
+    expect(st.exitModel).toBe('scale_50_tp1_50_tp2');
     expect(st.zoneLock).toEqual(SAMPLE_LOCK);
     expect('basketOverrideMode' in st).toBe(false);
     expect('tablesUseActiveFilter' in st).toBe(false);
@@ -126,12 +126,18 @@ describe('flagProSyncBus atomic merge & persistent store timestamp', () => {
     expect(
       mergeLoadedSettings({ ...DEFAULT_FLAGPRO_SETTINGS, exitModel: 'invalid_model' }).exitModel
     ).toBe('scale_out_be');
+    expect(
+      mergeLoadedSettings({ ...DEFAULT_FLAGPRO_SETTINGS, exitModel: 'fixed_2r' }).exitModel
+    ).toBe('scale_out_be');
+    expect(
+      mergeLoadedSettings({ ...DEFAULT_FLAGPRO_SETTINGS, exitModel: 'be_tp1_full_tp2' }).exitModel
+    ).toBe('scale_out_be');
   });
 
   it('manual sidebar mutations advance LAST_APPLIED_CMD_TS_KEY so re-hydrating older pending commands never overwrites newer edits', () => {
     sendDashboardCommandToChart({
       type: 'apply_settings_to_chart',
-      settingsPatch: { slMode: 'fixed_pips', exitModel: 'fixed_2r' },
+      settingsPatch: { slMode: 'fixed_pips', exitModel: 'scale_50_tp1_50_tp2' },
     });
     expect(useFlagProStore.getState().hydratePendingExternalSettingsPatch()).toBe(true);
     expect(useFlagProStore.getState().settings.slMode).toBe('fixed_pips');

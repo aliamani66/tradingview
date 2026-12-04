@@ -14,7 +14,8 @@ export type DashboardTabId =
   | 'loss_intel'
   | 'journal';
 
-export type DatasetScopeMode = 'chart_filtered' | 'raw_unfiltered' | 'custom_kings';
+export type DatasetScopeMode = 'chart_filtered' | 'raw_unfiltered';
+export type AnalyzerSubTabId = 'output' | 'zones' | 'settings';
 
 export const SL_BATTLE_COLORS: Record<StopLossMode, string> = {
   fixed_pips: '#f59e0b',

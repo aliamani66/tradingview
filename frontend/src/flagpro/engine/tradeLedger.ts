@@ -58,6 +58,8 @@ const DISPLAY_ONLY_SETTINGS: Array<keyof FlagProSettings> = [
   'showStructureLabels',
   'showIndepPivotMarkers',
   'showIndepPivotLabels',
+  'indepMarkerStyle',
+  'indepMarkerColorMode',
   'zigZagBullColor',
   'zigZagBearColor',
   'indepHighColor',

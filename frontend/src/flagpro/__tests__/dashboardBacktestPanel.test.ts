@@ -5,6 +5,7 @@ import {
   buildRunSpec,
   checkRunnable,
   defaultRunRange,
+  presetRunRange,
 } from '../dashboard/backtestPanelLogic';
 import { loadStoredSettings } from '../store/useFlagProStore';
 import { DEFAULT_FLAGPRO_SETTINGS } from '../types';
@@ -57,6 +58,29 @@ describe('backtestPanelLogic', () => {
     const tooShortLastMs = firstMs + DEFAULT_WARMUP_MS + 5 * DAY_MS + DEFAULT_RUNOFF_MS;
     const cov = makeEvenCoverage(firstMs, tooShortLastMs);
     expect(defaultRunRange(cov, Date.now())).toBeNull();
+  });
+
+  it('presetRunRange computes 1y/2y/3y/all cleanly within warmup & runoff bounds', () => {
+    const firstMs = Date.UTC(2023, 0, 1);
+    const lastMs = firstMs + 850 * DAY_MS; // ~2.3 years total -> runnable ~2.1 years
+    const cov = makeEvenCoverage(firstMs, lastMs);
+
+    const r1y = presetRunRange(cov, '1y');
+    expect(r1y).not.toBeNull();
+    expect(r1y!.toMs - r1y!.fromMs).toBe(365 * DAY_MS);
+    expect(r1y!.fromMs).toBeGreaterThanOrEqual(firstMs + DEFAULT_WARMUP_MS);
+    expect(r1y!.toMs).toBeLessThanOrEqual(lastMs + 60_000 - DEFAULT_RUNOFF_MS);
+
+    const r2y = presetRunRange(cov, '2y');
+    expect(r2y).not.toBeNull();
+
+    const r3y = presetRunRange(cov, '3y');
+    expect(r3y).toBeNull();
+
+    const rAll = presetRunRange(cov, 'all');
+    expect(rAll).not.toBeNull();
+    expect(rAll!.fromMs).toBeGreaterThanOrEqual(firstMs + DEFAULT_WARMUP_MS);
+    expect(rAll!.toMs - rAll!.fromMs).toBeGreaterThan(700 * DAY_MS);
   });
 
   it('checkRunnable: no data', () => {

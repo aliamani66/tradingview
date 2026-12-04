@@ -11,7 +11,7 @@
 - `resolveTradeExecutionSpec` (first-match-wins over `rules[]`, shared with dashboard `computePortfolioSimulation`) resolves both box filtering and per-rule `slMode`/`exitModel`; `collectZoneLockRequiredTfs` ensures `mtfDataManager.ts`, `pipeline.ts`, and `smartProximityEngine.ts` load/promote/display locked timeframes (such as `1m`) even when `showBoxes` is false, while `tradeAllowedByZoneLock` / `applyTradeLedger` apply `'reset'` vs `'keep'` rules.
 - `tradeLedgerScopeKey` puts `zoneLock`, `slMode`, and `exitModel` in the separate lock part of the key; a change there clears the ledger only in `'reset'` mode (see `trade-ledger.md`).
 - `tradesToInspectForBox` is used by the canvas layer and the hover and click logic to pick the trades of a box (active, else evaluated ones the lock allows).
-- `FlagProSidebarPanel` shows the two mode buttons in its fixed top strip, ZoneLock override notices, global SL/Exit selectors, and `ZoneLockRulesCard` (create/edit/reorder rules with per-rule SL & Exit); `buildBacktestSettings` forces the lock to null and the mode to `'reset'` for backtests.
+- `FlagProSidebarPanel` shows the two mode buttons inside the trade simulator / zone-lock section (right above `ZoneLockRulesCard`), ZoneLock override notices, global SL/Exit selectors, and `ZoneLockRulesCard` (create/edit/reorder rules with per-rule SL & Exit); `buildBacktestSettings` forces the lock to null and the mode to `'reset'` for backtests.
 
 ## Files
 
@@ -19,7 +19,9 @@
 |---|---|---|---|
 | `frontend/src/flagpro/backtest/runSettings.ts` | compute | `buildBacktestSettings` | Sets zoneLock to null so the backtest sees every zone, and zoneLockApplyMode to 'reset'. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use | `computePortfolioSimulation`, `resolveTradeExecutionSpec`, `DashboardMoneyConfig`, `zoneFilter` | Evaluates each dashboard trade under its matching `zoneFilter` rule `slMode`/`exitModel` when `usePerRuleModels` is enabled. |
+| `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use | `unifyBasketWithBestModels`, `tradeMatchesZoneFilter` | Merges multi-rule basket rules via `tradeMatchesZoneFilter` into one unified rule and picks the highest-profit `(slMode, exitModel)` pair. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | compute | `buildZoneLockFromSelection`, `onApplyToChart`, `handleApplyToChart` | Builds the unified ordered basket / zone lock from selected optimizer strategies and sends it to the chart. |
+| `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `DashboardHeaderKpis`, `SL_MODE_SHORT_LABELS_FA` | Displays the active single-rule SL/Exit execution badge or multi-rule basket override status in the dashboard header bar. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show | `DashboardMonitoringTabs`, `SL_MODE_SHORT_LABELS_FA` | Displays matched rule, SL, and Exit pills and rule filters in the dashboard journal using shared zone-lock summary labels. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry, use | `handleApplyZoneLockToChart`, `tradeMatchesZoneFilter` | Persists and syncs the unified strategy basket to the chart via settings patches and filters active dashboard setups consistently. |
 | `frontend/src/flagpro/engine/mtfDataManager.ts` | use | `getRequiredTimeframes`, `loadMtfCandleBundle`, `collectZoneLockRequiredTfs` | Includes locked timeframes (e.g. `1m`, `D1->1D`, `W1->1W`) in required MTF candles even when `showBoxes` is false. |

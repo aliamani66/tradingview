@@ -109,6 +109,8 @@ export const FLAG_LINE_STYLES_ORDER: FlagLineStyle[] = [
 export type BoxDisplayFilter = 'all' | 'setups_only' | 'traded_only' | 'none';
 export type BoxExtensionMode = 'until_mitigated' | 'confirm_only' | 'live_infinite';
 export type LabelFormatMode = 'concise' | 'full_chain';
+export type IndepMarkerStyle = 'triangle' | 'stemmed' | 'chevron' | 'badge';
+export type IndepMarkerColorMode = 'side' | 'tf';
 export type StopLossMode = 'fixed_pips' | 'atr_buffer' | 'pure_atr' | 'box_percent';
 export type BoxSelectionReason =
   | 'recent'
@@ -593,6 +595,8 @@ export interface FlagProSettings {
   indepHighColor: string;
   indepLowColor: string;
   indepMarkerRadius: number;
+  indepMarkerStyle: IndepMarkerStyle;
+  indepMarkerColorMode: IndepMarkerColorMode;
 
   // 4. Boxes, Extension, Smart Proximity Radar & Naming Settings
   extensionMode: BoxExtensionMode;
@@ -662,6 +666,7 @@ export interface FlagProSettings {
   slBoxPercent: number;
   slMinPips: number;
   slMaxPips: number;
+  minStopPips: number;
   limitExpirationBars: number;
 
   // Smart Filters & Kings
@@ -796,6 +801,8 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   indepHighColor: '#ff6d00',
   indepLowColor: '#00e676',
   indepMarkerRadius: 4.5,
+  indepMarkerStyle: 'triangle',
+  indepMarkerColorMode: 'side',
 
   extensionMode: 'until_mitigated',
   backwardExtension: true,
@@ -852,6 +859,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   slBoxPercent: 0.3,
   slMinPips: 2.0,
   slMaxPips: 0,
+  minStopPips: 2.2,
   limitExpirationBars: 60,
 
   onlyTradeKings: false,

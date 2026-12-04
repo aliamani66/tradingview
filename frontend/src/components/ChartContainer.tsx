@@ -1109,6 +1109,16 @@ export const ChartContainer: React.FC = () => {
         // `all` also holds the candles after the replay point: stay on the bars the user was looking at
         applyNewDataKeepingView(chart, transformForChartType(all), true);
       },
+      loadHistoricalCandles: (histCandles, hasMore, scrollToTs) => {
+        chart.applyNewData(transformForChartType(histCandles), hasMore);
+        if (scrollToTs && histCandles.length > 0) {
+          requestAnimationFrame(() => {
+            try {
+              chart.scrollToTimestamp(scrollToTs, 220);
+            } catch {}
+          });
+        }
+      },
       getVisibleViewportTimestamps: () => captureVisibleViewportTimestamps(chart),
       getVisibleRightTimestamp: () => captureVisibleViewportTimestamps(chart).rightTs,
       scrollToTimestamp: (ts) => {
@@ -1931,12 +1941,32 @@ export const ChartContainer: React.FC = () => {
       ? captureVisibleViewportTimestamps(chart)
       : { leftTs: null, rightTs: null };
 
+    const pendingWin = useChartStore.getState().pendingHistoricalWindow;
+    const usePendingWindow = Boolean(
+      pendingWin &&
+        (!pendingWin.symbol || pendingWin.symbol === symbol) &&
+        pendingWin.timeframe === timeframe
+    );
+    if (usePendingWindow) {
+      useChartStore.setState({ pendingHistoricalWindow: null });
+    }
+
     setLoadingCandles(true);
-    api
-      .getCandles(symbol, timeframe, 1500)
+    (usePendingWindow && pendingWin
+      ? api.getCandlesWindow(
+          symbol,
+          timeframe,
+          pendingWin.centerTs,
+          pendingWin.beforeBars,
+          pendingWin.afterBars
+        )
+      : api.getCandles(symbol, timeframe, 1500)
+    )
       .then(async (res) => {
         if (cancelled) return;
-        const coverageTargetTs = viewportBeforeSwitch.rightTs ?? viewportBeforeSwitch.leftTs;
+        const coverageTargetTs = usePendingWindow
+          ? null
+          : viewportBeforeSwitch.rightTs ?? viewportBeforeSwitch.leftTs;
         let finalCandles = res.candles;
         let finalHasMore = res.has_more;
         if (coverageTargetTs !== null && finalCandles.length > 0 && finalCandles[0].timestamp > coverageTargetTs) {
@@ -1973,7 +2003,14 @@ export const ChartContainer: React.FC = () => {
             ? computeHeikinAshi(finalCandles, res.digits)
             : finalCandles;
         chart.applyNewData(displayCandles, finalHasMore);
-        if (
+        if (usePendingWindow && pendingWin && finalCandles.length > 0) {
+          const scrollTarget = pendingWin.scrollToTs ?? pendingWin.centerTs;
+          requestAnimationFrame(() => {
+            try {
+              chart.scrollToTimestamp(scrollTarget, 220);
+            } catch {}
+          });
+        } else if (
           viewportBeforeSwitch.rightTs !== null &&
           finalCandles.length > 0 &&
           viewportBeforeSwitch.rightTs < finalCandles[finalCandles.length - 1].timestamp
@@ -2075,8 +2112,13 @@ export const ChartContainer: React.FC = () => {
 
       setLiveTick(tick);
       if (tick.candle && chartRef.current) {
+        const list = chartRef.current.getDataList();
+        const lastBarTs = list[list.length - 1]?.timestamp ?? 0;
+        // Skip appending live ticks when viewing a historical non-replay window far behind today
+        if (lastBarTs > 0 && tick.candle.timestamp - lastBarTs > 5 * 86_400_000) {
+          return;
+        }
         if (state.chartType === 'heikin_ashi') {
-          const list = chartRef.current.getDataList();
           const lastIdx = list.length - 1;
           const prevHa =
             lastIdx >= 1 && list[lastIdx]?.timestamp === tick.candle.timestamp

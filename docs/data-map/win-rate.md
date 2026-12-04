@@ -23,7 +23,6 @@ Paper backtest report (world 4, independent): `compute_and_export_backtest` comp
 | `frontend/src/flagpro/dashboard/DashboardChainsTab.tsx` | show | `winRate` | Shows win rate per chain row from buildChainAnalytics. |
 | `frontend/src/flagpro/dashboard/DashboardEquityTab.tsx` | show | `winRate`, `metricsSummary` | Shows the win rate saved inside each stored scenario summary. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `winRate`, `kpis` | Header card showing simulation kpis.winRate. |
-| `frontend/src/flagpro/dashboard/DashboardKingsTab.tsx` | show, use | `winRate`, `onToggleSort` | Shows and sorts pattern-king rows by winRate. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `winRate`, `onToggleSort`, `kingsRows` | Shows the weekly breakdown win rate (sortable) and the worst-patterns table. |
 | `frontend/src/flagpro/dashboard/DashboardOptimizationTabs.tsx` | show, use | `winRate`, `kpis`, `onToggleSlSort` | Shows win rate of exit-model rows, the four stop-loss mode battle, and period cards. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry | `winRate`, `metricsSummary`, `handleSaveCurrentScenario` | Copies sim.kpis.winRate into the saved scenario summary and its default title. |

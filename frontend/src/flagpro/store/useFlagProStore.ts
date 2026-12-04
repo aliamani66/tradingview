@@ -25,6 +25,8 @@ import {
 export { LAST_APPLIED_CMD_TS_KEY };
 
 const VALID_EXIT_MODELS = new Set<string>(EXIT_STRATEGY_MODELS.map((m) => m.model));
+const VALID_INDEP_MARKER_STYLES = new Set<string>(['triangle', 'stemmed', 'chevron', 'badge']);
+const VALID_INDEP_COLOR_MODES = new Set<string>(['side', 'tf']);
 const VALID_SETTING_KEYS = new Set<string>(Object.keys(DEFAULT_FLAGPRO_SETTINGS));
 
 function normalizeExitModel(val: unknown, fallback: ExitStrategyModel): ExitStrategyModel {
@@ -133,6 +135,12 @@ export function mergeLoadedSettings(raw: any): FlagProSettings {
     ...DEFAULT_FLAGPRO_SETTINGS,
     ...(base as Partial<FlagProSettings>),
     exitModel: normalizeExitModel(raw.exitModel, DEFAULT_FLAGPRO_SETTINGS.exitModel),
+    indepMarkerStyle: VALID_INDEP_MARKER_STYLES.has(raw.indepMarkerStyle)
+      ? raw.indepMarkerStyle
+      : DEFAULT_FLAGPRO_SETTINGS.indepMarkerStyle,
+    indepMarkerColorMode: VALID_INDEP_COLOR_MODES.has(raw.indepMarkerColorMode)
+      ? raw.indepMarkerColorMode
+      : DEFAULT_FLAGPRO_SETTINGS.indepMarkerColorMode,
     zigzag: {
       ...DEFAULT_FLAGPRO_SETTINGS.zigzag,
       ...(raw.zigzag || {}),
@@ -232,6 +240,9 @@ interface FlagProStoreState {
   settings: FlagProSettings;
   focusedBoxId: string | null;
   inspectedTrade: BacktestTrade | null;
+  inspectedTrades: BacktestTrade[];
+  inspectedMode: 'replay' | 'normal' | null;
+  inspectedFocusIndex: number;
   hoveredBoxByPane: Record<string, HoveredFlagBoxState | null>;
   snapshotsByPane: Record<string, FlagProComputedSnapshot>;
   isComputingByPane: Record<string, boolean>;
@@ -254,7 +265,14 @@ interface FlagProStoreState {
   toggleBoxesVisible: () => void;
   resetToDefaults: () => void;
   setFocusedBoxId: (boxId: string | null) => void;
-  setInspectedTrade: (trade: BacktestTrade | null) => void;
+  setInspectedTrade: (trade: BacktestTrade | null, mode?: 'replay' | 'normal') => void;
+  setInspectedTrades: (
+    trades: BacktestTrade[],
+    mode?: 'replay' | 'normal',
+    focusIndex?: number
+  ) => void;
+  setInspectedFocusIndex: (idx: number) => void;
+  clearInspectedTrades: () => void;
   setPaneHoveredBox: (paneId: string, hover: HoveredFlagBoxState | null) => void;
   setPaneSnapshot: (paneId: string, snap: FlagProComputedSnapshot) => void;
   setPaneComputing: (paneId: string, loading: boolean) => void;
@@ -264,6 +282,9 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
   settings: loadInitialSettings(),
   focusedBoxId: null,
   inspectedTrade: null,
+  inspectedTrades: [],
+  inspectedMode: null,
+  inspectedFocusIndex: 0,
   hoveredBoxByPane: {},
   snapshotsByPane: {},
   isComputingByPane: {},
@@ -382,7 +403,37 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
   },
 
   setFocusedBoxId: (boxId) => set({ focusedBoxId: boxId }),
-  setInspectedTrade: (trade) => set({ inspectedTrade: trade }),
+  setInspectedTrade: (trade, mode = 'replay') =>
+    set({
+      inspectedTrade: trade,
+      inspectedTrades: [],
+      inspectedMode: trade ? mode : null,
+      inspectedFocusIndex: 0,
+    }),
+  setInspectedTrades: (trades, mode = 'normal', focusIndex) =>
+    set({
+      inspectedTrade: null,
+      inspectedTrades: trades,
+      inspectedMode: trades.length > 0 ? mode : null,
+      inspectedFocusIndex:
+        trades.length > 0
+          ? Math.max(0, Math.min(focusIndex ?? trades.length - 1, trades.length - 1))
+          : 0,
+    }),
+  setInspectedFocusIndex: (idx) =>
+    set((st) => ({
+      inspectedFocusIndex:
+        st.inspectedTrades.length > 0
+          ? Math.max(0, Math.min(idx, st.inspectedTrades.length - 1))
+          : 0,
+    })),
+  clearInspectedTrades: () =>
+    set({
+      inspectedTrade: null,
+      inspectedTrades: [],
+      inspectedMode: null,
+      inspectedFocusIndex: 0,
+    }),
 
   setPaneHoveredBox: (paneId, hover) =>
     set((st) => {

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, BarChart3, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
 import { useChartStore } from '../store/useChartStore';
+import { formatWholeDollar } from '../flagpro/dashboard/dashboardFormat';
 
 export const BacktestReportModal: React.FC = () => {
   const {
@@ -120,7 +121,7 @@ export const BacktestReportModal: React.FC = () => {
             {[
               {
                 label: 'Net Profit',
-                val: `${(a?.net_profit ?? 0) >= 0 ? '+' : '-'}$${Math.abs(a?.net_profit ?? 0).toFixed(2)}`,
+                val: formatWholeDollar(a?.net_profit ?? 0, { signed: true }),
                 sub: `${(a?.net_profit_pct ?? 0) >= 0 ? '+' : ''}${(a?.net_profit_pct ?? 0).toFixed(2)}%`,
                 pos: (a?.net_profit ?? 0) >= 0,
               },
@@ -139,13 +140,13 @@ export const BacktestReportModal: React.FC = () => {
               {
                 label: 'Expectancy',
                 val: `${(a?.expectancy_r ?? 0) >= 0 ? '+' : ''}${(a?.expectancy_r ?? 0).toFixed(2)}R`,
-                sub: `$${(a?.expectancy_money ?? 0).toFixed(2)}/trade`,
+                sub: `${formatWholeDollar(a?.expectancy_money ?? 0)}/trade`,
                 pos: (a?.expectancy_r ?? 0) > 0,
               },
               {
                 label: 'Max Drawdown',
                 val: `${(a?.max_drawdown_pct ?? 0).toFixed(2)}%`,
-                sub: `$${(a?.max_drawdown_money ?? 0).toFixed(2)}`,
+                sub: formatWholeDollar(a?.max_drawdown_money ?? 0),
                 pos: (a?.max_drawdown_pct ?? 0) < 10,
               },
               {
@@ -177,8 +178,8 @@ export const BacktestReportModal: React.FC = () => {
           {/* Equity Curve SVG */}
           <div className="p-3 rounded bg-[#131722] border border-[#2a2e39]">
             <div className="text-[11px] uppercase tracking-wider text-[#787b86] mb-2">
-              Equity Curve (${paperAccount.startingBalance.toLocaleString()} -&gt; $
-              {(a?.final_balance ?? paperAccount.balance).toLocaleString()})
+              Equity Curve ({formatWholeDollar(paperAccount.startingBalance)} -&gt;{' '}
+              {formatWholeDollar(a?.final_balance ?? paperAccount.balance)})
             </div>
             <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[135px]">
               <line

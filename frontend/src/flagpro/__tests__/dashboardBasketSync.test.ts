@@ -1,20 +1,28 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   buildDashboardJournalCsv,
   buildJournalCsvRows,
-  buildKingsZoneLock,
   buildScenarioSettingsPatch,
   canPersistBasketForSymbol,
   extractDashboardBasketFromScenario,
+  loadInitialBasketState,
   materializeZoneLockForChart,
   persistBasketState,
   resolveActiveSetupPool,
   resolveBasketHydrationOnSymbolChange,
+  resolveUniformChartSyncModels,
   shouldAcceptSyncedSnapshot,
+  shouldRunAutoSmartOnLoad,
 } from '../dashboard/FlagProDashboardApp';
+import { DashboardHeaderKpis } from '../dashboard/DashboardHeaderKpis';
+import { buildSmartAuditLines, extractStrategyCategories } from '../dashboard/backtestAnalyzer';
+import { DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
 import { formatJournalOutcomeText, resolveTradeDisplayTitle } from '../dashboard/DashboardMonitoringTabs';
 import { buildBacktestSettings } from '../backtest/runSettings';
 import {
+  AntiSlFilterId,
   buildPeriodBreakdowns,
   computePortfolioSimulation,
   computeWeeklyStats,
@@ -131,7 +139,6 @@ describe('dashboardBasketSync helpers', () => {
         isRunSource: false,
         scopeMode: 'chart_filtered',
         rawPool: snap.allEvaluatedTrades,
-        pickedKingKeys: [],
         analyzerFilter: filter,
       })
     ).toEqual([tChart, tExtraRaw]);
@@ -143,7 +150,6 @@ describe('dashboardBasketSync helpers', () => {
         isRunSource: false,
         scopeMode: 'chart_filtered',
         rawPool: snap.allEvaluatedTrades,
-        pickedKingKeys: [],
         analyzerFilter: null,
       })
     ).toEqual([tChart]);
@@ -166,7 +172,7 @@ describe('dashboardBasketSync helpers', () => {
           selectedZoneKeys: ['M5 Origin(H4) BU'],
           grouping: 'exact',
           slMode: 'fixed_pips',
-          exitModel: 'fixed_2r',
+          exitModel: 'scale_50_tp1_50_tp2',
           profileKeys: ['pk-1'],
         },
         {
@@ -178,7 +184,7 @@ describe('dashboardBasketSync helpers', () => {
           selectedZoneKeys: ['M1 Origin(H4) BU'],
           grouping: 'exact',
           slMode: 'atr_buffer',
-          exitModel: 'fixed_1r',
+          exitModel: 'scale_25_tp1_75_tp3',
           profileKeys: ['pk-2'],
         },
       ],
@@ -186,11 +192,10 @@ describe('dashboardBasketSync helpers', () => {
 
     const patch = buildScenarioSettingsPatch({
       activeSettings: DEFAULT_FLAGPRO_SETTINGS,
-      scopeMode: 'raw_unfiltered',
-      pickedKingKeys: [],
       analyzerFilter: filter,
       slModeOverride: 'fixed_pips',
-      exitModel: 'fixed_2r',
+      exitModel: 'scale_50_tp1_50_tp2',
+      minStopPips: 2.5,
       sourceLabel: 'سناریوی سبد',
     });
 
@@ -200,10 +205,10 @@ describe('dashboardBasketSync helpers', () => {
       expect(validSettingKeys.has(k as keyof FlagProSettings)).toBe(true);
     }
     expect(patch.slMode).toBe('fixed_pips');
-    expect(patch.exitModel).toBe('fixed_2r');
+    expect(patch.exitModel).toBe('scale_50_tp1_50_tp2');
     expect(patch.zoneLock?.rules).toHaveLength(2);
     expect(patch.zoneLock?.rules?.[0].slMode).toBe('fixed_pips');
-    expect(patch.zoneLock?.rules?.[0].exitModel).toBe('fixed_2r');
+    expect(patch.zoneLock?.rules?.[0].exitModel).toBe('scale_50_tp1_50_tp2');
     expect(patch.zoneLock?.rules?.[0].profileKeys).toEqual(['pk-1']);
 
     const sc: SavedDashboardScenario = {
@@ -217,11 +222,11 @@ describe('dashboardBasketSync helpers', () => {
 
     const hydrated = extractDashboardBasketFromScenario(sc);
     expect(hydrated.slModeOverride).toBe('fixed_pips');
-    expect(hydrated.exitModel).toBe('fixed_2r');
+    expect(hydrated.exitModel).toBe('scale_50_tp1_50_tp2');
     expect(hydrated.tablesUseActiveFilter).toBe(true);
     expect(hydrated.basketRules).toHaveLength(2);
     expect(hydrated.basketRules[0].slMode).toBe('fixed_pips');
-    expect(hydrated.basketRules[1].exitModel).toBe('fixed_1r');
+    expect(hydrated.basketRules[1].exitModel).toBe('scale_25_tp1_75_tp3');
     expect(hydrated.analyzerFilter?.rules).toHaveLength(2);
   });
 
@@ -304,9 +309,14 @@ describe('dashboardBasketSync helpers', () => {
   });
 
   it('materializeZoneLockForChart syncs global_override onto rules for chart execution while per_rule preserves rule models', () => {
-    const rawLock = buildKingsZoneLock(['M5 ▲ Origin(H4)'], 'fixed_2r', 1000)!;
     const withRulesLock = {
-      ...rawLock,
+      allowedTfs: ['M5'],
+      allowedHours: Array.from({ length: 24 }, (_, h) => h),
+      side: 'ALL' as const,
+      selectedZoneKeys: ['M5 ▲ Origin(H4)'],
+      grouping: 'exact' as const,
+      exitModel: 'fixed_2r' as const,
+      appliedAtMs: 1000,
       rules: [
         {
           id: 'r1',
@@ -331,25 +341,14 @@ describe('dashboardBasketSync helpers', () => {
     expect(globalOver.rules?.[0].exitModel).toBe('fixed_4r');
   });
 
-  it('buildKingsZoneLock turns pickedKingKeys into a real executable ZoneLockSettings', () => {
-    expect(buildKingsZoneLock([], 'fixed_2r', 1000)).toBeNull();
-    const lock = buildKingsZoneLock(['M5 ▲ Origin(H4)', 'M1 ▼ Swap1[Flag]'], 'fixed_3r', 2000)!;
-    expect(lock).not.toBeNull();
-    expect(lock.allowedTfs.sort()).toEqual(['M1', 'M5']);
-    expect(lock.selectedZoneKeys).toEqual(['M5 ▲ Origin(H4)', 'M1 ▼ Swap1[Flag]']);
-    expect(lock.grouping).toBe('exact');
-    expect(lock.exitModel).toBe('fixed_3r');
-  });
-
-  it('buildScenarioSettingsPatch skips backtest display overrides and round-trips enabledAntiSlFilters', () => {
+  it('buildScenarioSettingsPatch skips backtest display overrides and round-trips minStopPips & enabledAntiSlFilters', () => {
     const btSettings = buildBacktestSettings(DEFAULT_FLAGPRO_SETTINGS);
     const patch = buildScenarioSettingsPatch({
       activeSettings: btSettings,
-      scopeMode: 'raw_unfiltered',
-      pickedKingKeys: [],
       analyzerFilter: null,
       slModeOverride: 'atr_buffer',
       exitModel: 'fixed_2r',
+      minStopPips: 2.2,
       sourceLabel: 'BT Scenario',
       isBacktestSnapshot: true,
       enabledAntiSlFilters: new Set(['night', 'friction']),
@@ -357,6 +356,7 @@ describe('dashboardBasketSync helpers', () => {
     expect(patch.smartDisplayMode).toBeUndefined();
     expect(patch.enableReactionRadar).toBeUndefined();
     expect(patch.timeframes).toBeUndefined();
+    expect(patch.minStopPips).toBe(2.2);
     expect(patch.filterNightHours).toBe(true);
     expect(patch.filterLowRewardVsFriction).toBe(true);
     expect(patch.filterPreLondonHunt).toBe(false);
@@ -370,6 +370,7 @@ describe('dashboardBasketSync helpers', () => {
       createdAtMs: 1,
     };
     const hydrated = extractDashboardBasketFromScenario(sc);
+    expect(hydrated.minStopPips).toBe(2.2);
     expect(Array.from(hydrated.enabledAntiSlFilters).sort()).toEqual(['friction', 'night']);
   });
 
@@ -448,5 +449,262 @@ describe('dashboardBasketSync helpers', () => {
     } finally {
       Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLs });
     }
+  });
+
+  it('shouldRunAutoSmartOnLoad prevents mount race before symbol hydration matches snapshot.symbol and auto-seeded storage is ignored on reload', () => {
+    // Race condition: snapshot loaded XAUUSD before activateSymbol updated basketOwnerSymbol from ''
+    expect(
+      shouldRunAutoSmartOnLoad({
+        autoRunSmart: true,
+        autoSmartPaused: false,
+        basketRulesCount: 0,
+        hasAnalyzerFilter: false,
+        basketOwnerSymbol: '',
+        snapshotSymbol: 'XAUUSD',
+        rawPoolCount: 1134,
+      })
+    ).toBe(false);
+
+    // Once owner hydrated matches snapshot -> allowed
+    expect(
+      shouldRunAutoSmartOnLoad({
+        autoRunSmart: true,
+        autoSmartPaused: false,
+        basketRulesCount: 0,
+        hasAnalyzerFilter: false,
+        basketOwnerSymbol: 'XAUUSD',
+        snapshotSymbol: 'XAUUSD',
+        rawPoolCount: 1134,
+      })
+    ).toBe(true);
+
+    // Disabled autoRunSmart -> never runs automatically
+    expect(
+      shouldRunAutoSmartOnLoad({
+        autoRunSmart: false,
+        autoSmartPaused: false,
+        basketRulesCount: 0,
+        hasAnalyzerFilter: false,
+        basketOwnerSymbol: 'XAUUSD',
+        snapshotSymbol: 'XAUUSD',
+        rawPoolCount: 1134,
+      })
+    ).toBe(false);
+
+    // Auto-seeded entries do not masquerade as user-saved manual baskets across fresh sessions
+    const store = new Map<string, string>();
+    const origLs = (globalThis as { localStorage?: Storage }).localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        clear: () => store.clear(),
+      },
+    });
+    try {
+      const rule = {
+        id: 'auto_1',
+        label: 'ریسک متوسط #1',
+        allowedTfs: ['M1'],
+        allowedHours: [4, 5, 6],
+        side: 'ALL' as const,
+        selectedZoneKeys: ['M1 ▲ Flag'],
+        grouping: 'exact' as const,
+      };
+      persistBasketState(
+        { basketRules: [rule], zoneSources: {}, basketOverrideMode: 'per_rule', source: 'auto' },
+        'XAUUSD'
+      );
+      expect(loadInitialBasketState('XAUUSD').basketRules).toEqual([]);
+
+      // Explicit manual basket (source: 'manual' or omitted) MUST still persist
+      persistBasketState(
+        { basketRules: [rule], zoneSources: {}, basketOverrideMode: 'per_rule', source: 'manual' },
+        'XAUUSD'
+      );
+      expect(loadInitialBasketState('XAUUSD').basketRules).toHaveLength(1);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origLs });
+    }
+  });
+
+  it('resolveUniformChartSyncModels sends single-rule SL and Exit to chart without mutating dashboard top bar', () => {
+    const lock = {
+      allowedTfs: ['M5'],
+      allowedHours: [8, 9],
+      side: 'BUY' as const,
+      selectedZoneKeys: ['M5 ▲ Origin(H4)'],
+      grouping: 'exact' as const,
+      exitModel: 'scale_out_be' as const,
+      appliedAtMs: 1000,
+      rules: [
+        {
+          id: 'r1',
+          allowedTfs: ['M5'],
+          allowedHours: [8, 9],
+          side: 'BUY' as const,
+          selectedZoneKeys: ['M5 ▲ Origin(H4)'],
+          grouping: 'exact' as const,
+          slMode: 'fixed_pips' as const,
+          exitModel: 'fixed_6r' as const,
+        },
+      ],
+    };
+    expect(
+      resolveUniformChartSyncModels({
+        lock,
+        basketOverrideMode: 'per_rule',
+        slModeOverride: 'atr_buffer',
+        exitModel: 'scale_out_be',
+      })
+    ).toEqual({
+      slMode: 'fixed_pips',
+      exitModel: 'fixed_6r',
+    });
+
+    // Multi-rule with differing models leaves uniformSlMode undefined and uses global fallback exitModel
+    const multiLock = {
+      ...lock,
+      rules: [
+        lock.rules[0],
+        { ...lock.rules[0], id: 'r2', slMode: 'pure_atr' as const, exitModel: 'fixed_2r' as const },
+      ],
+    };
+    expect(
+      resolveUniformChartSyncModels({
+        lock: multiLock,
+        basketOverrideMode: 'per_rule',
+        slModeOverride: 'atr_buffer',
+        exitModel: 'scale_out_be',
+      })
+    ).toEqual({
+      slMode: undefined,
+      exitModel: 'scale_out_be',
+    });
+  });
+
+  it('buildSmartAuditLines builds deterministic summary lines for auto-smart without re-running optimizer', () => {
+    const baseMs = Date.UTC(2026, 4, 4, 10, 0);
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 12; i++) {
+      setups.push(makeSetup(`audit_${i}`, 'M5', baseMs + i * 3 * 86_400_000));
+    }
+    const cfg: DashboardMoneyConfig = {
+      startingBalance: 200,
+      lotSize: 0.01,
+      pipValuePerStdLot: 10,
+      commissionPerLot: 0,
+      exitModel: 'scale_out_be',
+      slModeOverride: 'atr_buffer',
+    };
+    const cats = extractStrategyCategories({
+      rawSetups: setups,
+      moneyCfg: cfg,
+      excludeH4AndAbove: true,
+      minSample: 3,
+      riskThresholds: DEFAULT_RISK_THRESHOLDS,
+    });
+    const lines = buildSmartAuditLines({
+      cats,
+      chosenCategory: 'low',
+      rawSetups: setups,
+      moneyCfg: cfg,
+      excludeH4Plus: true,
+      minSample: 3,
+      applied: true,
+    });
+    expect(lines.length).toBeGreaterThanOrEqual(3);
+    expect(lines[0]).toContain('رتبهٔ ۱ اعمال شد');
+  });
+
+  it('DashboardHeaderKpis shows single-rule SL and Exit notice when basket overrides baseline models', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(DashboardHeaderKpis, {
+        snapshot: null,
+        dataSource: { kind: 'run', runId: 'r1' },
+        onChangeDataSource: () => {},
+        storedRuns: [],
+        storedSymbols: [],
+        selectedSymbol: 'XAUUSD',
+        onSelectSymbol: () => {},
+        isRunSource: true,
+        scopeMode: 'raw_unfiltered',
+        onChangeScopeMode: () => {},
+        rawPoolCount: 10,
+        activeSetupsCount: 5,
+        onReloadFromDb: () => {},
+        analyzerFilter: {
+          allowedTfs: ['M5'],
+          allowedHours: [10],
+          side: 'BUY',
+          selectedZoneKeys: ['M5 Origin(H4) BU'],
+          grouping: 'exact',
+        },
+        onClearAnalyzerFilter: () => {},
+        enabledAntiSlFilters: new Set<AntiSlFilterId>(),
+        onClearAntiSlFilters: () => {},
+        startingBalance: 200,
+        onChangeStartingBalance: () => {},
+        lotSize: 0.01,
+        onChangeLotSize: () => {},
+        commissionPerLot: 6,
+        onChangeCommissionPerLot: () => {},
+        pipValuePerStdLot: 10,
+        onChangePipValuePerStdLot: () => {},
+        minStopPips: 2.2,
+        onChangeMinStopPips: () => {},
+        slModeOverride: 'atr_buffer',
+        onChangeSlMode: () => {},
+        exitModel: 'scale_out_be',
+        onChangeExitModel: () => {},
+        onExportCsv: () => {},
+        kpis: {
+          startingBalance: 200,
+          finalBalance: 250,
+          peakBalance: 250,
+          netProfit: 50,
+          netProfitPct: 25,
+          grossProfit: 70,
+          grossLoss: 20,
+          profitFactor: 3.5,
+          maxDdMoney: 10,
+          maxDdPct: 5,
+          maxEquityDdMoney: 10,
+          maxEquityDdPct: 5,
+          totalTrades: 5,
+          wins: 4,
+          losses: 1,
+          breakevenTrades: 0,
+          closedTrades: 5,
+          openTrades: 0,
+          winRate: 80,
+          avgTradeMoney: 10,
+          avgTradeR: 1,
+          totalNetR: 5,
+          maxConcurrent: 1,
+          avgConcurrent: 1,
+          maxConsecLosses: 1,
+          maxConsecWins: 3,
+        },
+        themeId: 'dashdark_x',
+        onChangeTheme: () => {},
+        basketOverrideNotice: {
+          ruleCount: 1,
+          overrideMode: 'per_rule',
+          singleRuleSlMode: 'fixed_pips',
+          singleRuleExitModel: 'fixed_10r',
+          onRestorePerRule: () => {},
+        },
+      })
+    );
+    expect(html).toContain('اجرای استراتژی:');
+    expect(html).toContain('ثابت (پیپ)');
+    expect(html).toContain('Fixed 1:10');
   });
 });

@@ -2,10 +2,14 @@ import {
   SimulatedTradeSetup,
   STOP_LOSS_MODES_ORDER,
   StopLossMode,
+  ZoneFilterRule,
 } from '../types';
+import { tradeMatchesZoneFilter } from '../engine/zoneLock';
 import {
   computePortfolioSimulation,
   DashboardMoneyConfig,
+  DEFAULT_LOT_SIZE,
+  DEFAULT_STARTING_BALANCE,
   EvaluatedMoneyTrade,
   EXIT_STRATEGY_MODELS,
   ExitStrategyModel,
@@ -29,6 +33,7 @@ import {
   TimeframeSummaryRow,
 } from './nodeTypeTable';
 import { buildMouthDpTable, MouthDpRow } from './mouthDpTable';
+import { formatWholeDollar } from './dashboardFormat';
 import {
   classifyRisk,
   DEFAULT_RISK_THRESHOLDS,
@@ -286,7 +291,7 @@ export function analyzeBacktestRun(params: {
       row,
       tfTag: row.tfTag,
       consistent7030: false,
-      reasonFa: `${row.total} معامله فرسایشی با PF=${(row.profitFactor ?? 0).toFixed(2)} و ضرر $${Math.abs(row.netMoney).toFixed(2)}`,
+      reasonFa: `${row.total} معامله فرسایشی با PF=${(row.profitFactor ?? 0).toFixed(2)} و ضرر ${formatWholeDollar(Math.abs(row.netMoney))}`,
     }));
 
   const rareExactSetups: AnalyzerRecommendation[] = exactRows
@@ -366,7 +371,7 @@ export function analyzeBacktestRun(params: {
   };
 
   const lines: string[] = [
-    `خلاصه کل: ${totalClosed} معامله بسته (${totalOpen} باز) | وین‌ریت ${overallWinRate ?? '—'}% | PF=${overallPf ?? '—'} | مجموع ${netR.toFixed(1)}R ($${netMoney.toFixed(2)})`,
+    `خلاصه کل: ${totalClosed} معامله بسته (${totalOpen} باز) | وین‌ریت ${overallWinRate ?? '—'}% | PF=${overallPf ?? '—'} | مجموع ${netR.toFixed(1)}R (${formatWholeDollar(netMoney)})`,
     '',
     'تایم‌فریم‌ها:',
     ...tfRows.map(
@@ -377,13 +382,13 @@ export function analyzeBacktestRun(params: {
     'نواحی پیشنهادی (سودده):',
     ...recommendedZones.map(
       (z) =>
-        `- ${z.row.key}: n=${z.row.total} | WR=${z.row.winRate ?? '—'}% | PF=${z.row.profitFactor ?? '—'} | $${z.row.netMoney} | ${z.consistent7030 ? 'پایدار ۷۰/۳۰' : 'نوسانی'}`
+        `- ${z.row.key}: n=${z.row.total} | WR=${z.row.winRate ?? '—'}% | PF=${z.row.profitFactor ?? '—'} | ${formatWholeDollar(z.row.netMoney)} | ${z.consistent7030 ? 'پایدار ۷۰/۳۰' : 'نوسانی'}`
     ),
     '',
     'نواحی فرسایشی (پیشنهاد حذف):',
     ...avoidZones.map(
       (z) =>
-        `- ${z.row.key}: n=${z.row.total} | WR=${z.row.winRate ?? '—'}% | PF=${z.row.profitFactor ?? '—'} | $${z.row.netMoney}`
+        `- ${z.row.key}: n=${z.row.total} | WR=${z.row.winRate ?? '—'}% | PF=${z.row.profitFactor ?? '—'} | ${formatWholeDollar(z.row.netMoney)}`
     ),
   ];
 
@@ -519,8 +524,8 @@ export interface OptimizerProfile {
   trainSplitActive: boolean;
   /** Floating drawdown reached 100%: with this lot the account would be wiped. Never auto-applied. */
   accountWiped?: boolean;
-  /** Risk class decided from the exact stage-2 win rate, equity drawdown and active weeks. */
-  riskClass: RiskClass;
+  /** Risk class decided from the exact stage-2 win rate, equity drawdown and active weeks (null when below high-risk limits). */
+  riskClass: RiskClass | null;
   /** Weeks (UTC, Monday start) with at least one closed trade. */
   activeWeeks: number;
   profitableWeeks: number;
@@ -569,7 +574,11 @@ const OPTIMIZER_ZONE_TIERS = [
 
 export function countOptimizerCombinations(
   rawSetups: SimulatedTradeSetup[],
-  excludeH4AndAbove: boolean
+  excludeH4AndAbove: boolean,
+  opts?: {
+    lockedSlMode?: StopLossMode;
+    lockedExitModel?: ExitStrategyModel;
+  }
 ): number {
   const tfSet = new Set<string>();
   for (const s of rawSetups) {
@@ -579,12 +588,13 @@ export function countOptimizerCombinations(
   const tfCount = tfSet.size;
   if (tfCount === 0) return 0;
   const maxTfMask = (1 << tfCount) - 1;
+  const slCount = opts?.lockedSlMode ? 1 : STOP_LOSS_MODES_ORDER.length;
+  const emCount = opts?.lockedExitModel ? 1 : EXIT_STRATEGY_MODELS.length;
   return (
-    STOP_LOSS_MODES_ORDER.length *
-    EXIT_STRATEGY_MODELS.length *
+    slCount *
+    emCount *
     MARKET_SESSION_PRESETS.length *
     maxTfMask *
-    3 *
     OPTIMIZER_ZONE_TIERS.length
   );
 }
@@ -612,6 +622,7 @@ export interface OptimizerDebug {
   > & {
     byLowRisk?: OptimizerCandidateInfo[];
     byMedRisk?: OptimizerCandidateInfo[];
+    byHighRisk?: OptimizerCandidateInfo[];
   };
   stage2Candidates?: OptimizerCandidateInfo[];
 }
@@ -625,6 +636,7 @@ interface StrategySearchQuotas {
   byLowGl: number;
   byLowRisk: number;
   byMedRisk: number;
+  byHighRisk: number;
 }
 
 const TOP_STRATEGIES_QUOTAS: StrategySearchQuotas = {
@@ -635,17 +647,19 @@ const TOP_STRATEGIES_QUOTAS: StrategySearchQuotas = {
   byLowGl: 15,
   byLowRisk: 0,
   byMedRisk: 0,
+  byHighRisk: 0,
 };
 
 // Sum 105 = the largest stage-2 load of the old search, so the category search is not heavier.
 const CATEGORY_QUOTAS: StrategySearchQuotas = {
-  byScore: 25,
-  byProfit: 20,
+  byScore: 22,
+  byProfit: 18,
   byPf: 10,
   byWr: 10,
   byLowGl: 10,
   byLowRisk: 15,
-  byMedRisk: 15,
+  byMedRisk: 10,
+  byHighRisk: 10,
 };
 
 /** Deterministic last tie-breaker shared by every ranking. */
@@ -668,6 +682,8 @@ function searchStrategies(
     excludeH4AndAbove: boolean;
     minSample: number;
     maxEquityDdCapPct?: number;
+    lockedSlMode?: StopLossMode;
+    lockedExitModel?: ExitStrategyModel;
     debug?: OptimizerDebug;
   },
   quotas: StrategySearchQuotas,
@@ -676,14 +692,26 @@ function searchStrategies(
    * true: stage 2 skips the trade list and the weekly statistics (they cost about as much as the
    * simulation itself); the caller must pass the profiles it keeps to `finalize`.
    */
-  lazyWeekly: boolean
+  lazyWeekly: boolean,
+  diversifyStage1 = false
 ): {
   profiles: OptimizerProfile[];
   totalWeeks: number;
   finalize: (p: OptimizerProfile) => void;
+  baseSigOf: Map<OptimizerProfile, string>;
 } {
-  const { rawSetups, moneyCfg, excludeH4AndAbove, minSample, maxEquityDdCapPct, debug } = params;
+  const {
+    rawSetups,
+    moneyCfg,
+    excludeH4AndAbove,
+    minSample,
+    maxEquityDdCapPct,
+    lockedSlMode,
+    lockedExitModel,
+    debug,
+  } = params;
   const noFinalize = () => {};
+  const emptyBaseSigOf = new Map<OptimizerProfile, string>();
 
   const pool = (
     excludeH4AndAbove
@@ -695,10 +723,10 @@ function searchStrategies(
   );
 
   const N = pool.length;
-  if (N === 0) return { profiles: [], totalWeeks: 0, finalize: noFinalize };
+  if (N === 0) return { profiles: [], totalWeeks: 0, finalize: noFinalize, baseSigOf: emptyBaseSigOf };
 
-  const startBal = Math.max(10, moneyCfg.startingBalance || 100);
-  const lot = Math.max(0.01, moneyCfg.lotSize || 0.04);
+  const startBal = Math.max(10, moneyCfg.startingBalance || DEFAULT_STARTING_BALANCE);
+  const lot = Math.max(0.01, moneyCfg.lotSize || DEFAULT_LOT_SIZE);
   const pipVal = Math.max(0.1, moneyCfg.pipValuePerStdLot || 10);
   const commPerTrade = Math.max(0, (moneyCfg.commissionPerLot || 0) * lot);
 
@@ -706,7 +734,12 @@ function searchStrategies(
   const maxEntryMs = pool[N - 1].entryTimeMs;
   const poolTotalWeeks =
     Math.round((weekStartMsUtc(maxEntryMs) - weekStartMsUtc(minEntryMs)) / (7 * 86_400_000)) + 1;
-  const emptyResult = { profiles: [] as OptimizerProfile[], totalWeeks: poolTotalWeeks, finalize: noFinalize };
+  const emptyResult = {
+    profiles: [] as OptimizerProfile[],
+    totalWeeks: poolTotalWeeks,
+    finalize: noFinalize,
+    baseSigOf: emptyBaseSigOf,
+  };
   const splitAtMs =
     maxEntryMs > minEntryMs ? splitTimeMs(minEntryMs, maxEntryMs) : undefined;
 
@@ -785,8 +818,23 @@ function searchStrategies(
   const Z = zoneKeys.length;
   const sessCount = MARKET_SESSION_PRESETS.length;
   const zoneTiers = OPTIMIZER_ZONE_TIERS;
+  const zoneRawSliceMask = new Uint32Array(Z);
+  for (let i = 0; i < N; i++) {
+    zoneRawSliceMask[zoneIdArr[i]] |= 1 << tradeSliceArr[i];
+  }
+  const sessSliceMask = new Uint32Array(sessCount);
+  for (let sIdx = 0; sIdx < sessCount; sIdx++) {
+    const sBit = 1 << sIdx;
+    let m = 0;
+    for (let slIdxBucket = 0; slIdxBucket < S; slIdxBucket++) {
+      if ((sliceMasks[slIdxBucket] & sBit) !== 0) m |= 1 << slIdxBucket;
+    }
+    sessSliceMask[sIdx] = m;
+  }
 
   // Precomputed per-slMode arrays (avoids calling resolveEffectiveRForExitModel SL*Exit*N times with object allocations!)
+  const minStop = Math.max(0, moneyCfg.minStopPips ?? 0);
+  const slSkipMinStopArr = new Uint8Array(N);
   const slRiskMoneyArr = new Float64Array(N);
   const slHitTpArr = new Uint8Array(N);
   const slIsClosedArr = new Uint8Array(N);
@@ -860,6 +908,7 @@ function searchStrategies(
     tierIdx: number;
     zoneMaskSet: Uint8Array;
     zoneSig: string;
+    baseSetKey: string;
     trades: number;
     winRate: number;
     profitFactor: number;
@@ -880,8 +929,11 @@ function searchStrategies(
   const byLowGl: Stage1Candidate[] = [];
   const byLowRisk: Stage1Candidate[] = [];
   const byMedRisk: Stage1Candidate[] = [];
+  const byHighRisk: Stage1Candidate[] = [];
 
   const minFloor = Math.max(3, minSample);
+  const singleListCap = diversifyStage1 ? 1 : 0;
+  const riskBandListCap = diversifyStage1 ? 2 : 0;
 
   // O-06: candidates that produce exactly the same trade set (e.g. sessions sharing all trade hours)
   // must not take several top-k slots. Keep one per key, preferring the simpler description.
@@ -898,15 +950,56 @@ function searchStrategies(
     k: number,
     newVal: number,
     getVal: (c: Stage1Candidate) => number,
-    asc: boolean
+    asc: boolean,
+    baseSetKey = '',
+    maxPerBase = 0
   ): boolean => {
     if (k <= 0) return false;
-    if (arr.length < k) return true;
-    const worst = getVal(arr[k - 1]);
+    const isFull = arr.length >= k;
+    const worst = isFull ? getVal(arr[k - 1]) : 0;
+    if (isFull && (asc ? newVal > worst : newVal < worst)) {
+      return false;
+    }
+    if (maxPerBase > 0) {
+      let baseCount = 0;
+      let worstBaseVal = asc ? -Infinity : Infinity;
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i].baseSetKey !== baseSetKey) continue;
+        baseCount++;
+        const v = getVal(arr[i]);
+        if (asc ? v > worstBaseVal : v < worstBaseVal) worstBaseVal = v;
+      }
+      if (baseCount >= maxPerBase) {
+        return asc ? newVal <= worstBaseVal : newVal >= worstBaseVal;
+      }
+    }
+    if (!isFull) return true;
     return asc ? newVal < worst : newVal > worst;
   };
 
-  const insertTop = (arr: Stage1Candidate[], item: Stage1Candidate, k: number, cmp: (a: Stage1Candidate, b: Stage1Candidate) => number) => {
+  const insertTop = (
+    arr: Stage1Candidate[],
+    item: Stage1Candidate,
+    k: number,
+    cmp: (a: Stage1Candidate, b: Stage1Candidate) => number,
+    maxPerBase = 0
+  ) => {
+    if (maxPerBase > 0) {
+      let baseCount = 0;
+      let worstIdx = -1;
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i].baseSetKey !== item.baseSetKey) continue;
+        baseCount++;
+        if (worstIdx === -1 || cmp(arr[i], arr[worstIdx]) > 0) worstIdx = i;
+      }
+      if (baseCount >= maxPerBase) {
+        if (worstIdx >= 0 && cmp(item, arr[worstIdx]) < 0) {
+          arr[worstIdx] = item;
+          if (arr.length === k) arr.sort(cmp);
+        }
+        return;
+      }
+    }
     if (arr.length < k) {
       arr.push(item);
       if (arr.length === k) arr.sort(cmp);
@@ -920,6 +1013,7 @@ function searchStrategies(
 
   for (let slIdx = 0; slIdx < STOP_LOSS_MODES_ORDER.length; slIdx++) {
     const slMode = STOP_LOSS_MODES_ORDER[slIdx];
+    if (lockedSlMode && slMode !== lockedSlMode) continue;
 
     // Pre-extract SL mode fields once per slMode (only 4*N instead of 40*N!)
     for (let i = 0; i < N; i++) {
@@ -927,7 +1021,9 @@ function searchStrategies(
       const m = s.slModes?.[slMode];
       const hitTP = m ? m.hitTP : s.hitTP ?? 0;
       const isClosed = m ? (m.isClosed ? 1 : 0) : s.isClosed ? 1 : 0;
-      const rPips = Math.max(1.5, (m ? m.riskPips : s.riskPips) || 5);
+      const rawRiskPips = (m ? m.riskPips : s.riskPips) ?? 0;
+      slSkipMinStopArr[i] = minStop > 0 && rawRiskPips > 0 && rawRiskPips < minStop ? 1 : 0;
+      const rPips = Math.max(1.5, rawRiskPips || 5);
       slRiskMoneyArr[i] = rPips * pipVal * lot;
       slHitTpArr[i] = hitTP;
       slIsClosedArr[i] = isClosed;
@@ -954,6 +1050,7 @@ function searchStrategies(
 
     for (let emIdx = 0; emIdx < EXIT_STRATEGY_MODELS.length; emIdx++) {
       const emModel = EXIT_STRATEGY_MODELS[emIdx].model;
+      if (lockedExitModel && emModel !== lockedExitModel) continue;
       const partialCfg = PARTIAL_EXIT_CONFIGS[emModel];
       const fixedCfg = FIXED_EXIT_CONFIGS[emModel];
       const isScaleOutBe = emModel === 'scale_out_be';
@@ -983,6 +1080,7 @@ function searchStrategies(
 
       // Single pass over 0..N-1 accumulating directly into disjoint session-mask slices
       for (let i = 0; i < N; i++) {
+        if (slSkipMinStopArr[i]) continue;
         let effR = 0;
         let effClosed = 0;
         if (isScaleOutBe) {
@@ -1189,7 +1287,9 @@ function searchStrategies(
           for (let tfMask = 1; tfMask <= maxTfMask; tfMask++) {
             if ((tfMask & tfHasZoneMask) !== tfMask) continue;
 
-            for (let sideIdx = 0 as 0 | 1 | 2; sideIdx <= 2; sideIdx = (sideIdx + 1) as 0 | 1 | 2) {
+            // Evaluate combined BUY+SELL only (sideIdx=0 / 'ALL'); directional split is omitted from optimizer search
+            const sideIdx = 0 as 0 | 1 | 2;
+            {
               let tot = 0;
               let wins = 0;
               let losses = 0;
@@ -1203,21 +1303,8 @@ function searchStrategies(
 
               for (let tfIdx = 0; tfIdx < tfCount; tfIdx++) {
                 if ((tfMask & (1 << tfIdx)) === 0) continue;
-                if (sideIdx === 0 || sideIdx === 1) {
-                  const idx = (tfIdx * 2 + 1) * 4 + tierIdx;
-                  tot += bTot[idx];
-                  wins += bWins[idx];
-                  losses += bLosses[idx];
-                  gp += bGp[idx];
-                  gl += bGl[idx];
-                  net += bNet[idx];
-                  lastCnt += bLastCnt[idx];
-                  lastGp += bLastGp[idx];
-                  lastGl += bLastGl[idx];
-                  lastNet += bLastNet[idx];
-                }
-                if (sideIdx === 0 || sideIdx === 2) {
-                  const idx = (tfIdx * 2 + 0) * 4 + tierIdx;
+                for (let sd = 0; sd < 2; sd++) {
+                  const idx = (tfIdx * 2 + sd) * 4 + tierIdx;
                   tot += bTot[idx];
                   wins += bWins[idx];
                   losses += bLosses[idx];
@@ -1259,36 +1346,63 @@ function searchStrategies(
               const prelimScore =
                 Math.log1p(net) * 6 + Math.min(10, retRatio) * 2.5 + wrScore + pfScore + oosScore;
 
-              const wantScore = tryInsertTop(byScore, quotas.byScore, prelimScore, (c) => c.prelimScore, false);
-              const wantProfit = tryInsertTop(byProfit, quotas.byProfit, netRounded, (c) => c.netProfit, false);
-              const wantPf = tryInsertTop(byPf, quotas.byPf, pf, (c) => c.profitFactor, false);
-              const wantWr = tryInsertTop(byWr, quotas.byWr, wr, (c) => c.winRate, false);
-              const wantLowGl = tryInsertTop(byLowGl, quotas.byLowGl, gl, (c) => c.gl, true);
+              let pickedZones: number[] | null = null;
+              let zoneSig = '';
+              let baseSetKey = '';
+              if (diversifyStage1) {
+                pickedZones = [];
+                let tradeSliceMask = 0;
+                const sMask = sessSliceMask[sessIdx];
+                for (let ti = 0; ti < tierZones.length; ti++) {
+                  const z = tierZones[ti];
+                  if (tfMask & (1 << zoneTfList[z])) {
+                    pickedZones.push(z);
+                    tradeSliceMask |= zoneRawSliceMask[z] & sMask;
+                  }
+                }
+                zoneSig = pickedZones.join(',');
+                baseSetKey = `${sideIdx}|${zoneSig}|${tradeSliceMask}`;
+              }
+
+              const wantScore = tryInsertTop(byScore, quotas.byScore, prelimScore, (c) => c.prelimScore, false, baseSetKey, singleListCap);
+              const wantProfit = tryInsertTop(byProfit, quotas.byProfit, netRounded, (c) => c.netProfit, false, baseSetKey, singleListCap);
+              const wantPf = tryInsertTop(byPf, quotas.byPf, pf, (c) => c.profitFactor, false, baseSetKey, singleListCap);
+              const wantWr = tryInsertTop(byWr, quotas.byWr, wr, (c) => c.winRate, false, baseSetKey, singleListCap);
+              const wantLowGl = tryInsertTop(byLowGl, quotas.byLowGl, gl, (c) => c.gl, true, baseSetKey, singleListCap);
               const wantLowRisk =
                 wr >= riskThresholds.lowMinWinRate &&
-                tryInsertTop(byLowRisk, quotas.byLowRisk, retRatio, (c) => c.retRatio, false);
+                tryInsertTop(byLowRisk, quotas.byLowRisk, retRatio, (c) => c.retRatio, false, baseSetKey, riskBandListCap);
               // byMedRisk is a band (medMin <= wr < lowMin), not "wr >= medMin": both lists are ordered the same way,
               // so a plain gate would only repeat the byLowRisk rows and strategies between the two limits would
               // rarely reach stage 2 (owner decision, 2026-12-03).
               const wantMedRisk =
                 wr >= riskThresholds.medMinWinRate &&
                 wr < riskThresholds.lowMinWinRate &&
-                tryInsertTop(byMedRisk, quotas.byMedRisk, retRatio, (c) => c.retRatio, false);
+                tryInsertTop(byMedRisk, quotas.byMedRisk, retRatio, (c) => c.retRatio, false, baseSetKey, riskBandListCap);
+              const wantHighRisk =
+                wr >= riskThresholds.highMinWinRate &&
+                wr < riskThresholds.medMinWinRate &&
+                tryInsertTop(byHighRisk, quotas.byHighRisk, retRatio, (c) => c.retRatio, false, baseSetKey, riskBandListCap);
 
-              if (!wantScore && !wantProfit && !wantPf && !wantWr && !wantLowGl && !wantLowRisk && !wantMedRisk) {
+              if (!wantScore && !wantProfit && !wantPf && !wantWr && !wantLowGl && !wantLowRisk && !wantMedRisk && !wantHighRisk) {
                 continue;
               }
 
-              const zoneMaskSet = new Uint8Array(Z);
-              const pickedZones: number[] = [];
-              for (let ti = 0; ti < tierZones.length; ti++) {
-                const z = tierZones[ti];
-                if (tfMask & (1 << zoneTfList[z])) {
-                  zoneMaskSet[z] = 1;
-                  pickedZones.push(z);
+              if (!pickedZones) {
+                pickedZones = [];
+                for (let ti = 0; ti < tierZones.length; ti++) {
+                  const z = tierZones[ti];
+                  if (tfMask & (1 << zoneTfList[z])) {
+                    pickedZones.push(z);
+                  }
                 }
+                zoneSig = pickedZones.join(',');
               }
-              const zoneSig = pickedZones.join(',');
+
+              const zoneMaskSet = new Uint8Array(Z);
+              for (let pi = 0; pi < pickedZones.length; pi++) {
+                zoneMaskSet[pickedZones[pi]] = 1;
+              }
               const dupKey = `${slIdx}|${emIdx}|${sideIdx}|${zoneSig}|${tot}|${Math.round(net * 100)}|${Math.round(gl * 100)}`;
               const prevDup = seenStage1.get(dupKey);
               if (prevDup) {
@@ -1311,6 +1425,7 @@ function searchStrategies(
                 tierIdx,
                 zoneMaskSet,
                 zoneSig,
+                baseSetKey,
                 trades: tot,
                 winRate: wr,
                 profitFactor: pf,
@@ -1325,13 +1440,14 @@ function searchStrategies(
               };
 
               seenStage1.set(dupKey, cand);
-              if (wantScore) insertTop(byScore, cand, quotas.byScore, (a, b) => b.prelimScore - a.prelimScore);
-              if (wantProfit) insertTop(byProfit, cand, quotas.byProfit, (a, b) => b.netProfit - a.netProfit);
-              if (wantPf) insertTop(byPf, cand, quotas.byPf, (a, b) => b.profitFactor - a.profitFactor || b.netProfit - a.netProfit);
-              if (wantWr) insertTop(byWr, cand, quotas.byWr, (a, b) => b.winRate - a.winRate || b.netProfit - a.netProfit);
-              if (wantLowGl) insertTop(byLowGl, cand, quotas.byLowGl, (a, b) => a.gl - b.gl || b.netProfit - a.netProfit);
-              if (wantLowRisk) insertTop(byLowRisk, cand, quotas.byLowRisk, (a, b) => b.retRatio - a.retRatio || b.netProfit - a.netProfit);
-              if (wantMedRisk) insertTop(byMedRisk, cand, quotas.byMedRisk, (a, b) => b.retRatio - a.retRatio || b.netProfit - a.netProfit);
+              if (wantScore) insertTop(byScore, cand, quotas.byScore, (a, b) => b.prelimScore - a.prelimScore, singleListCap);
+              if (wantProfit) insertTop(byProfit, cand, quotas.byProfit, (a, b) => b.netProfit - a.netProfit, singleListCap);
+              if (wantPf) insertTop(byPf, cand, quotas.byPf, (a, b) => b.profitFactor - a.profitFactor || b.netProfit - a.netProfit, singleListCap);
+              if (wantWr) insertTop(byWr, cand, quotas.byWr, (a, b) => b.winRate - a.winRate || b.netProfit - a.netProfit, singleListCap);
+              if (wantLowGl) insertTop(byLowGl, cand, quotas.byLowGl, (a, b) => a.gl - b.gl || b.netProfit - a.netProfit, singleListCap);
+              if (wantLowRisk) insertTop(byLowRisk, cand, quotas.byLowRisk, (a, b) => b.retRatio - a.retRatio || b.netProfit - a.netProfit, riskBandListCap);
+              if (wantMedRisk) insertTop(byMedRisk, cand, quotas.byMedRisk, (a, b) => b.retRatio - a.retRatio || b.netProfit - a.netProfit, riskBandListCap);
+              if (wantHighRisk) insertTop(byHighRisk, cand, quotas.byHighRisk, (a, b) => b.retRatio - a.retRatio || b.netProfit - a.netProfit, riskBandListCap);
             }
           }
         }
@@ -1350,8 +1466,9 @@ function searchStrategies(
   byLowGl.sort((a, b) => a.gl - b.gl || b.netProfit - a.netProfit);
   byLowRisk.sort((a, b) => b.retRatio - a.retRatio || b.netProfit - a.netProfit);
   byMedRisk.sort((a, b) => b.retRatio - a.retRatio || b.netProfit - a.netProfit);
+  byHighRisk.sort((a, b) => b.retRatio - a.retRatio || b.netProfit - a.netProfit);
   const mergedMap = new Map<string, Stage1Candidate>();
-  const mergeLists = [byScore, byProfit, byPf, byWr, byLowGl, byLowRisk, byMedRisk];
+  const mergeLists = [byScore, byProfit, byPf, byWr, byLowGl, byLowRisk, byMedRisk, byHighRisk];
   const longest = Math.max(...mergeLists.map((l) => l.length));
   for (let round = 0; round < longest && mergedMap.size < stage2Cap; round++) {
     for (const list of mergeLists) {
@@ -1385,6 +1502,7 @@ function searchStrategies(
       byLowGl: byLowGl.map(info),
       ...(quotas.byLowRisk > 0 ? { byLowRisk: byLowRisk.map(info) } : {}),
       ...(quotas.byMedRisk > 0 ? { byMedRisk: byMedRisk.map(info) } : {}),
+      ...(quotas.byHighRisk > 0 ? { byHighRisk: byHighRisk.map(info) } : {}),
     };
     debug.stage2Candidates = Array.from(mergedMap.values()).map(info);
   }
@@ -1397,6 +1515,7 @@ function searchStrategies(
     sim: ReturnType<typeof computePortfolioSimulation>;
     allowedTfs: string[];
     selectedZoneKeys: string[];
+    baseTradeSig: string;
     tradeSig: string;
     returnToDdRatio: number;
     accountWiped: boolean;
@@ -1452,7 +1571,8 @@ function searchStrategies(
 
     const accountWiped = sim.kpis.maxEquityDdPct >= 100;
     // The same trade set under the same stop/exit models has the same weeks: compute them once.
-    const tradeSig = `${slMode}|${em.model}|${subSetups.length}|${h1}|${h2}`;
+    const baseTradeSig = `${subSetups.length}|${h1}|${h2}`;
+    const tradeSig = `${slMode}|${em.model}|${baseTradeSig}`;
     let weekly: ReturnType<typeof computeWeeklyStats> | undefined;
     if (!lazyWeekly) {
       weekly = weeklyBySig.get(tradeSig);
@@ -1466,6 +1586,7 @@ function searchStrategies(
       sim,
       allowedTfs,
       selectedZoneKeys,
+      baseTradeSig,
       tradeSig,
       returnToDdRatio,
       accountWiped,
@@ -1565,7 +1686,7 @@ function searchStrategies(
       last30Trades: cand.last30Trades,
       trainSplitActive: useTrainSplit || splitAtMs === undefined,
       ...(e.accountWiped ? { accountWiped: true } : {}),
-      riskClass: 'high',
+      riskClass: null,
       activeWeeks: 0,
       profitableWeeks: 0,
       totalWeeks: 0,
@@ -1576,7 +1697,11 @@ function searchStrategies(
 
   // Fills the weekly fields and the risk class of a profile (its stage-2 numbers are already in it).
   const evalOfProfile = new Map<OptimizerProfile, Stage2Eval>();
-  uniqueEvals.forEach((e, i) => evalOfProfile.set(scored[i], e));
+  const baseSigOf = new Map<OptimizerProfile, string>();
+  uniqueEvals.forEach((e, i) => {
+    evalOfProfile.set(scored[i], e);
+    baseSigOf.set(scored[i], e.baseTradeSig);
+  });
   const finalize = (p: OptimizerProfile): void => {
     const e = evalOfProfile.get(p);
     if (!e) return;
@@ -1597,6 +1722,7 @@ function searchStrategies(
       {
         winRate: p.winRate,
         maxDdPct: p.maxEquityDdPct,
+        maxDdMoney: p.maxEquityDdMoney,
         activeWeeks: w.activeWeeks,
         accountWiped: e.accountWiped,
       },
@@ -1610,7 +1736,7 @@ function searchStrategies(
   };
   if (!lazyWeekly) scored.forEach(finalize);
 
-  return { profiles: scored, totalWeeks: poolTotalWeeks, finalize };
+  return { profiles: scored, totalWeeks: poolTotalWeeks, finalize, baseSigOf };
 }
 
 export function extractTopStrategies(params: {
@@ -1619,6 +1745,8 @@ export function extractTopStrategies(params: {
   excludeH4AndAbove: boolean;
   minSample: number;
   maxEquityDdCapPct?: number;
+  lockedSlMode?: StopLossMode;
+  lockedExitModel?: ExitStrategyModel;
   topN?: number;
   debug?: OptimizerDebug;
   /** The user's risk limits; defaults to `DEFAULT_RISK_THRESHOLDS`. */
@@ -1629,7 +1757,8 @@ export function extractTopStrategies(params: {
     searchParams,
     TOP_STRATEGIES_QUOTAS,
     riskThresholds,
-    true
+    true,
+    false
   );
 
   // O-02: strategies that stayed profitable in the last 30% (oosConsistent) come first, then the score order.
@@ -1662,6 +1791,42 @@ export interface StrategyCategories {
 /** Descending order on a percentage; null (no active week) goes last. */
 const pctDesc = (a: number | null, b: number | null): number => (b ?? -1) - (a ?? -1);
 
+function preferCategoryWinner(cand: OptimizerProfile, best: OptimizerProfile): boolean {
+  if (Boolean(cand.accountWiped) !== Boolean(best.accountWiped)) {
+    return !cand.accountWiped;
+  }
+  if (cand.netProfit !== best.netProfit) {
+    return cand.netProfit > best.netProfit;
+  }
+  if (Boolean(cand.oosConsistent) !== Boolean(best.oosConsistent)) {
+    return Boolean(cand.oosConsistent);
+  }
+  if (cand.returnToDdRatio !== best.returnToDdRatio) {
+    return cand.returnToDdRatio > best.returnToDdRatio;
+  }
+  if (cand.profitFactor !== best.profitFactor) {
+    return cand.profitFactor > best.profitFactor;
+  }
+  return strategyTieBreak(cand, best) < 0;
+}
+
+function dedupeCategoryByTradeSet(
+  list: OptimizerProfile[],
+  baseSigOf: Map<OptimizerProfile, string>
+): OptimizerProfile[] {
+  const bestBySig = new Map<string, OptimizerProfile>();
+  for (const p of list) {
+    const key =
+      baseSigOf.get(p) ??
+      `${p.side}|${p.allowedTfs.slice().sort().join(',')}|${p.allowedHours.slice().sort((a, b) => a - b).join(',')}|${p.selectedZoneKeys.slice().sort().join(',')}`;
+    const prev = bestBySig.get(key);
+    if (!prev || preferCategoryWinner(p, prev)) {
+      bestBySig.set(key, p);
+    }
+  }
+  return Array.from(bestBySig.values());
+}
+
 /**
  * Same search as `extractTopStrategies`, but returns four lists (low risk, medium risk, high risk, most
  * profitable) with weekly statistics. The risk class is decided from exact stage-2 numbers.
@@ -1672,12 +1837,20 @@ export function extractStrategyCategories(params: {
   excludeH4AndAbove: boolean;
   minSample: number;
   maxEquityDdCapPct?: number;
+  lockedSlMode?: StopLossMode;
+  lockedExitModel?: ExitStrategyModel;
   riskThresholds: RiskThresholds;
   topNPerCategory?: number;
   debug?: OptimizerDebug;
 }): StrategyCategories {
   const { riskThresholds, topNPerCategory = 20, ...searchParams } = params;
-  const { profiles, totalWeeks } = searchStrategies(searchParams, CATEGORY_QUOTAS, riskThresholds, false);
+  const { profiles, totalWeeks, baseSigOf } = searchStrategies(
+    searchParams,
+    CATEGORY_QUOTAS,
+    riskThresholds,
+    false,
+    true
+  );
 
   const byOos = (a: OptimizerProfile, b: OptimizerProfile) =>
     Number(b.oosConsistent) - Number(a.oosConsistent);
@@ -1694,9 +1867,15 @@ export function extractStrategyCategories(params: {
 
   // topProfit gets copies: a profile can be in its risk list and here, and each list has its own rank.
   const topProfit = cut(
-    profiles.map((p) => ({ ...p })).sort((a, b) => byProfit(a, b) || strategyTieBreak(a, b))
+    dedupeCategoryByTradeSet(profiles, baseSigOf)
+      .map((p) => ({ ...p }))
+      .sort((a, b) => byProfit(a, b) || strategyTieBreak(a, b))
   );
-  const ofClass = (c: RiskClass) => profiles.filter((p) => p.riskClass === c);
+  const ofClass = (c: RiskClass) =>
+    dedupeCategoryByTradeSet(
+      profiles.filter((p) => p.riskClass === c),
+      baseSigOf
+    );
 
   const low = cut(
     ofClass('low').sort(
@@ -1798,8 +1977,97 @@ export function describeAppliedProfile(params: {
   return (
     `✅ ${head}: ${profile.selectedZoneKeys.length} ناحیه نگه داشته شد از ${totalZones} ناحیه ` +
     `(مدل استاپ ${profile.slModeTitleFa} · خروج ${profile.exitModelTitleFa} · سشن ${profile.sessionTitleFa} · جهت ${sideFa}) ` +
-    `· سود خالص قبل: $${netBefore.toFixed(2)} ← بعد: $${profile.netProfit.toFixed(2)}`
+    `· سود خالص قبل: ${formatWholeDollar(netBefore)} ← بعد: ${formatWholeDollar(profile.netProfit)}`
   );
+}
+
+/**
+ * Builds deterministic summary lines shown below the preview equity chart after Smart Analyze
+ * or initial auto-run, using a single shared path for both FlagProDashboardApp and BacktestAnalyzerView.
+ */
+export function buildSmartAuditLines(params: {
+  cats: StrategyCategories;
+  chosenCategory: StrategyCategoryId | null;
+  rawSetups: SimulatedTradeSetup[];
+  moneyCfg: DashboardMoneyConfig;
+  excludeH4Plus: boolean;
+  minSample: number;
+  applied: boolean;
+  baseEvaluatedTrades?: EvaluatedMoneyTrade[];
+  baseHourlySummary?: HourSummaryRow[];
+}): string[] {
+  const {
+    cats,
+    chosenCategory,
+    rawSetups,
+    moneyCfg,
+    excludeH4Plus,
+    minSample,
+    applied,
+    baseEvaluatedTrades,
+    baseHourlySummary,
+  } = params;
+  const profiles = chosenCategory ? cats[chosenCategory] : [];
+  const evalTrades =
+    baseEvaluatedTrades ??
+    computePortfolioSimulation(rawSetups, moneyCfg, { collectTrades: true }).evaluatedTrades;
+  const allowedBasePool = excludeH4Plus
+    ? evalTrades.filter((t) => !MACRO_TF_SET.has(t.setup.tfTag || ''))
+    : evalTrades;
+  const exactRows = buildNodeTypeTable(allowedBasePool, {
+    minSample,
+    grouping: 'exact',
+    slMode: moneyCfg.slModeOverride,
+  });
+  const winningExact = exactRows.filter(
+    (r) => r.total >= minSample && (r.profitFactor ?? 0) >= 1.0 && r.netMoney > 0
+  );
+  const m1Kept = winningExact.filter((r) => r.tfTag === 'M1');
+  const m5m15Kept = winningExact.filter((r) => r.tfTag === 'M5' || r.tfTag === 'M15');
+  const hourlySummary =
+    baseHourlySummary ?? analyzeBacktestRun({ trades: evalTrades, minSample }).hourlySummary;
+  const badHours = hourlySummary.filter((h) => (h.profitFactor ?? 0) < 0.75 && h.sumR <= -8);
+
+  const headlineProfile = profiles.find((p) => !p.accountWiped);
+  let headline: string;
+  if (headlineProfile) {
+    const zonePool = excludeH4Plus
+      ? rawSetups.filter((s) => !MACRO_TF_SET.has(s.tfTag || ''))
+      : rawSetups;
+    const totalZones = new Set(zonePool.map((s) => nodeTypeKeyOf(s))).size;
+    const netBefore = computePortfolioSimulation(
+      zonePool,
+      {
+        ...moneyCfg,
+        slModeOverride: headlineProfile.slMode,
+        exitModel: headlineProfile.exitModel,
+      },
+      { kpisOnly: true }
+    ).kpis.netProfit;
+    headline = describeAppliedProfile({
+      profile: headlineProfile,
+      applied,
+      totalZones,
+      netBefore,
+    });
+  } else if (profiles.length > 0) {
+    headline = '⚠️ همهٔ پیشنهادها با این لات حساب را صفر می‌کنند؛ چیزی اعمال نشد.';
+  } else {
+    headline = `✅ بررسی کامل انجام شد (${excludeH4Plus ? 'H4/D1/W1 از معاملات کنار گذاشته شدند' : 'همه تایم‌ها'}): ${winningExact.length} ناحیه سودده (با حداقل ${minSample} معامله و PF ≥ 1.0) شناسایی شد.`;
+  }
+
+  return [
+    headline,
+    m1Kept.length > 0
+      ? `🎯 از تایم‌فریم ۱ دقیقه (M1) ${m1Kept.length} ستاپ سودده نگه داشته شد: ${m1Kept.slice(0, 6).map((x) => `${x.key} (PF ${x.profitFactor})`).join(' · ')}`
+      : `⏱️ در تایم‌فریم ۱ دقیقه (M1) ناحیه سودده‌ای با حداقل ${minSample} معامله یافت نشد.`,
+    m5m15Kept.length > 0
+      ? `🏆 برترین نواحی M5 و M15: ${m5m15Kept.slice(0, 6).map((x) => `${x.key} (WR ${x.winRate}% · PF ${x.profitFactor})`).join(' · ')}`
+      : '',
+    badHours.length > 0
+      ? `🕒 ساعت‌های تله استاپ (UTC): ${badHours.map((h) => `${String(h.hourUtc).padStart(2, '0')}:00 (${h.sumR}R)`).join(' · ')}`
+      : `🕒 همه ساعت‌های روز متعادل بودند.`,
+  ].filter(Boolean);
 }
 
 export function optimizeAnalyzerStrategies(params: {
@@ -1819,10 +2087,14 @@ export function optimizeAnalyzerStrategies(params: {
 
 export const LS_ANALYZER_RULES_KEY = 'flagpro_analyzer_rules_v1';
 
+export const DEFAULT_MIN_STOP_PIPS = 2.2;
+
 export interface AnalyzerRulesConfig {
   excludeH4Plus: boolean;
   minSample: number;
+  minStopPips: number;
   autoRunSmart: boolean;
+  lockOptimizerToSelectedModels?: boolean;
   preferredGoal: OptimizerGoal;
   risk: RiskThresholds;
 }
@@ -1832,10 +2104,17 @@ export function loadAnalyzerRules(): AnalyzerRulesConfig {
     const raw = localStorage.getItem(LS_ANALYZER_RULES_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const rawMinStop = parsed.minStopPips;
+      const minStopPips =
+        typeof rawMinStop === 'number' && Number.isFinite(rawMinStop)
+          ? Math.max(0, rawMinStop)
+          : DEFAULT_MIN_STOP_PIPS;
       return {
         excludeH4Plus: parsed.excludeH4Plus !== false,
         minSample: Math.max(2, Number(parsed.minSample ?? 3) || 3),
+        minStopPips,
         autoRunSmart: parsed.autoRunSmart !== false,
+        lockOptimizerToSelectedModels: Boolean(parsed.lockOptimizerToSelectedModels),
         preferredGoal: (parsed.preferredGoal as OptimizerGoal) || 'min_dd',
         risk: sanitizeRiskThresholds(parsed.risk),
       };
@@ -1844,7 +2123,9 @@ export function loadAnalyzerRules(): AnalyzerRulesConfig {
   return {
     excludeH4Plus: true,
     minSample: 3,
+    minStopPips: DEFAULT_MIN_STOP_PIPS,
     autoRunSmart: true,
+    lockOptimizerToSelectedModels: false,
     preferredGoal: 'min_dd',
     risk: sanitizeRiskThresholds(undefined),
   };
@@ -1854,4 +2135,209 @@ export function saveAnalyzerRules(next: AnalyzerRulesConfig): void {
   try {
     localStorage.setItem(LS_ANALYZER_RULES_KEY, JSON.stringify(next));
   } catch {}
+}
+
+export interface UnifiedBasketResult {
+  rule: ZoneFilterRule;
+  slMode: StopLossMode;
+  exitModel: ExitStrategyModel;
+  trades: number;
+  winRate: number;
+  profitFactor: number;
+  netProfit: number;
+  maxEquityDdPct: number;
+  prevNetProfit: number;
+  withinDdCap: boolean;
+  accountWiped: boolean;
+}
+
+/**
+ * Merges all active basket rules into one single rule and tests every eligible `(slMode, exitModel)` pair
+ * on its unified trade pool, picking the non-wiped pair that produces the highest net profit.
+ */
+export function unifyBasketWithBestModels(params: {
+  basketRules: readonly ZoneFilterRule[];
+  rawSetups: SimulatedTradeSetup[];
+  moneyCfg: DashboardMoneyConfig;
+  maxEquityDdCapPct?: number;
+  lockedSlMode?: StopLossMode;
+  lockedExitModel?: ExitStrategyModel;
+  usePerRulePrev?: boolean;
+}): UnifiedBasketResult | null {
+  const {
+    basketRules,
+    rawSetups,
+    moneyCfg,
+    maxEquityDdCapPct,
+    lockedSlMode,
+    lockedExitModel,
+    usePerRulePrev = true,
+  } = params;
+  if (basketRules.length === 0 || rawSetups.length === 0) return null;
+
+  const allowedTfs = Array.from(new Set(basketRules.flatMap((r) => r.allowedTfs))).sort(
+    (a, b) => (CANONICAL_TF_ORDER[a] ?? 99) - (CANONICAL_TF_ORDER[b] ?? 99) || a.localeCompare(b)
+  );
+  const allowedHours = Array.from(new Set(basketRules.flatMap((r) => r.allowedHours))).sort(
+    (a, b) => a - b
+  );
+  const side: 'ALL' | 'BUY' | 'SELL' = basketRules.every((r) => r.side === basketRules[0].side)
+    ? basketRules[0].side
+    : 'ALL';
+  const profileKeys = Array.from(
+    new Set(
+      basketRules.flatMap((r) =>
+        r.profileKeys && r.profileKeys.length > 0 ? r.profileKeys : [r.id]
+      )
+    )
+  );
+
+  const hasWildcardZones = basketRules.some((r) => r.selectedZoneKeys.length === 0);
+  const firstGrouping = basketRules[0].grouping;
+  const sameGrouping = basketRules.every((r) => r.grouping === firstGrouping);
+
+  let grouping: NodeGroupingMode = 'exact';
+  let selectedZoneKeys: string[] = [];
+  if (!hasWildcardZones) {
+    if (sameGrouping) {
+      grouping = firstGrouping;
+      selectedZoneKeys = Array.from(
+        new Set(basketRules.flatMap((r) => r.selectedZoneKeys))
+      ).sort();
+    } else {
+      const prevCompositeFilter = {
+        allowedTfs,
+        allowedHours,
+        side: 'ALL' as const,
+        selectedZoneKeys: [],
+        grouping: 'exact' as const,
+        rules: [...basketRules],
+      };
+      const exactSet = new Set<string>();
+      for (const s of rawSetups) {
+        if (tradeMatchesZoneFilter(s, prevCompositeFilter)) {
+          exactSet.add(nodeTypeKeyOf(s));
+        }
+      }
+      selectedZoneKeys = Array.from(exactSet).sort();
+    }
+  }
+
+  const baseUnifiedRule: ZoneFilterRule = {
+    id: `unified:${Date.now()}`,
+    label: `سبد یکپارچه (${toPersianDigits(basketRules.length)} قانون)`,
+    allowedTfs,
+    allowedHours,
+    side,
+    selectedZoneKeys,
+    grouping,
+    ...(profileKeys.length > 0 ? { profileKeys } : {}),
+  };
+
+  const matchedSetups = rawSetups
+    .filter((s) => tradeMatchesZoneFilter(s, baseUnifiedRule))
+    .sort((a, b) => a.entryTimeMs - b.entryTimeMs);
+  if (matchedSetups.length === 0) return null;
+
+  const prevNetProfit = computePortfolioSimulation(
+    rawSetups,
+    {
+      ...moneyCfg,
+      zoneFilter: {
+        allowedTfs,
+        allowedHours,
+        side: 'ALL',
+        selectedZoneKeys: [],
+        grouping: 'exact',
+        rules: [...basketRules],
+      },
+      usePerRuleModels: usePerRulePrev,
+    },
+    { kpisOnly: true }
+  ).kpis.netProfit;
+
+  const startBal = Math.max(10, moneyCfg.startingBalance || DEFAULT_STARTING_BALANCE);
+  const ddCap = maxEquityDdCapPct !== undefined && maxEquityDdCapPct > 0 ? maxEquityDdCapPct : 0;
+
+  interface CandidateEval {
+    slMode: StopLossMode;
+    exitModel: ExitStrategyModel;
+    trades: number;
+    winRate: number;
+    profitFactor: number;
+    netProfit: number;
+    maxEquityDdPct: number;
+    returnToDdRatio: number;
+    accountWiped: boolean;
+    withinDdCap: boolean;
+  }
+
+  let best: CandidateEval | null = null;
+  const isBetter = (cand: CandidateEval, cur: CandidateEval): boolean => {
+    if (cand.accountWiped !== cur.accountWiped) return !cand.accountWiped;
+    if (ddCap > 0 && cand.withinDdCap !== cur.withinDdCap) return cand.withinDdCap;
+    if (cand.netProfit !== cur.netProfit) return cand.netProfit > cur.netProfit;
+    if (cand.returnToDdRatio !== cur.returnToDdRatio) return cand.returnToDdRatio > cur.returnToDdRatio;
+    if (cand.profitFactor !== cur.profitFactor) return cand.profitFactor > cur.profitFactor;
+    if (cand.winRate !== cur.winRate) return cand.winRate > cur.winRate;
+    return (
+      cand.slMode.localeCompare(cur.slMode) < 0 ||
+      (cand.slMode === cur.slMode && cand.exitModel.localeCompare(cur.exitModel) < 0)
+    );
+  };
+
+  for (const slMode of STOP_LOSS_MODES_ORDER) {
+    if (lockedSlMode && slMode !== lockedSlMode) continue;
+    for (const em of EXIT_STRATEGY_MODELS) {
+      if (lockedExitModel && em.model !== lockedExitModel) continue;
+      const sim = computePortfolioSimulation(
+        matchedSetups,
+        {
+          ...moneyCfg,
+          zoneFilter: null,
+          slModeOverride: slMode,
+          exitModel: em.model,
+        },
+        { kpisOnly: true, alreadySorted: true }
+      );
+      if (sim.kpis.closedTrades === 0) continue;
+      const denom = Math.max(startBal * 0.05, sim.kpis.maxEquityDdMoney);
+      const cand: CandidateEval = {
+        slMode,
+        exitModel: em.model,
+        trades: sim.kpis.closedTrades,
+        winRate: sim.kpis.winRate,
+        profitFactor: sim.kpis.profitFactor,
+        netProfit: sim.kpis.netProfit,
+        maxEquityDdPct: sim.kpis.maxEquityDdPct,
+        returnToDdRatio: Number((sim.kpis.netProfit / denom).toFixed(2)),
+        accountWiped: sim.kpis.maxEquityDdPct >= 100,
+        withinDdCap: ddCap <= 0 || sim.kpis.maxEquityDdPct <= ddCap,
+      };
+      if (!best || isBetter(cand, best)) {
+        best = cand;
+      }
+    }
+  }
+
+  if (!best) return null;
+
+  return {
+    rule: {
+      ...baseUnifiedRule,
+      id: `unified:${best.slMode}:${best.exitModel}:${Date.now()}`,
+      slMode: best.slMode,
+      exitModel: best.exitModel,
+    },
+    slMode: best.slMode,
+    exitModel: best.exitModel,
+    trades: best.trades,
+    winRate: best.winRate,
+    profitFactor: best.profitFactor,
+    netProfit: best.netProfit,
+    maxEquityDdPct: best.maxEquityDdPct,
+    prevNetProfit,
+    withinDdCap: best.withinDdCap,
+    accountWiped: best.accountWiped,
+  };
 }

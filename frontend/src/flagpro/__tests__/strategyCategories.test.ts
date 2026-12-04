@@ -9,7 +9,7 @@ import {
   sortCategoryProfiles,
   StrategyCategories,
 } from '../dashboard/backtestAnalyzer';
-import { classifyRisk, DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
+import { classifyRisk, DEFAULT_RISK_THRESHOLDS, RiskClass } from '../dashboard/riskClasses';
 import {
   SimulatedTradeSetup,
   SingleSlModeOutcome,
@@ -240,9 +240,9 @@ describe('extractStrategyCategories', () => {
   });
 
   it('byMedRisk is a band: 50 <= win rate < 60, and shares no candidate with byLowRisk', () => {
-    // Zone C: 9 trades a week, win, loss, win, loss, ... (5 of 9 = 55.6% win rate), 1R wins against 1R losses keep it profitable on the fixed exit, but earn less than the steady zone.
+    // Zone C: 9 trades a week, win, loss, win, loss, ... (5 of 9 = 55.6% win rate), TP2 wins keep it profitable on scale-out models, earning less than the steady zone.
     const setups = steadyAndLumpy();
-    const cOutcomes = [1, 0, 1, 0, 1, 0, 1, 0, 1];
+    const cOutcomes = [2, 0, 2, 0, 2, 0, 2, 0, 2];
     for (let w = 0; w < 8; w++) {
       cOutcomes.forEach((hit, i) => {
         const day = i % 7;
@@ -296,7 +296,22 @@ describe('extractStrategyCategories', () => {
   });
 
   it('lists are ordered by their own rule', () => {
-    const c = run(steadyAndLumpy());
+    const setups = steadyAndLumpy();
+    for (let w = 0; w < 8; w++) {
+      [2, 2, 0, 2].forEach((hit, d) => {
+        const entry = WEEK1_MS + (w * 7 + d) * DAY_MS + 9 * 3_600_000 + 15 * 60_000;
+        setups.push(
+          makeSetup({
+            id: `a2_${w}_${d}`,
+            tfTag: 'M5',
+            nodeTypeKey: 'M5 Steady2 BU',
+            entryTimeMs: entry,
+            slModes: allModes(entry, hit, true),
+          })
+        );
+      });
+    }
+    const c = run(setups);
     const pctDesc = (list: OptimizerProfile[]) => {
       for (let i = 1; i < list.length; i++) {
         const a = list[i - 1].profitableWeeksPct;
@@ -379,6 +394,7 @@ describe('extractStrategyCategories', () => {
   // M-04: extractTopStrategies used to ignore the user's risk limits (always the defaults).
   describe('extractTopStrategies risk limits', () => {
     const STRICT = {
+      ...DEFAULT_RISK_THRESHOLDS,
       lowMinWinRate: 99,
       lowMaxEquityDdPct: 0.1,
       lowMinActiveWeeks: 8,
@@ -428,7 +444,7 @@ describe('extractStrategyCategories', () => {
       const top = extractTopStrategies({ ...topParams(), riskThresholds: STRICT });
       const keyOf = (p: OptimizerProfile) =>
         [p.slMode, p.exitModel, p.side, p.allowedTfs.join(','), p.allowedHours.join(','), p.selectedZoneKeys.join('|')].join(';');
-      const catClass = new Map<string, string>();
+      const catClass = new Map<string, RiskClass | null>();
       for (const list of [cats.low, cats.medium, cats.high, cats.topProfit]) {
         for (const p of list) catClass.set(keyOf(p), p.riskClass);
       }
@@ -441,6 +457,93 @@ describe('extractStrategyCategories', () => {
         }
       }
       expect(compared).toBeGreaterThan(0);
+    });
+  });
+
+  describe('high-risk thresholds and dollar drawdown limits', () => {
+    it('excludes strategies below high-risk limits from high tab while keeping them in topProfit', () => {
+      const c = run(steadyAndLumpy(), {
+        riskThresholds: {
+          ...DEFAULT_RISK_THRESHOLDS,
+          lowMinWinRate: 90,
+          medMinWinRate: 80,
+          highMinWinRate: 50, // Zone B (33.3%) fails high, Zone A (75%) passes high
+        },
+      });
+      expect(c.low).toEqual([]);
+      expect(c.medium).toEqual([]);
+      expect(c.high.length).toBeGreaterThan(0);
+      for (const p of c.high) {
+        expect(p.winRate).toBeGreaterThanOrEqual(50);
+        expect(p.riskClass).toBe('high');
+      }
+      // Zone B (33.3% win rate) still appears in topProfit with riskClass === null
+      const unclassedTop = c.topProfit.filter((p) => p.winRate < 50);
+      expect(unclassedTop.length).toBeGreaterThan(0);
+      for (const p of unclassedTop) expect(p.riskClass).toBeNull();
+    });
+
+    it('drops wiped-account strategies from high when highMaxEquityDdPct < 100 while keeping them in topProfit', () => {
+      // Zone B alone with heavy lot (0.6 -> 1R = $60 on $100 start): 2 losses wipe the account (100% DD) before the 4R win recovers profit.
+      const setups: SimulatedTradeSetup[] = [];
+      for (let w = 0; w < 8; w++) {
+        [0, 0, 4].forEach((hit, d) => setups.push(tradeAt(`wipe_${w}_${d}`, w, d, hit, 'B', 30)));
+      }
+      const bigMoneyCfg: DashboardMoneyConfig = { ...BASE_MONEY_CFG, lotSize: 0.6 };
+      const c = extractStrategyCategories({
+        rawSetups: setups,
+        moneyCfg: bigMoneyCfg,
+        excludeH4AndAbove: true,
+        minSample: 3,
+        riskThresholds: {
+          ...DEFAULT_RISK_THRESHOLDS,
+          lowMinWinRate: 95,
+          medMinWinRate: 90,
+          highMinWinRate: 20,
+          highMaxEquityDdPct: 80,
+        },
+      });
+      expect(c.high.some((p) => p.accountWiped)).toBe(false);
+      expect(c.topProfit.some((p) => p.accountWiped && p.riskClass === null)).toBe(true);
+    });
+
+    it('classifies categories by dollar drawdown when ddUnit is usd', () => {
+      const setups = steadyAndLumpy();
+      // Zone A maxEquityDdMoney is small (~$4); Zone B is larger (~$8)
+      const baseCats = run(setups);
+      const zoneA = baseCats.low[0];
+      expect(zoneA).toBeDefined();
+      const capUsd = Number((zoneA.maxEquityDdMoney + 0.5).toFixed(2));
+      const tightUsd = Number(Math.max(0.1, zoneA.maxEquityDdMoney - 0.5).toFixed(2));
+
+      const passed = run(setups, {
+        riskThresholds: {
+          ...DEFAULT_RISK_THRESHOLDS,
+          lowDdUnit: 'usd',
+          lowMaxEquityDdPct: 0.1, // tiny pct would fail if pct were used
+          lowMaxEquityDdMoney: capUsd,
+          medDdUnit: 'usd',
+          medMaxEquityDdMoney: capUsd * 2,
+          highDdUnit: 'usd',
+          highMaxEquityDdMoney: capUsd * 3,
+        },
+      });
+      expect(passed.low.length).toBeGreaterThan(0);
+
+      const failed = run(setups, {
+        riskThresholds: {
+          ...DEFAULT_RISK_THRESHOLDS,
+          lowDdUnit: 'usd',
+          lowMaxEquityDdPct: 100, // huge pct would pass if pct were used
+          lowMaxEquityDdMoney: tightUsd,
+          medDdUnit: 'usd',
+          medMaxEquityDdMoney: tightUsd,
+          highDdUnit: 'usd',
+          highMaxEquityDdMoney: tightUsd,
+        },
+      });
+      expect(failed.low.every((p) => p.maxEquityDdMoney <= tightUsd)).toBe(true);
+      expect(failed.high.every((p) => p.maxEquityDdMoney <= tightUsd)).toBe(true);
     });
   });
 });
@@ -505,5 +608,183 @@ describe('sortCategoryProfiles', () => {
   it('net_profit still orders by net profit desc', () => {
     const list = [5, 20, 10].map((n, i) => prof({ rank: i + 1, netProfit: n }));
     expect(sortCategoryProfiles(list, 'net_profit').map((p) => p.netProfit)).toEqual([20, 10, 5]);
+  });
+});
+
+describe('extractStrategyCategories deduplication & stage-1 diversity', () => {
+  const scopeSig = (p: OptimizerProfile) =>
+    `${p.side}|${p.allowedTfs.slice().sort().join(',')}|${p.allowedHours.slice().sort((a, b) => a - b).join(',')}|${p.selectedZoneKeys.slice().sort().join(',')}`;
+
+  it('keeps at most one row per trade scope inside each category, picking the highest netProfit variant', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    for (let w = 0; w < 6; w++) {
+      [1, 1, 0, 1].forEach((hit, d) => {
+        const entry = WEEK1_MS + (w * 7 + d) * DAY_MS + 13 * 3_600_000;
+        const slModes: Record<StopLossMode, SingleSlModeOutcome> = {
+          atr_buffer: makeSlMode('atr_buffer', hit ? 3 : 0, true, entry + 300_000, 12),
+          fixed_pips: makeSlMode('fixed_pips', hit ? 1 : 0, true, entry + 300_000, 10),
+          pure_atr: makeSlMode('pure_atr', hit ? 1 : 0, true, entry + 300_000, 8),
+          box_percent: makeSlMode('box_percent', hit ? 2 : 0, true, entry + 300_000, 10),
+        };
+        setups.push(
+          makeSetup({
+            id: `dedup_${w}_${d}`,
+            tfTag: 'M15',
+            nodeTypeKey: 'M15 ▼ Swap1[Origin]',
+            entryTimeMs: entry,
+            slModes,
+          })
+        );
+      });
+    }
+    const c = run(setups);
+    for (const list of [c.low, c.medium, c.high, c.topProfit]) {
+      const scopes = list.map(scopeSig);
+      expect(new Set(scopes).size).toBe(scopes.length);
+    }
+    expect(c.low).toHaveLength(1);
+    expect(c.low[0].slMode).toBe('atr_buffer');
+    expect(c.low[0].exitModel).toBe('scale_25_tp1_75_tp3');
+  });
+
+  it('still deduplicates identical zone/session combos when minStopPips drops some trades on one SL mode', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    for (let w = 0; w < 5; w++) {
+      for (let d = 0; d < 4; d++) {
+        const entry = WEEK1_MS + (w * 7 + d) * DAY_MS + 13 * 3_600_000;
+        const hit = d === 3 ? 0 : 2;
+        const smallBoxRisk = d < 2 ? 1.5 : 10;
+        setups.push(
+          makeSetup({
+            id: `minstop_${w}_${d}`,
+            tfTag: 'M15',
+            nodeTypeKey: 'M15 ▼ MinStopTest',
+            entryTimeMs: entry,
+            slModes: {
+              atr_buffer: makeSlMode('atr_buffer', hit, true, entry + 300_000, 10),
+              box_percent: makeSlMode('box_percent', hit, true, entry + 300_000, smallBoxRisk),
+              fixed_pips: makeSlMode('fixed_pips', hit, true, entry + 300_000, 10),
+              pure_atr: makeSlMode('pure_atr', hit, true, entry + 300_000, 10),
+            },
+          })
+        );
+      }
+    }
+    const c = extractStrategyCategories({
+      ...BASE_PARAMS,
+      moneyCfg: { ...BASE_MONEY_CFG, minStopPips: 2.2 },
+      rawSetups: setups,
+    });
+    expect(c.low).toHaveLength(1);
+    expect(c.low[0].trades).toBe(20);
+  });
+
+  it('preserves low-risk winner in low tab while letting higher-profit high-risk variant win topProfit', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    // 8 weeks * 4 trades/week = 32 trades:
+    // fixed_pips: 24 wins (hitTP=1) + 8 losses => 75% WR, steady low DD -> low risk
+    // pure_atr: 12 huge wins (hitTP=6 => 10R) + 20 losses => 37.5% WR, higher profit, high DD -> topProfit / high
+    for (let w = 0; w < 8; w++) {
+      for (let d = 0; d < 4; d++) {
+        const entry = WEEK1_MS + (w * 7 + d) * DAY_MS + 13 * 3_600_000;
+        const fixedHit = d === 3 ? 0 : 1;
+        const pureHit = d === 0 || (d === 1 && w % 2 === 0) ? 6 : 0;
+        setups.push(
+          makeSetup({
+            id: `cross_${w}_${d}`,
+            tfTag: 'M5',
+            nodeTypeKey: 'M5 SplitRisk BU',
+            entryTimeMs: entry,
+            slModes: {
+              fixed_pips: makeSlMode('fixed_pips', fixedHit, true, entry + 300_000, 10, fixedHit ? 0.1 : 1),
+              pure_atr: makeSlMode('pure_atr', pureHit, true, entry + 300_000, 10, pureHit ? 0.1 : 1, {
+                standardR: pureHit === 6 ? 10 : -1,
+                scaleOutAvgR: pureHit === 6 ? 3.4 : -1,
+                beOnlyHitTP: pureHit,
+              }),
+              atr_buffer: makeSlMode('atr_buffer', fixedHit, true, entry + 300_000, 8, fixedHit ? 0.1 : 1),
+              box_percent: makeSlMode('box_percent', fixedHit, true, entry + 300_000, 8, fixedHit ? 0.1 : 1),
+            },
+          })
+        );
+      }
+    }
+    const c = run(setups);
+    expect(c.low).toHaveLength(1);
+    expect(c.low[0].slMode).toBe('fixed_pips');
+    expect(c.topProfit).toHaveLength(1);
+    expect(c.topProfit[0].slMode).toBe('pure_atr');
+    expect(c.topProfit[0].netProfit).toBeGreaterThan(c.low[0].netProfit);
+  });
+
+  it('stage-1 diversity keeps multiple distinct low-risk zones instead of letting one dominant zone fill all slots', () => {
+    const setups: SimulatedTradeSetup[] = [];
+    // One dominant low-risk zone (high riskPips=10 => max DD 4% <= 5%, huge profit on all SL/exit combos)
+    for (let w = 0; w < 6; w++) {
+      [4, 4, 4, 0].forEach((hit, d) => {
+        const entry = WEEK1_MS + (w * 7 + d) * DAY_MS + 13 * 3_600_000;
+        setups.push(
+          makeSetup({
+            id: `dom_${w}_${d}`,
+            tfTag: 'M5',
+            nodeTypeKey: 'M5 Dominant BU',
+            entryTimeMs: entry,
+            slModes: {
+              atr_buffer: makeSlMode('atr_buffer', hit, true, entry + 300_000, 10),
+              fixed_pips: makeSlMode('fixed_pips', hit, true, entry + 300_000, 9.5),
+              pure_atr: makeSlMode('pure_atr', hit, true, entry + 300_000, 9),
+              box_percent: makeSlMode('box_percent', hit, true, entry + 300_000, 8.5),
+            },
+          })
+        );
+      });
+    }
+    // 4 distinct smaller steady low-risk zones across separate TFs/hours (DD 2% <= 5%, smaller profit)
+    const others: Array<{ tf: 'M1' | 'M15' | 'H1'; hour: number; name: string }> = [
+      { tf: 'M1', hour: 5, name: 'M1 Steady0 BU' },
+      { tf: 'M15', hour: 9, name: 'M15 Steady1 BU' },
+      { tf: 'H1', hour: 17, name: 'H1 Steady2 BU' },
+      { tf: 'M1', hour: 19, name: 'M1 Steady3 BU' },
+    ];
+    for (const o of others) {
+      for (let w = 0; w < 6; w++) {
+        [1, 1, 1, 0].forEach((hit, d) => {
+          const entry = WEEK1_MS + (w * 7 + d) * DAY_MS + o.hour * 3_600_000;
+          setups.push(
+            makeSetup({
+              id: `${o.name}_${w}_${d}`,
+              tfTag: o.tf,
+              nodeTypeKey: o.name,
+              entryTimeMs: entry,
+              slModes: allModes(entry, hit, true).atr_buffer
+                ? {
+                    atr_buffer: makeSlMode('atr_buffer', hit, true, entry + 300_000, 5),
+                    fixed_pips: makeSlMode('fixed_pips', hit, true, entry + 300_000, 5),
+                    pure_atr: makeSlMode('pure_atr', hit, true, entry + 300_000, 5),
+                    box_percent: makeSlMode('box_percent', hit, true, entry + 300_000, 5),
+                  }
+                : allModes(entry, hit, true),
+            })
+          );
+        });
+      }
+    }
+    const debug: OptimizerDebug = {};
+    const c = run(setups, { debug });
+    const lowUniqueZones = new Set(c.low.map((p) => p.selectedZoneKeys.join(',')));
+    expect(lowUniqueZones.size).toBeGreaterThanOrEqual(4);
+    expect(c.low.length).toBe(lowUniqueZones.size);
+
+    const countByScope = (arr: NonNullable<OptimizerDebug['stage1Lists']>['byScore']) => {
+      const counts = new Map<string, number>();
+      for (const item of arr) {
+        const k = `${item.side}|${item.sessionId}|${item.selectedZoneKeys.join(',')}`;
+        counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+      return Math.max(0, ...counts.values());
+    };
+    expect(countByScope(debug.stage1Lists!.byScore)).toBeLessThanOrEqual(1);
+    expect(countByScope(debug.stage1Lists!.byProfit)).toBeLessThanOrEqual(1);
+    expect(countByScope(debug.stage1Lists!.byLowRisk!)).toBeLessThanOrEqual(2);
   });
 });

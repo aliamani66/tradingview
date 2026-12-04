@@ -9,7 +9,7 @@ Two independent worlds; they share names only.
 
 - FlagPro: `simulateSlTrack` (singleNodeSim.ts) scans bars after entry and keeps `maxAdverseR` (clamped 0..1, set to 1 on a stop) and `maxFavorableR` (`(high - entry) / risk`). Results go into per-stop-loss-mode outcomes (`maeR`, `mfeR`, `scaleOutMaeR`, `beOnlyMaeR`, `maeBeforeTp`) inside `SimulatedTradeSetup.slModes`; the trade ledger keeps the fresh `mfeR` for open trades.
 - `resolveEffectiveRForExitModel` picks the MAE of the chosen exit model (at least 1R when that model lost). `computePortfolioSimulation` turns MAE R into money (`maeR * riskMoney`), sums it over open trades (`openMaeSum`) to build floating equity, and stores `tradeMaeMoney`/`tradeMaeR` per curve point.
-- FlagPro MFE aggregates: `buildPatternKingsLeaderboard` and `buildNodeTypeTable` compute `avgMfeR`/`maxMfeR` per group; shown in Kings tab, zone table, analyzer big-mover list, journal tab, and exported to the trades CSV as `MFE_R`.
+- FlagPro MFE aggregates: `buildPatternKingsLeaderboard` and `buildNodeTypeTable` compute `avgMfeR`/`maxMfeR` per group; shown in node/mouth breakdown tab, zone table, analyzer big-mover list, journal/loss tabs, and exported to the trades CSV as `MFE_R`.
 - Paper backtest: `simulatePaperBarTick` (replayEngine.ts) updates `mfe_pips`/`mae_pips` on every bar of an OPEN trade; the store creates them as 0; trades are posted to the backend, saved in the `backtest_trades` table, and `compute_and_export_backtest` averages them into `mfe_mae_diagnostics`.
 - Paper UI: `BottomTradingDock` and `BacktestReportModal` show per-trade pips; the report modal reads `mfe_mae_diagnostics`.
 
@@ -24,7 +24,6 @@ Two independent worlds; they share names only.
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use | `bigMoverZones`, `avgMfeR`, `maxMfeR` | Big-mover recommendation keeps zones with average MFE of at least 2R (or TP4/TP5 hits) and sorts by MFE. |
 | `frontend/src/flagpro/dashboard/dataSource.ts` | carry | `normalizeStoredTrade`, `mfeR`, `mfeTimeMs` | Preserves MFE R and timestamp (alongside TP5/TP6 targets and times) when loading saved backtest runs. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | show | `avgMfeR`, `maxMfeR` | Shows average and max MFE in R on zone cards and the big-mover section. |
-| `frontend/src/flagpro/dashboard/DashboardKingsTab.tsx` | show, use | `avgMfeR`, `maxMfeR` | Kings table column with sort by average MFE and max MFE badge. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `DashboardMonitoringTabs`, `mfeR` | Journal table column and sort key per trade MFE in R, fallback to TP level in R. |
 | `frontend/src/flagpro/dashboard/EquityCurveCanvas.tsx` | show | `tradeMaeR`, `tradeMaeMoney` | Hover tooltip shows the trade's MAE in money and R, coloured by 0.7R. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute | `buildNodeTypeTable`, `avgMfeR`, `maxMfeR`, `sumMfeR` | Per zone: mean and max of per-trade MFE in R over all trades (null when none), rounded to 2 decimals. |

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computePortfolioSimulation,
   DashboardMoneyConfig,
   EvaluatedMoneyTrade,
   EXIT_STRATEGY_MODELS,
@@ -8,11 +9,13 @@ import {
   analyzeBacktestRun,
   countOptimizerCombinations,
   describeAppliedProfile,
+  extractStrategyCategories,
   extractTopStrategies,
   MARKET_SESSION_PRESETS,
   OptimizerDebug,
   OptimizerProfile,
 } from '../dashboard/backtestAnalyzer';
+import { DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
 import {
   SimulatedTradeSetup,
   SingleSlModeOutcome,
@@ -171,10 +174,10 @@ describe('smartOptimizer — deterministic multi-dimensional grid top-20 extract
     expect(r1).toEqual(r2);
   });
 
-  it('discovers fixed_pips + fixed_1r + london_ny when only that combination is profitable', () => {
+  it('discovers fixed_pips + scale_50_tp1_50_tp2 + london_ny when only that combination is profitable', () => {
     const setups: SimulatedTradeSetup[] = [];
     // 30 days of trades:
-    // - Inside london_ny (10:00 & 18:00 UTC): fixed_pips hits TP1 then reverses to SL (fixed_1r wins +1R), others stop out (-1R).
+    // - Inside london_ny (10:00 & 18:00 UTC): fixed_pips reaches TP2 (so scale_50_tp1_50_tp2 earns +1.5R and runner models reaching TP6 stop at BE on TP1 with +0.50R/+0.25R).
     // - Inside no_rollover but outside london_ny (05:00 UTC) and outside no_rollover (01:00 UTC): ALL SL modes lose (-1R).
     for (let day = 0; day < 30; day++) {
       for (const hr of [10, 18]) {
@@ -186,10 +189,13 @@ describe('smartOptimizer — deterministic multi-dimensional grid top-20 extract
             nodeTypeKey: 'M5 Origin(H4) BU',
             entryTimeMs: londonEntry,
             slModes: {
-              fixed_pips: makeSlMode('fixed_pips', 1, true, londonEntry + 300_000, 20, 0.1, {
+              fixed_pips: makeSlMode('fixed_pips', 2, true, londonEntry + 300_000, 20, 0.1, {
                 standardR: -1,
                 stoppedOut: true,
-                scaleOutAvgR: 0.25,
+                scaleOutHitTP: 2,
+                scaleOutAvgR: 0.75,
+                beOnlyHitTP: 2,
+                beOnlyClosed: true,
               }),
               atr_buffer: makeSlMode('atr_buffer', 0, true, londonEntry + 300_000, 20, 1),
               pure_atr: makeSlMode('pure_atr', 0, true, londonEntry + 300_000, 20, 1),
@@ -227,7 +233,7 @@ describe('smartOptimizer — deterministic multi-dimensional grid top-20 extract
 
     expect(top.length).toBeGreaterThan(0);
     expect(top[0].slMode).toBe('fixed_pips');
-    expect(top[0].exitModel).toBe('fixed_1r');
+    expect(top[0].exitModel).toBe('scale_25_tp1_75_tp2');
     expect(top[0].sessionId).toBe('london_ny');
   });
 
@@ -300,7 +306,6 @@ describe('smartOptimizer — deterministic multi-dimensional grid top-20 extract
       STOP_LOSS_MODES_ORDER.length *
       EXIT_STRATEGY_MODELS.length *
       MARKET_SESSION_PRESETS.length *
-      3 *
       4;
 
     expect(countOptimizerCombinations(sample, true)).toBe(perTfMask * ((1 << 4) - 1));
@@ -778,8 +783,8 @@ describe('smartOptimizer — O-07 applied-profile text', () => {
     expect(text).toContain('نیمه TP1 نیمه TP2');
     expect(text).toContain('لندن و نیویورک');
     expect(text).toContain('BUY');
-    expect(text).toContain('سود خالص قبل: $80.25');
-    expect(text).toContain('بعد: $120.50');
+    expect(text).toContain('سود خالص قبل: $80');
+    expect(text).toContain('بعد: $121');
     expect(text).not.toContain('جلوگیری');
   });
 
@@ -787,5 +792,136 @@ describe('smartOptimizer — O-07 applied-profile text', () => {
     const text = describeAppliedProfile({ profile, applied: false, totalZones: 9, netBefore: 80.25 });
     expect(text).toContain('اعمال نشد');
     expect(text).not.toContain('اعمال شد');
+  });
+});
+
+describe('minStopPips — dashboard portfolio simulation & grid optimizer filter', () => {
+  it('filters setups with riskPips below minStopPips in computePortfolioSimulation and extractTopStrategies', () => {
+    const baseMs = Date.UTC(2026, 6, 1, 9, 0, 0);
+    const makeAllSl = (riskPips: number, hitTP: number, entryMs: number): Record<StopLossMode, SingleSlModeOutcome> => ({
+      fixed_pips: makeSlMode('fixed_pips', hitTP, true, entryMs + 120_000, riskPips, 0.1),
+      atr_buffer: makeSlMode('atr_buffer', hitTP, true, entryMs + 120_000, riskPips, 0.1),
+      pure_atr: makeSlMode('pure_atr', hitTP, true, entryMs + 120_000, riskPips, 0.1),
+      box_percent: makeSlMode('box_percent', hitTP, true, entryMs + 120_000, riskPips, 0.1),
+    });
+
+    // 4 tiny-SL setups (< 2.2 pips) + 4 normal-SL setups (>= 2.2 pips) across consecutive weeks
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 4; i++) {
+      const entryMs = baseMs + i * 7 * 86_400_000;
+      setups.push(
+        makeSetup({
+          id: `tiny_${i}`,
+          entryTimeMs: entryMs,
+          slModes: makeAllSl(1.4, 3, entryMs),
+        })
+      );
+      setups.push(
+        makeSetup({
+          id: `valid_${i}`,
+          entryTimeMs: entryMs + 3_600_000,
+          slModes: makeAllSl(5.0, 2, entryMs + 3_600_000),
+        })
+      );
+    }
+
+    const unfiltered = computePortfolioSimulation(setups, { ...BASE_MONEY_CFG, minStopPips: 0 });
+    expect(unfiltered.evaluatedTrades).toHaveLength(8);
+
+    const filtered = computePortfolioSimulation(setups, { ...BASE_MONEY_CFG, minStopPips: 2.2 });
+    expect(filtered.evaluatedTrades).toHaveLength(4);
+    expect(filtered.evaluatedTrades.every((t) => t.setup.id.startsWith('valid_'))).toBe(true);
+
+    const profiles = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: { ...BASE_MONEY_CFG, minStopPips: 2.2 },
+      excludeH4AndAbove: true,
+      minSample: 2,
+      topN: 5,
+    });
+    expect(profiles.length).toBeGreaterThan(0);
+    expect(profiles.every((p) => p.trades <= 4)).toBe(true);
+  });
+});
+
+describe('lockedSlMode & lockedExitModel optimizer constraints', () => {
+  it('restricts extractStrategyCategories and countOptimizerCombinations when user locks SL/Exit model', () => {
+    const baseMs = Date.UTC(2026, 6, 1, 9, 0, 0);
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 16; i++) {
+      const entry = baseMs + i * 7 * 86_400_000;
+      const win = i % 4 !== 0;
+      const slModes: Record<StopLossMode, SingleSlModeOutcome> = {
+        fixed_pips: makeSlMode('fixed_pips', win ? 4 : 0, true, entry + 120_000, 10, 0.1),
+        atr_buffer: makeSlMode('atr_buffer', win ? 3 : 0, true, entry + 120_000, 10, 0.1),
+        pure_atr: makeSlMode('pure_atr', win ? 2 : 0, true, entry + 120_000, 10, 0.1),
+        box_percent: makeSlMode('box_percent', win ? 2 : 0, true, entry + 120_000, 10, 0.1),
+      };
+      setups.push(makeSetup({ id: `lk_${i}`, entryTimeMs: entry, slModes }));
+    }
+
+    const freeCount = countOptimizerCombinations(setups, true);
+    const lockedCount = countOptimizerCombinations(setups, true, {
+      lockedSlMode: 'pure_atr',
+      lockedExitModel: 'scale_50_tp1_50_tp2',
+    });
+    expect(lockedCount).toBeLessThan(freeCount);
+    expect(lockedCount * STOP_LOSS_MODES_ORDER.length * EXIT_STRATEGY_MODELS.length).toBe(freeCount);
+
+    const cats = extractStrategyCategories({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+      riskThresholds: DEFAULT_RISK_THRESHOLDS,
+      lockedSlMode: 'pure_atr',
+      lockedExitModel: 'scale_50_tp1_50_tp2',
+    });
+    const allProfiles = [...cats.low, ...cats.medium, ...cats.high, ...cats.topProfit];
+    expect(allProfiles.length).toBeGreaterThan(0);
+    expect(allProfiles.every((p) => p.slMode === 'pure_atr' && p.exitModel === 'scale_50_tp1_50_tp2')).toBe(true);
+  });
+
+  it('prunes fixed & BE-only exit models from EXIT_STRATEGY_MODELS and disables BUY/SELL-only optimizer splits', () => {
+    expect(EXIT_STRATEGY_MODELS).toHaveLength(9);
+    for (const m of EXIT_STRATEGY_MODELS) {
+      expect(m.model.startsWith('fixed_')).toBe(false);
+      expect(m.model.startsWith('be_tp1_full_')).toBe(false);
+    }
+
+    const baseMs = Date.UTC(2026, 6, 1, 9, 0, 0);
+    const setups: SimulatedTradeSetup[] = [];
+    for (let i = 0; i < 20; i++) {
+      const entry = baseMs + i * 7 * 86_400_000;
+      const isBuy = i % 2 === 0;
+      const slModes: Record<StopLossMode, SingleSlModeOutcome> = {
+        fixed_pips: makeSlMode('fixed_pips', isBuy ? 2 : 0, true, entry + 120_000, 10, 0.1),
+        atr_buffer: makeSlMode('atr_buffer', isBuy ? 2 : 0, true, entry + 120_000, 10, 0.1),
+        pure_atr: makeSlMode('pure_atr', isBuy ? 2 : 0, true, entry + 120_000, 10, 0.1),
+        box_percent: makeSlMode('box_percent', isBuy ? 2 : 0, true, entry + 120_000, 10, 0.1),
+      };
+      // Identical nodeTypeKey across both sides so only a side split could isolate BUY vs SELL
+      setups.push(
+        makeSetup({
+          id: `noside_${i}`,
+          nodeTypeKey: 'M5 Flag',
+          isBuy,
+          entryTimeMs: entry,
+          slModes,
+        })
+      );
+    }
+
+    const debug: OptimizerDebug = {};
+    const profiles = extractTopStrategies({
+      rawSetups: setups,
+      moneyCfg: BASE_MONEY_CFG,
+      excludeH4AndAbove: true,
+      minSample: 3,
+      debug,
+    });
+    expect(profiles.every((p) => p.side === 'ALL')).toBe(true);
+    expect(profiles.every((p) => !p.exitModel.startsWith('fixed_') && !p.exitModel.startsWith('be_tp1_full_'))).toBe(true);
+    expect(debug.stage2Candidates?.every((c) => c.side === 'ALL')).toBe(true);
   });
 });

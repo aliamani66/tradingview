@@ -120,6 +120,27 @@ class BacktestStore:
             ).fetchall()
         return [r[0] for r in result]
 
+    def inventory(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT symbol, MIN(timestamp), MAX(timestamp), COUNT(*)
+                FROM bt_candles_m1
+                GROUP BY symbol
+                ORDER BY symbol ASC
+                """
+            ).fetchall()
+        return [
+            {
+                "symbol": str(sym),
+                "first_ms": int(first),
+                "last_ms": int(last),
+                "bars": int(bars),
+            }
+            for sym, first, last, bars in rows
+            if bars and int(bars) > 0
+        ]
+
     def delete_symbol(self, symbol: str) -> int:
         with self._lock:
             n = self.conn.execute(

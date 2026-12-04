@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import { Chart } from 'klinecharts';
-import { X, Crosshair, Crown } from 'lucide-react';
+import { X, Crosshair, Crown, ChevronLeft, ChevronRight, Eye } from 'lucide-react';
 import { sliceCandlesAtReplayTime } from '../../services/replayEngine';
 import { useChartStore } from '../../store/useChartStore';
 import { Candle, LiveTick, ReplayState, SymbolInfo, Timeframe } from '../../types/chart';
@@ -29,7 +29,7 @@ import {
   getFlagProHitBoxAtPoint,
   setFlagProPaneRenderPayload,
 } from './flagProCanvasLayer';
-import { inspectWindowFor, replayStartMs } from './inspectTrade';
+import { inspectWindowFor, journalInspectSpanFor, replayStartMs } from './inspectTrade';
 import { tradesToInspectForBox } from '../engine/zoneLock';
 
 interface UseFlagProChartMountParams {
@@ -172,6 +172,8 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         : rawSeries;
 
     const focusedId = useFlagProStore.getState().focusedBoxId;
+    const curInspectedTrade = useFlagProStore.getState().inspectedTrade;
+    const curInspectedTrades = useFlagProStore.getState().inspectedTrades;
 
     if (!inp.settings.enabled || effectiveCandles.length < 5) {
       const empty = emptyFlagProSnapshot(inp.symbol, inp.timeframe, inp.settings);
@@ -180,6 +182,12 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         settings: inp.settings,
         focusedBoxId: focusedId,
         digits: inp.digits,
+        inspectedTrade: curInspectedTrade,
+        inspectedTrades: curInspectedTrades,
+        replayTimeMs:
+          inp.replay?.isActive && !inp.replay.isSelectingCut && inp.replay.replayTimeMs > 0
+            ? inp.replay.replayTimeMs
+            : undefined,
       });
       useFlagProStore.getState().setPaneSnapshot(inp.paneId, empty);
       if (showSpinner) {
@@ -271,6 +279,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
           focusedBoxId: curFocusId,
           digits: latestInp.digits,
           inspectedTrade: useFlagProStore.getState().inspectedTrade,
+          inspectedTrades: useFlagProStore.getState().inspectedTrades,
           replayTimeMs: activeReplayTimeMs,
         });
         const store = useFlagProStore.getState();
@@ -409,10 +418,18 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
   useEffect(() => {
     let prevFocus = useFlagProStore.getState().focusedBoxId;
     let prevInspected = useFlagProStore.getState().inspectedTrade;
+    let prevInspectedTrades = useFlagProStore.getState().inspectedTrades;
     const unsub = useFlagProStore.subscribe((st) => {
-      if (st.focusedBoxId === prevFocus && st.inspectedTrade === prevInspected) return;
+      if (
+        st.focusedBoxId === prevFocus &&
+        st.inspectedTrade === prevInspected &&
+        st.inspectedTrades === prevInspectedTrades
+      ) {
+        return;
+      }
       prevFocus = st.focusedBoxId;
       prevInspected = st.inspectedTrade;
+      prevInspectedTrades = st.inspectedTrades;
 
       const inp = latestInputsRef.current;
       const snap = st.snapshotsByPane[inp.paneId] ?? null;
@@ -426,12 +443,14 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         focusedBoxId: st.focusedBoxId,
         digits: inp.digits,
         inspectedTrade: st.inspectedTrade,
+        inspectedTrades: st.inspectedTrades,
         replayTimeMs: activeReplayTs,
       });
 
       const chart = chartRef.current;
+      const hasInspectOverlay = Boolean(st.inspectedTrade) || st.inspectedTrades.length > 0;
       if (chart) {
-        if (st.inspectedTrade && mountedOnChartInstanceRef.current !== chart) {
+        if (hasInspectOverlay && mountedOnChartInstanceRef.current !== chart) {
           try {
             chart.createIndicator(
               {
@@ -461,14 +480,15 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     return unsub;
   }, [paneId, chartRef]);
 
-  // Clear `inspectedTrade` automatically when Bar Replay exits
+  // Clear replay-inspected trade automatically when Bar Replay exits (normal mode stays active)
   const wasReplayActiveRef = useRef<boolean>(Boolean(replay?.isActive));
   useEffect(() => {
     if (paneId !== 'pane-1') return;
     const isNowActive = Boolean(replay?.isActive);
     if (wasReplayActiveRef.current && !isNowActive) {
-      if (useFlagProStore.getState().inspectedTrade) {
-        useFlagProStore.getState().setInspectedTrade(null);
+      const st = useFlagProStore.getState();
+      if (st.inspectedMode === 'replay' && (st.inspectedTrade || st.inspectedTrades.length > 0)) {
+        st.clearInspectedTrades();
       }
     }
     wasReplayActiveRef.current = isNowActive;
@@ -616,11 +636,12 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         e.preventDefault();
         useFlagProStore.getState().toggleBoxesVisible();
       } else if (e.key === 'Escape') {
-        if (useFlagProStore.getState().focusedBoxId) {
-          useFlagProStore.getState().setFocusedBoxId(null);
+        const fp = useFlagProStore.getState();
+        if (fp.focusedBoxId) {
+          fp.setFocusedBoxId(null);
         }
-        if (useFlagProStore.getState().inspectedTrade) {
-          useFlagProStore.getState().setInspectedTrade(null);
+        if (fp.inspectedTrade || fp.inspectedTrades.length > 0) {
+          fp.clearInspectedTrades();
         }
       }
     };
@@ -669,28 +690,73 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         }
       } else if (msg.type === 'inspect_backtest_trade') {
         void (async () => {
-          const { symbol: targetSymbol, trade } = msg;
+          const { symbol: targetSymbol, trade, mode } = msg;
+          const inspectMode = mode === 'normal' ? 'normal' : 'replay';
           const win = inspectWindowFor(trade);
           try {
             await backtestApi.inspectWindow(targetSymbol, win.fromMs, win.toMs);
           } catch (err) {
-            useChartStore
-              .getState()
-              .showToast(
-                'error',
-                `خطا در آماده‌سازی پنجره معامله روی چارت: ${
-                  err instanceof Error ? err.message : String(err)
-                }`
-              );
-            return;
+            if (inspectMode === 'replay') {
+              useChartStore
+                .getState()
+                .showToast(
+                  'error',
+                  `خطا در آماده‌سازی پنجره معامله روی چارت: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`
+                );
+              return;
+            }
           }
 
           const cs = useChartStore.getState();
-          if (cs.symbol !== targetSymbol) {
+          const intradayTfs = new Set(['1m', '5m', '15m', '30m', '1h']);
+          const targetTf = (trade.tf || cs.timeframe || '5m') as Timeframe;
+          const enrichedTrade = {
+            ...trade,
+            ...(msg.exitModel ? { inspectExitModel: msg.exitModel } : {}),
+            ...(msg.slMode ? { inspectSlMode: msg.slMode } : {}),
+          } as typeof trade;
+
+          if (inspectMode === 'normal') {
+            try {
+              await cs.openHistoricalWindowNormal({
+                symbol: targetSymbol || cs.symbol,
+                timeframe: targetTf,
+                centerTs: trade.entryTimeMs,
+                beforeBars: 400,
+                afterBars: 1500,
+                scrollToTs: trade.entryTimeMs,
+              });
+            } catch (err) {
+              useChartStore
+                .getState()
+                .showToast(
+                  'error',
+                  `خطا در بارگذاری کندل‌های معامله در حالت عادی: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`
+                );
+              return;
+            }
+            useFlagProStore.getState().setInspectedTrade(enrichedTrade, 'normal');
+            const chart = chartRef.current;
+            if (chart && trade.entryTimeMs > 0) {
+              requestAnimationFrame(() => {
+                try {
+                  chart.scrollToTimestamp(trade.entryTimeMs, 220);
+                } catch {}
+              });
+            }
+            useChartStore
+              .getState()
+              .showToast('info', `نمایش عادی معامله «${trade.nodeName || trade.nodeTypeKey}» روی چارت فعال شد.`);
+            return;
+          }
+
+          if (targetSymbol && cs.symbol !== targetSymbol) {
             cs.setSymbol(targetSymbol);
           }
-          const intradayTfs = new Set(['1m', '5m', '15m', '30m', '1h']);
-          const targetTf = (trade.tf || '5m') as Timeframe;
           if (intradayTfs.has(targetTf)) {
             if (useChartStore.getState().timeframe !== targetTf) {
               useChartStore.setState({ timeframe: targetTf });
@@ -704,11 +770,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
             useChartStore.getState().setTimeframe(targetTf);
             await useChartStore.getState().reloadReplayForTimeframe(targetTf);
           }
-          useFlagProStore.getState().setInspectedTrade({
-            ...trade,
-            ...(msg.exitModel ? { inspectExitModel: msg.exitModel } : {}),
-            ...(msg.slMode ? { inspectSlMode: msg.slMode } : {}),
-          } as typeof trade);
+          useFlagProStore.getState().setInspectedTrade(enrichedTrade, 'replay');
 
           const chart = chartRef.current;
           if (chart && trade.entryTimeMs > 0) {
@@ -721,6 +783,66 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
           useChartStore
             .getState()
             .showToast('info', `بازبینی معامله «${trade.nodeName || trade.nodeTypeKey}» در حالت ریپلی فعال شد.`);
+        })();
+      } else if (msg.type === 'show_journal_trades_on_chart') {
+        void (async () => {
+          const sorted = [...(msg.trades || [])].sort(
+            (a, b) => a.entryTimeMs - b.entryTimeMs
+          );
+          const span = journalInspectSpanFor(sorted);
+          if (!span) return;
+
+          const cs = useChartStore.getState();
+          const targetSymbol = msg.symbol || cs.symbol;
+          try {
+            await backtestApi.inspectWindow(targetSymbol, span.fromMs, span.toMs);
+          } catch {}
+
+          const loaded = cs.candles;
+          const firstLoaded = loaded[0]?.timestamp ?? 0;
+          const lastLoaded = loaded[loaded.length - 1]?.timestamp ?? 0;
+          const alreadyCoversWindow =
+            !cs.replay.isActive &&
+            cs.symbol === targetSymbol &&
+            loaded.length > 0 &&
+            span.minEntryMs >= firstLoaded &&
+            span.focusEntryTimeMs <= lastLoaded;
+
+          if (!alreadyCoversWindow) {
+            try {
+              await cs.openHistoricalWindowNormal({
+                symbol: targetSymbol,
+                timeframe: cs.timeframe,
+                centerTs: span.anchorTimeMs,
+                beforeBars: 3000,
+                afterBars: 5000,
+                scrollToTs: span.focusEntryTimeMs,
+              });
+            } catch (err) {
+              useChartStore
+                .getState()
+                .showToast(
+                  'error',
+                  `خطا در بارگذاری کندل‌های معاملات ژورنال: ${
+                    err instanceof Error ? err.message : String(err)
+                  }`
+                );
+              return;
+            }
+          }
+
+          useFlagProStore.getState().setInspectedTrades(sorted, 'normal', sorted.length - 1);
+          const chart = chartRef.current;
+          if (chart && span.focusEntryTimeMs > 0) {
+            requestAnimationFrame(() => {
+              try {
+                chart.scrollToTimestamp(span.focusEntryTimeMs, 220);
+              } catch {}
+            });
+          }
+          useChartStore
+            .getState()
+            .showToast('success', `${sorted.length} معاملهٔ ژورنال روی چارت (حالت عادی) نمایش داده شد.`);
         })();
       }
     });
@@ -778,10 +900,42 @@ export const FlagProChartHud: React.FC<{
     (s) => s.hoveredBoxByPane[resolvedPaneId] ?? null
   );
   const storeFocusedBoxId = useFlagProStore((s) => s.focusedBoxId);
+  const inspectedTrade = useFlagProStore((s) => s.inspectedTrade);
+  const inspectedTrades = useFlagProStore((s) => s.inspectedTrades);
+  const inspectedMode = useFlagProStore((s) => s.inspectedMode);
+  const inspectedFocusIndex = useFlagProStore((s) => s.inspectedFocusIndex);
   const timeframeSettings = useFlagProStore((s) => s.settings.timeframes);
 
   const hoveredBox = propHoveredBox ?? storeHoveredBox;
   const focusedBoxId = propFocusedBoxId ?? storeFocusedBoxId;
+
+  const jumpToJournalTradeAt = useCallback((nextIdx: number) => {
+    const st = useFlagProStore.getState();
+    const list = st.inspectedTrades;
+    if (list.length === 0) return;
+    const clamped = Math.max(0, Math.min(nextIdx, list.length - 1));
+    st.setInspectedFocusIndex(clamped);
+    const target = list[clamped];
+    if (!target || target.entryTimeMs <= 0) return;
+    const cs = useChartStore.getState();
+    const bars = cs.candles;
+    const inLoaded =
+      bars.length > 0 &&
+      target.entryTimeMs >= bars[0].timestamp &&
+      target.entryTimeMs <= bars[bars.length - 1].timestamp;
+    if (inLoaded) {
+      cs.bridge.scrollToTimestamp?.(target.entryTimeMs);
+    } else {
+      void cs.openHistoricalWindowNormal({
+        symbol: cs.symbol,
+        timeframe: cs.timeframe,
+        centerTs: target.entryTimeMs,
+        beforeBars: 1500,
+        afterBars: 2500,
+        scrollToTs: target.entryTimeMs,
+      });
+    }
+  }, []);
 
   const storeFocusedBox = useFlagProStore((s) => {
     if (!focusedBoxId) return null;
@@ -798,9 +952,70 @@ export const FlagProChartHud: React.FC<{
   const focusedBox = propFocusedBox ?? storeFocusedBox;
   const passport = hoveredBox?.box.passport;
   const focusedPassport = focusedBox?.passport;
+  const showInspectBanner =
+    resolvedPaneId === 'pane-1' && (inspectedTrades.length > 0 || Boolean(inspectedTrade));
+  const currentInspectTrade =
+    inspectedTrades.length > 0
+      ? inspectedTrades[Math.min(inspectedFocusIndex, inspectedTrades.length - 1)]
+      : inspectedTrade;
 
   return (
     <>
+      {showInspectBanner && currentInspectTrade && (
+        <div
+          dir="rtl"
+          className="absolute top-2.5 left-1/2 -translate-x-1/2 z-[29] max-w-[94%] rounded-lg bg-[#131722]/95 border border-[#38bdf8]/70 px-3 py-1.5 text-[11px] text-[#d1d4dc] shadow-xl flex flex-wrap items-center gap-2.5"
+        >
+          <span className="inline-flex items-center gap-1.5 font-bold text-[#38bdf8]">
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {inspectedTrades.length > 1
+                ? `معاملات ژورنال روی چارت (${inspectedTrades.length} معامله)`
+                : inspectedMode === 'normal'
+                ? 'نمایش معامله (حالت عادی)'
+                : 'بازبینی معامله (حالت ریپلی)'}
+            </span>
+          </span>
+          <span dir="ltr" className="font-mono text-[10.5px] text-white font-semibold">
+            {currentInspectTrade.nodeName || currentInspectTrade.nodeTypeKey || currentInspectTrade.roleTag}
+          </span>
+          {inspectedTrades.length > 1 && (
+            <div className="inline-flex items-center gap-1 border-r border-[#2a2e39] pr-2">
+              <button
+                type="button"
+                disabled={inspectedFocusIndex <= 0}
+                onClick={() => jumpToJournalTradeAt(inspectedFocusIndex - 1)}
+                title="معامله قبلی"
+                className="p-0.5 rounded hover:bg-[#2a2e39] disabled:opacity-35 cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+              <span dir="ltr" className="font-mono text-[10.5px] text-[#9598a1]">
+                {inspectedFocusIndex + 1} / {inspectedTrades.length}
+              </span>
+              <button
+                type="button"
+                disabled={inspectedFocusIndex >= inspectedTrades.length - 1}
+                onClick={() => jumpToJournalTradeAt(inspectedFocusIndex + 1)}
+                title="معامله بعدی"
+                className="p-0.5 rounded hover:bg-[#2a2e39] disabled:opacity-35 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => useFlagProStore.getState().clearInspectedTrades()}
+            title="بستن نمایش معاملات (Esc)"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#2a2e39]/80 hover:bg-[#f43f5e]/20 text-[#d1d4dc] hover:text-[#fb7185] text-[10.5px] cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+            <span>بستن</span>
+          </button>
+        </div>
+      )}
+
       {focusedBoxId && (
         <div
           dir="rtl"

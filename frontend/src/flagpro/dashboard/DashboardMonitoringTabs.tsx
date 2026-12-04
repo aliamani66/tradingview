@@ -6,6 +6,8 @@ import {
   Crosshair,
   Eye,
   FileText,
+  Layers,
+  Play,
   Search,
   Shield,
   Sparkles,
@@ -22,6 +24,7 @@ import {
   PortfolioKpis,
 } from './analyticsEngine';
 import { EXIT_MODEL_SHORT_LABELS } from './nodeTypeTable';
+import { formatWholeDollar } from './dashboardFormat';
 import { sortByKey, TableSortState } from './tableSort';
 
 export interface DashboardMonitoringTabsProps {
@@ -54,7 +57,8 @@ export interface DashboardMonitoringTabsProps {
   digits: number;
   isRunSource: boolean;
   onFocusTrade: (item: EvaluatedMoneyTrade) => void;
-  onInspectTrade: (item: EvaluatedMoneyTrade) => void;
+  onInspectTrade: (item: EvaluatedMoneyTrade, mode?: 'replay' | 'normal') => void;
+  onShowAllJournalTrades?: (items: EvaluatedMoneyTrade[]) => void;
 }
 
 export function resolveTradeDisplayTitle(setup: SimulatedTradeSetup): string {
@@ -105,6 +109,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
   isRunSource,
   onFocusTrade,
   onInspectTrade,
+  onShowAllJournalTrades,
 }) => {
   const weeklyStats = useMemo(() => {
     const trades = weeklyTrades ?? [];
@@ -145,44 +150,44 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
   if (activeTab === 'weekly') {
     return (
       <div className="fp-card p-4 space-y-3">
-        <h2 className="text-[14.5px] font-bold text-sky-400 flex items-center gap-2">
+        <h2 className="text-[14.5px] font-bold fp-accent flex items-center gap-2">
           <Calendar className="w-4 h-4 shrink-0" />
           <span>کارنامه عملکرد هفته به هفته</span>
         </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-          <div className="p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
-            <div className="text-[10.5px] text-slate-400">هفته‌های فعال</div>
-            <div dir="ltr" className="fp-num text-[14px] font-extrabold text-white">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+          <div className="fp-kpi-tile p-3">
+            <div className="text-[10.5px] fp-muted">هفته‌های فعال</div>
+            <div dir="ltr" className="fp-num text-[15px] font-extrabold fp-text mt-0.5">
               {weeklyStats.activeWeeks}
               {weeklyStats.totalWeeks > 0 ? ` / ${weeklyStats.totalWeeks}` : ''}
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
-            <div className="text-[10.5px] text-slate-400">هفته‌های سودده</div>
-            <div dir="ltr" className="fp-num text-[14px] font-extrabold text-emerald-400">
+          <div className="fp-kpi-tile p-3">
+            <div className="text-[10.5px] fp-muted">هفته‌های سودده</div>
+            <div dir="ltr" className="fp-num text-[15px] font-extrabold fp-profit mt-0.5">
               {weeklyStats.profitableWeeks} ({weeklyStats.profitableWeeksPct ?? 0}%)
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
-            <div className="text-[10.5px] text-slate-400">بهترین هفته</div>
+          <div className="fp-kpi-tile p-3">
+            <div className="text-[10.5px] fp-muted">بهترین هفته</div>
             <div
               dir="ltr"
-              className={`fp-num text-[14px] font-extrabold ${
-                bestWeekMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              className={`fp-num text-[15px] font-extrabold mt-0.5 ${
+                bestWeekMoney >= 0 ? 'fp-profit' : 'fp-loss'
               }`}
             >
-              {bestWeekMoney >= 0 ? '+' : '-'}${Math.abs(bestWeekMoney).toFixed(2)}
+              {formatWholeDollar(bestWeekMoney, { signed: true })}
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
-            <div className="text-[10.5px] text-slate-400">بدترین هفته</div>
+          <div className="fp-kpi-tile p-3">
+            <div className="text-[10.5px] fp-muted">بدترین هفته</div>
             <div
               dir="ltr"
-              className={`fp-num text-[14px] font-extrabold ${
-                weeklyStats.worstWeekMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              className={`fp-num text-[15px] font-extrabold mt-0.5 ${
+                weeklyStats.worstWeekMoney >= 0 ? 'fp-profit' : 'fp-loss'
               }`}
             >
-              {weeklyStats.worstWeekMoney >= 0 ? '+' : '-'}${Math.abs(weeklyStats.worstWeekMoney).toFixed(2)}
+              {formatWholeDollar(weeklyStats.worstWeekMoney, { signed: true })}
             </div>
           </div>
         </div>
@@ -190,25 +195,25 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
           <table className="fp-table">
             <thead>
               <tr>
-                <th onClick={() => onToggleSort('weekly', 'periodKey')} className="text-right cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSort('weekly', 'periodKey')} className="text-right cursor-pointer hover:text-[var(--fp-text)]">
                   بازه هفتگی{sortArrow('weekly', 'periodKey')}
                 </th>
-                <th onClick={() => onToggleSort('weekly', 'trades')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSort('weekly', 'trades')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   معاملات{sortArrow('weekly', 'trades')}
                 </th>
-                <th onClick={() => onToggleSort('weekly', 'wins')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSort('weekly', 'wins')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   برد / باخت{sortArrow('weekly', 'wins')}
                 </th>
-                <th onClick={() => onToggleSort('weekly', 'winRate')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSort('weekly', 'winRate')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   وین‌ریت{sortArrow('weekly', 'winRate')}
                 </th>
-                <th onClick={() => onToggleSort('weekly', 'profitFactor')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSort('weekly', 'profitFactor')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   پرافیت فاکتور{sortArrow('weekly', 'profitFactor')}
                 </th>
-                <th onClick={() => onToggleSort('weekly', 'netR')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSort('weekly', 'netR')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   مجموع R{sortArrow('weekly', 'netR')}
                 </th>
-                <th onClick={() => onToggleSort('weekly', 'netMoney')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSort('weekly', 'netMoney')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   سود هفتگی ($){sortArrow('weekly', 'netMoney')}
                 </th>
               </tr>
@@ -216,34 +221,34 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
             <tbody>
               {sortByKey(byWeek, weeklySort, (w, k) => (w as unknown as Record<string, string | number>)[k]).map((w) => (
                 <tr key={w.periodKey}>
-                  <td className="font-bold text-white">{w.label}</td>
-                  <td dir="ltr" className="text-center fp-num">
+                  <td className="font-bold fp-text">{w.label}</td>
+                  <td dir="ltr" className="text-center fp-num fp-text">
                     {w.trades}
                     {w.openTrades > 0 && (
-                      <span className="text-amber-300 text-[10px] font-normal" title="معاملات باز؛ در تعداد و نسبت‌ها شمرده نمی‌شوند">
+                      <span className="fp-warn text-[10px] font-normal" title="معاملات باز؛ در تعداد و نسبت‌ها شمرده نمی‌شوند">
                         {' '}+{w.openTrades} باز
                       </span>
                     )}
                   </td>
-                  <td dir="ltr" className="text-center fp-num text-slate-300">
+                  <td dir="ltr" className="text-center fp-num fp-text-secondary">
                     {w.wins}W / {w.losses}L
                   </td>
-                  <td dir="ltr" className="text-center fp-num font-bold text-emerald-400">
+                  <td dir="ltr" className="text-center fp-num font-bold fp-profit">
                     {w.winRate}%
                   </td>
-                  <td dir="ltr" className="text-center fp-num text-sky-400">
+                  <td dir="ltr" className="text-center fp-num fp-accent">
                     {w.profitFactor}
                   </td>
-                  <td dir="ltr" className="text-center fp-num font-bold text-amber-300">
+                  <td dir="ltr" className="text-center fp-num font-bold fp-warn">
                     {w.netR}R
                   </td>
                   <td
                     dir="ltr"
                     className={`text-center fp-num font-extrabold ${
-                      w.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      w.netMoney >= 0 ? 'fp-profit' : 'fp-loss'
                     }`}
                   >
-                    {w.netMoney >= 0 ? '+' : ''}${w.netMoney}
+                    {formatWholeDollar(w.netMoney, { signed: true })}
                   </td>
                 </tr>
               ))}
@@ -259,11 +264,11 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
       <div className="fp-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-[14.5px] font-bold text-indigo-300 flex items-center gap-2">
+            <h2 className="text-[14.5px] font-bold fp-violet flex items-center gap-2">
               <Shield className="w-4 h-4 shrink-0" />
               <span>فیلترهای هوشمند ضد استاپ (قابل اعمال روی کل داشبورد و تحلیلگر)</span>
             </h2>
-            <p className="text-[11.5px] text-slate-400 mt-0.5">
+            <p className="text-[11.5px] fp-muted mt-0.5">
               با فعال‌سازی هر فیلتر، معاملات تله آن فوراً از نمودار اکوئیتی، تحلیلگر هوشمند و تمام منوهای داشبورد حذف می‌شوند.
             </p>
           </div>
@@ -276,7 +281,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                   .map((f) => f.id as AntiSlFilterId);
                 onEnableProfitableFilters(profitableIds);
               }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+              className="fp-btn-profit flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>فعال‌سازی خودکار فیلترهای سودآور</span>
@@ -285,7 +290,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
               <button
                 type="button"
                 onClick={() => onUpdateAntiSlFilters(new Set())}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+                className="fp-btn-secondary px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
               >
                 خاموش کردن همه ({enabledAntiSlFilters.size})
               </button>
@@ -310,41 +315,42 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
               {filterAudit.map((f) => {
                 const isOn = enabledAntiSlFilters.has(f.id as AntiSlFilterId);
                 return (
-                  <tr key={f.id} className={isOn ? 'bg-indigo-950/35' : ''}>
+                  <tr
+                    key={f.id}
+                    style={isOn ? { backgroundColor: 'var(--fp-table-selected)' } : undefined}
+                  >
                     <td className="text-center">
                       <button
                         type="button"
                         onClick={() => onToggleAntiSlFilter(f.id as AntiSlFilterId)}
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
-                          isOn
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          isOn ? 'fp-btn-profit' : 'fp-btn-secondary fp-muted'
                         }`}
                       >
                         {isOn && <CheckCircle2 className="w-3 h-3" />}
                         <span>{isOn ? 'فعال' : 'غیرفعال'}</span>
                       </button>
                     </td>
-                    <td className="font-bold text-white">{f.title}</td>
-                    <td dir="ltr" className="text-center fp-num">
+                    <td className="font-bold fp-text">{f.title}</td>
+                    <td dir="ltr" className="text-center fp-num fp-text">
                       {f.removedCount}
                     </td>
-                    <td dir="ltr" className="text-center fp-num text-emerald-400 font-bold">
+                    <td dir="ltr" className="text-center fp-num fp-profit font-bold">
                       {f.savedStops}
                     </td>
-                    <td dir="ltr" className="text-center fp-num text-amber-300">
+                    <td dir="ltr" className="text-center fp-num fp-warn">
                       {f.missedWins}
                     </td>
-                    <td dir="ltr" className="text-center fp-num font-bold text-sky-400">
+                    <td dir="ltr" className="text-center fp-num font-bold fp-accent">
                       {f.precisionPct}%
                     </td>
                     <td
                       dir="ltr"
                       className={`text-center fp-num font-extrabold ${
-                        f.moneySavedImpact >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        f.moneySavedImpact >= 0 ? 'fp-profit' : 'fp-loss'
                       }`}
                     >
-                      {f.moneySavedImpact >= 0 ? '+' : ''}${f.moneySavedImpact}
+                      {formatWholeDollar(f.moneySavedImpact, { signed: true })}
                     </td>
                   </tr>
                 );
@@ -359,35 +365,38 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
   if (activeTab === 'loss_intel') {
     return (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="fp-card p-4 space-y-2.5 border-r-2 border-r-rose-500">
-          <h3 className="text-[14px] font-bold text-rose-400 flex items-center gap-2">
+        <div
+          style={{ borderRightColor: 'var(--fp-loss)' }}
+          className="fp-card p-4 space-y-2.5 border-r-2"
+        >
+          <h3 className="text-[14px] font-bold fp-loss flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>زنجیره استاپ‌ها و ریسک توالی باخت</span>
           </h3>
-          <div className="text-[12px] text-slate-300 space-y-2 pt-1">
-            <div className="flex justify-between p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+          <div className="text-[12px] fp-text-secondary space-y-2 pt-1">
+            <div className="fp-well flex justify-between p-2.5 rounded-lg">
               <span>بیشترین باخت متوالی (Max Loss Streak):</span>
-              <b dir="ltr" className="fp-num text-rose-400">
+              <b dir="ltr" className="fp-num fp-loss">
                 {kpis.maxConsecLosses} ترید
               </b>
             </div>
-            <div className="flex justify-between p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+            <div className="fp-well flex justify-between p-2.5 rounded-lg">
               <span>بیشترین برد متوالی (Max Win Streak):</span>
-              <b dir="ltr" className="fp-num text-emerald-400">
+              <b dir="ltr" className="fp-num fp-profit">
                 {kpis.maxConsecWins} ترید
               </b>
             </div>
-            <div className="flex justify-between p-2.5 rounded-lg bg-[#060911] border border-slate-800/80">
+            <div className="fp-well flex justify-between p-2.5 rounded-lg">
               <span>مجموع ضرر ناخالص استاپ‌ها:</span>
-              <b dir="ltr" className="fp-num text-rose-400">
-                -${kpis.grossLoss}
+              <b dir="ltr" className="fp-num fp-loss">
+                -{formatWholeDollar(kpis.grossLoss)}
               </b>
             </div>
           </div>
         </div>
 
         <div className="lg:col-span-2 fp-card p-4 space-y-2.5">
-          <h3 className="text-[14px] font-bold text-amber-300 flex items-center gap-2">
+          <h3 className="text-[14px] font-bold fp-warn flex items-center gap-2">
             <Search className="w-4 h-4 shrink-0" />
             <span>پرضررترین ساختارها (کاندیداهای حذف)</span>
           </h3>
@@ -408,22 +417,22 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                   .slice(0, 8)
                   .map((r) => (
                     <tr key={r.key}>
-                      <td dir="ltr" className="text-right fp-num font-bold text-white">
+                      <td dir="ltr" className="text-right fp-num font-bold fp-text">
                         {r.key}
                       </td>
-                      <td dir="ltr" className="text-center fp-num text-rose-400 font-bold">
+                      <td dir="ltr" className="text-center fp-num fp-loss font-bold">
                         {r.losses}
                       </td>
-                      <td dir="ltr" className="text-center fp-num">
+                      <td dir="ltr" className="text-center fp-num fp-text">
                         {r.winRate}%
                       </td>
                       <td
                         dir="ltr"
                         className={`text-center fp-num font-bold ${
-                          r.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          r.netMoney >= 0 ? 'fp-profit' : 'fp-loss'
                         }`}
                       >
-                        ${r.netMoney}
+                        {formatWholeDollar(r.netMoney)}
                       </td>
                     </tr>
                   ))}
@@ -438,12 +447,24 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
   return (
     <div className="fp-card p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[14.5px] font-bold text-[#38bdf8] flex items-center gap-2">
+        <h2 className="text-[14.5px] font-bold fp-accent flex items-center gap-2">
           <FileText className="w-4 h-4 shrink-0" />
           <span>ژورنال جامع معاملات (<span className="fp-num">{filteredJournal.length}</span> ردیف)</span>
         </h2>
 
         <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+          {onShowAllJournalTrades && (
+            <button
+              type="button"
+              disabled={filteredJournal.length === 0}
+              onClick={() => onShowAllJournalTrades(filteredJournal)}
+              title="انتقال به تب چارت و نمایش هم‌زمان همه معاملات فیلترشدهٔ ژورنال در حالت عادی (بدون ریپلی)"
+              className="fp-btn-profit px-2.5 py-1 rounded inline-flex items-center gap-1.5 font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>نمایش همه روی چارت (<span className="fp-num">{filteredJournal.length}</span>)</span>
+            </button>
+          )}
           <input
             type="text"
             value={journalSearch}
@@ -499,31 +520,31 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
           <thead>
             <tr>
               <th className="text-center">#</th>
-              <th onClick={() => onToggleSort('journal', 'entryTimeMs')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => onToggleSort('journal', 'entryTimeMs')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 زمان ورود (UTC){sortArrow('journal', 'entryTimeMs')}
               </th>
-              <th onClick={() => onToggleSort('journal', 'tfTag')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => onToggleSort('journal', 'tfTag')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 تایم{sortArrow('journal', 'tfTag')}
               </th>
-              <th onClick={() => onToggleSort('journal', 'nodeName')} className="text-right cursor-pointer hover:text-white">
+              <th onClick={() => onToggleSort('journal', 'nodeName')} className="text-right cursor-pointer hover:text-[var(--fp-text)]">
                 نام و شناسنامه / زنجیره گره{sortArrow('journal', 'nodeName')}
               </th>
-              <th onClick={() => onToggleSort('journal', 'isBuy')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => onToggleSort('journal', 'isBuy')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 جهت{sortArrow('journal', 'isBuy')}
               </th>
-              <th onClick={() => onToggleSort('journal', 'entryPrice')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => onToggleSort('journal', 'entryPrice')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 ورود / SL{sortArrow('journal', 'entryPrice')}
               </th>
-              <th onClick={() => onToggleSort('journal', 'riskPips')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => onToggleSort('journal', 'riskPips')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 ریسک (پیپ){sortArrow('journal', 'riskPips')}
               </th>
-              <th onClick={() => onToggleSort('journal', 'effectiveR')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => onToggleSort('journal', 'effectiveR')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 نتیجه{sortArrow('journal', 'effectiveR')}
               </th>
-              <th onClick={() => onToggleSort('journal', 'mfeR')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => onToggleSort('journal', 'mfeR')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 حداکثر حرکت (MFE / TP){sortArrow('journal', 'mfeR')}
               </th>
-              <th onClick={() => onToggleSort('journal', 'netMoney')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => onToggleSort('journal', 'netMoney')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 سود خالص{sortArrow('journal', 'netMoney')}
               </th>
               <th className="text-center">چارت</th>
@@ -553,51 +574,51 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
               const rDisplay = row.resolvedR ?? row.effectiveR;
               return (
               <tr key={row.setup.id}>
-                <td dir="ltr" className="text-center fp-num text-slate-400">
+                <td dir="ltr" className="text-center fp-num fp-muted">
                   {idx + 1}
                 </td>
-                <td dir="ltr" className="text-center fp-num text-slate-300">
+                <td dir="ltr" className="text-center fp-num fp-text-secondary">
                   {new Date(row.setup.entryTimeMs).toISOString().replace('T', ' ').slice(0, 16)}
                 </td>
-                <td dir="ltr" className="text-center fp-num font-bold text-[#38bdf8]">
+                <td dir="ltr" className="text-center fp-num font-bold fp-accent">
                   {row.setup.tfTag}
                 </td>
                 <td className="text-right space-y-0.5 max-w-[360px]">
                   <div className="flex flex-wrap items-center gap-1">
-                    <span dir="ltr" className="font-bold text-white">
+                    <span dir="ltr" className="font-bold fp-text">
                       {resolveTradeDisplayTitle(row.setup)}
                     </span>
                     {row.matchedRuleLabel && (
-                      <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 text-[10px] font-bold">
+                      <span className="fp-badge fp-badge-violet text-[10px]">
                         {row.matchedRuleLabel}
                       </span>
                     )}
                     {row.appliedSlMode && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[10px] font-bold">
+                      <span className="fp-badge fp-badge-warn text-[10px]">
                         {SL_MODE_SHORT_LABELS_FA[row.appliedSlMode]}
                       </span>
                     )}
                     {row.appliedExitModel && (
-                      <span dir="ltr" className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-[10px] font-bold fp-num">
+                      <span dir="ltr" className="fp-badge fp-badge-accent text-[10px] fp-num">
                         {EXIT_MODEL_SHORT_LABELS[row.appliedExitModel] ?? row.appliedExitModel}
                       </span>
                     )}
                   </div>
                   {row.setup.passport && (
                     <>
-                      <div className="text-[10.5px] text-slate-300 leading-snug">
+                      <div className="text-[10.5px] fp-text-secondary leading-snug">
                         {row.setup.passport.descriptionFa}
                       </div>
-                      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-slate-400">
+                      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] fp-muted">
                         <span>
                           علّی:{' '}
-                          <bdi dir="ltr" className="fp-num text-cyan-300">
+                          <bdi dir="ltr" className="fp-num fp-cyan">
                             {row.setup.passport.causalChainText}
                           </bdi>
                         </span>
                         <span>
                           تودرتو:{' '}
-                          <bdi dir="ltr" className="fp-num text-emerald-300">
+                          <bdi dir="ltr" className="fp-num fp-profit">
                             {row.setup.passport.fractalChainText}
                           </bdi>
                         </span>
@@ -610,21 +631,21 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                     {row.setup.isBuy ? 'BUY' : 'SELL'}
                   </span>
                 </td>
-                <td dir="ltr" className="text-center fp-num text-[11px]">
+                <td dir="ltr" className="text-center fp-num text-[11px] fp-text">
                   {row.setup.entryPrice.toFixed(digits)} /{' '}
-                  <span className="text-orange-400">{slDisplayPrice.toFixed(digits)}</span>
+                  <span className="fp-warn">{slDisplayPrice.toFixed(digits)}</span>
                 </td>
-                <td dir="ltr" className="text-center fp-num">
+                <td dir="ltr" className="text-center fp-num fp-text">
                   {row.riskPips}p
                 </td>
                 <td dir="ltr" className="text-center fp-num font-bold">
                   <span
                     className={
                       rDisplay > 0
-                        ? 'text-emerald-400'
+                        ? 'fp-profit'
                         : rDisplay < 0
-                        ? 'text-rose-400'
-                        : 'text-sky-400'
+                        ? 'fp-loss'
+                        : 'fp-accent'
                     }
                   >
                     {formatJournalOutcomeText(row.resolvedExitReason || row.outcomeLabel, rDisplay)}
@@ -634,18 +655,18 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                   <span
                     className={
                       rawTp >= 6
-                        ? 'text-fuchsia-300 font-extrabold'
+                        ? 'fp-fuchsia font-extrabold'
                         : rawTp >= 5
-                        ? 'text-violet-300 font-bold'
+                        ? 'fp-violet font-bold'
                         : rawTp >= 4
-                        ? 'text-amber-300 font-bold'
-                        : 'text-slate-300'
+                        ? 'fp-warn font-bold'
+                        : 'fp-text-secondary'
                     }
                   >
                     {mfe.toFixed(2)}R
                   </span>
                   {rawTp > 0 && (
-                    <span className="text-slate-400 mr-1">
+                    <span className="fp-muted mr-1">
                       {' '}(TP{rawTp})
                     </span>
                   )}
@@ -653,10 +674,10 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                 <td
                   dir="ltr"
                   className={`text-center fp-num font-extrabold ${
-                    row.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    row.netMoney >= 0 ? 'fp-profit' : 'fp-loss'
                   }`}
                 >
-                  {row.netMoney >= 0 ? '+' : ''}${row.netMoney}
+                  {formatWholeDollar(row.netMoney, { signed: true })}
                 </td>
                 <td className="text-center">
                   <div className="flex items-center justify-center gap-1.5">
@@ -665,7 +686,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                         type="button"
                         onClick={() => onFocusTrade(row)}
                         title="پرش به این گره و نمایش خطوط معامله روی تب چارت"
-                        className="px-2 py-1 rounded bg-slate-800 hover:bg-[#0284c7] text-slate-200 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                        className="fp-btn-secondary px-2 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Crosshair className="w-3 h-3" />
                         <span>فوکوس</span>
@@ -673,15 +694,26 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                     )}
 
                     {isRunSource && (
-                      <button
-                        type="button"
-                        onClick={() => onInspectTrade(row)}
-                        title="کپی پنجره ۱ دقیقه این معامله و باز کردن آن در حالت ریپلی روی چارت"
-                        className="px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white inline-flex items-center gap-1 font-bold cursor-pointer"
-                      >
-                        <Eye className="w-3 h-3" />
-                        <span>نمایش روی چارت</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onInspectTrade(row, 'normal')}
+                          title="نمایش این معامله روی چارت در حالت عادی (بدون ریپلی)"
+                          className="fp-btn-secondary px-2 py-1 rounded inline-flex items-center gap-1 font-semibold cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>چارت عادی</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onInspectTrade(row, 'replay')}
+                          title="کپی پنجره ۱ دقیقه این معامله و باز کردن آن در حالت ریپلی روی چارت"
+                          className="fp-btn-profit px-2 py-1 rounded inline-flex items-center gap-1 font-bold cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" />
+                          <span>ریپلی</span>
+                        </button>
+                      </>
                     )}
                   </div>
                 </td>
@@ -690,14 +722,20 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
             })}
           </tbody>
           <tfoot>
-            <tr className="bg-[#060911] font-extrabold text-[11.5px] border-t border-slate-700/80">
-              <td colSpan={7} className="text-right text-slate-200 px-3 py-2">
-                جمع کل فیلترشده: <span className="fp-num text-white">{journalTotals.count}</span> معامله
+            <tr
+              style={{
+                backgroundColor: 'var(--fp-well)',
+                borderColor: 'var(--fp-border-strong)',
+              }}
+              className="font-extrabold text-[11.5px] border-t"
+            >
+              <td colSpan={7} className="text-right fp-text-secondary px-3 py-2">
+                جمع کل فیلترشده: <span className="fp-num fp-text">{journalTotals.count}</span> معامله
               </td>
               <td
                 dir="ltr"
                 className={`text-center fp-num ${
-                  journalTotals.sumR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  journalTotals.sumR >= 0 ? 'fp-profit' : 'fp-loss'
                 }`}
               >
                 {journalTotals.sumR >= 0 ? '+' : ''}{journalTotals.sumR}R
@@ -706,10 +744,10 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
               <td
                 dir="ltr"
                 className={`text-center fp-num ${
-                  journalTotals.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  journalTotals.netMoney >= 0 ? 'fp-profit' : 'fp-loss'
                 }`}
               >
-                {journalTotals.netMoney >= 0 ? '+' : '-'}${Math.abs(journalTotals.netMoney).toFixed(2)}
+                {formatWholeDollar(journalTotals.netMoney, { signed: true })}
               </td>
               <td />
             </tr>

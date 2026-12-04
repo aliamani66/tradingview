@@ -62,11 +62,13 @@ Vitest hides `console.log`; to inspect values write them to a file or assert on 
    - **Per-Rule `slMode` & `exitModel` Independence:** Each rule added to the basket retains and executes its own `slMode` and `exitModel` across BOTH Dashboard simulation and the Chart `FlagPro` Indicator. The Indicator itself also exposes an `exitModel` setting & selector alongside `slMode`.
    - **First-Match-Wins Single Entry:** When a node matches multiple rules in the basket, **only the first matching rule** (in ordered basket priority) executes and counts **once** across Equity, Weekly, Journal, KPIs, Tables, Ledger, and Chart.
    - **All-Tab Sync & Indicator Override Authority:** Applying a basket updates Equity, KPIs, **Trade Journal** (`D1`/`W1` filter + rule/SL/Exit badges + resolved SL), **Week-by-Week Report**, Kings/Node-Types/`Mouth-DP` tables, `loss_intel`, Chains, SL Battle, CSV export, and Saved Scenarios; on the Chart Indicator, locked TFs/boxes (e.g. `1m` even with `showBoxes: false`) MUST force-load, compute, render, and trade while bypassing legacy sidebar blockers (see `docs/superpowers/specs/2026-12-03-flagpro-strategy-basket-sync-design.md` & plan `2026-12-03-flagpro-strategy-basket-sync.md`).
-5. **Chart Cache, Replay & Overlays:**
+5. **Whole-Dollar UI Display Only (Owner Permanent Rule):**
+   - Every `$` / monetary display across FlagPro Dashboard UI, KPIs, Equity Curve & tooltips, narrative/AI summaries, tables, `CSV` (`NetMoney`), and `BacktestReportModal.tsx` MUST render as a rounded whole integer dollar with zero decimal places (e.g. `+$2031`, `-$877`, `$0`, never `-$0`) via `flagpro/dashboard/dashboardFormat.ts` (`formatWholeDollar` / `roundWholeDollar`). Internal simulation & analytics arithmetic stays unrounded so win/loss classification, PF, R sums, and cumulative equity remain exact. (`calcProfit.ts` `formatAccountMoney` for MT5 live/cent accounts remains separate.)
+6. **Chart Cache, Replay & Overlays:**
    - `_heal_interior_gaps` (`backend/cache_service.py`) heals non-weekend gaps in `ohlcv_candles`.
    - Switching TF (`15m <-> 1m`) preserves visible viewport bounds in both live (`ChartContainer.tsx`) and replay (`reloadReplayForTimeframe` + `services/replayChartView.ts`).
    - `resolveOverlayCoordinates` (`overlays/index.ts`) linearly extrapolates out-of-range timestamps instead of clamping to first/last loaded bar.
-6. **Approved Node & Swap Naming Standard (implement only when user instructs):**
+7. **Approved Node & Swap Naming Standard (implement only when user instructs):**
    - Direction arrows `▲` / `▼` replace `BU` / `BE` at role start (e.g. `M5 ▲ Flag`, `M15 ▼ LS(H4)`).
    - Multi-role separator `/` (`M5 ▲ Origin(H4,H1)/Swap1[Flag]`), parenthesized TFs comma-separated.
    - Multi-gen swaps use `Swap1[...]`, `Swap2[...]`, `Swap3[...]` replacing `S-` / `S-Swap-G2` (`[H4 ▼] ⊃ M5 ▼ Flag ➔ M5 ▲ Origin(H4)/Swap1[Flag]`).

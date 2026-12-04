@@ -8,6 +8,8 @@ import {
   PortfolioKpis,
 } from './analyticsEngine';
 import { EquityCurveCanvas } from './EquityCurveCanvas';
+import { formatWholeDollar } from './dashboardFormat';
+import { DashboardThemeId, getDashboardTheme } from './dashboardThemes';
 import { SL_BATTLE_COLORS } from './dashboardTypes';
 import { sortByKey, TableSortState } from './tableSort';
 
@@ -32,6 +34,7 @@ export interface DashboardOptimizationTabsProps {
   startingBalance: number;
   curve: EquityPoint[];
   exitModel: ExitStrategyModel;
+  themeId?: DashboardThemeId;
   onSelectExitModel: (model: ExitStrategyModel) => void;
   scaleOutRows: ScaleOutRow[];
   slBattle: SlBattleRow[];
@@ -52,6 +55,17 @@ export interface DashboardOptimizationTabsProps {
   };
 }
 
+function resolveBattleModeColor(mode: StopLossMode, themeId?: DashboardThemeId): string {
+  const palette = getDashboardTheme(themeId).canvas.seriesPalette;
+  switch (mode) {
+    case 'fixed_pips': return palette[0];
+    case 'atr_buffer': return palette[1];
+    case 'pure_atr': return palette[2];
+    case 'box_percent': return palette[3];
+    default: return SL_BATTLE_COLORS[mode];
+  }
+}
+
 /**
  * Risk & Optimization tabs: Scale-Out Models, 4-SL Battle Lab, and Timeframe/Session Breakdowns.
  */
@@ -61,6 +75,7 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
   startingBalance,
   curve,
   exitModel,
+  themeId,
   onSelectExitModel,
   scaleOutRows,
   slBattle,
@@ -73,8 +88,14 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
 }) => {
   const basketPill =
     basketSummaryInfo && basketSummaryInfo.ruleCount > 0 ? (
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-violet-950/35 border border-violet-500/40 text-[11px]">
-        <span className="text-violet-200 font-bold">
+      <div
+        style={{
+          backgroundColor: 'var(--fp-violet-soft)',
+          borderColor: 'var(--fp-violet-border)',
+        }}
+        className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg border text-[11px]"
+      >
+        <span className="fp-violet font-bold">
           سبد فعال: {basketSummaryInfo.ruleCount} قانون · حالت فعلی:{' '}
           {basketSummaryInfo.overrideMode === 'per_rule' ? 'مستقل هر ردیف' : 'سراسری'} (این جدول برای مقایسهٔ یک مدل سراسری روی معاملات سبد است)
         </span>
@@ -82,7 +103,7 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
           <button
             type="button"
             onClick={basketSummaryInfo.onRestorePerRule}
-            className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+            className="fp-btn-secondary px-2 py-0.5 rounded fp-warn font-bold cursor-pointer"
           >
             بازگشت به مدل مستقل هر ردیف
           </button>
@@ -95,12 +116,12 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
       <div className="fp-card p-4 space-y-3">
         {basketPill}
         <div>
-          <h2 className="text-[14.5px] font-bold text-cyan-300 flex items-center gap-2">
+          <h2 className="text-[14.5px] font-bold fp-cyan flex items-center gap-2">
             <Layers className="w-4 h-4 shrink-0" />
             <span>مقایسه مدل‌های مدیریت خروج و سیو سود (<span dir="ltr" className="fp-num">{lotSize}</span> لات)</span>
           </h2>
-          <p className="text-[11.5px] text-slate-400 mt-0.5">
-            مقایسه خروج پلکانی ۶ پله (۲۵/۲۵/۱۵/۱۵/۱۰/۱۰ تا TP6)، رانرهای TP3/TP5/TP6 با ریسک‌فری و خروج یکجا روی TP1..TP6؛ با یک کلیک روی داشبورد و نمودار اکوئیتی فعال می‌شود.
+          <p className="text-[11.5px] fp-muted mt-0.5">
+            مقایسه مدل‌های خروج پلکانی ۶ پله (۲۵/۲۵/۱۵/۱۵/۱۰/۱۰ تا TP6) و دوپله‌ای با ریسک‌فری روی TP1 و رانرهای TP2/TP3/TP5/TP6؛ با یک کلیک روی داشبورد و نمودار اکوئیتی فعال می‌شود.
           </p>
         </div>
 
@@ -122,43 +143,44 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
               {scaleOutRows.map((row) => {
                 const isActive = exitModel === row.model;
                 return (
-                  <tr key={row.model} className={isActive ? 'bg-sky-900/20' : ''}>
+                  <tr
+                    key={row.model}
+                    style={isActive ? { backgroundColor: 'var(--fp-table-selected)' } : undefined}
+                  >
                     <td>
-                      <div className="font-bold text-white">{row.title}</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">{row.shortDesc}</div>
+                      <div className="font-bold fp-text">{row.title}</div>
+                      <div className="text-[11px] fp-muted mt-0.5">{row.shortDesc}</div>
                     </td>
-                    <td dir="ltr" className="text-center fp-num">
+                    <td dir="ltr" className="text-center fp-num fp-text">
                       {row.kpis.totalTrades}
                     </td>
-                    <td dir="ltr" className="text-center fp-num font-bold text-emerald-400">
+                    <td dir="ltr" className="text-center fp-num font-bold fp-profit">
                       {row.kpis.winRate}%
                     </td>
-                    <td dir="ltr" className="text-center fp-num font-bold text-sky-400">
+                    <td dir="ltr" className="text-center fp-num font-bold fp-accent">
                       {row.kpis.profitFactor}
                     </td>
-                    <td dir="ltr" className="text-center fp-num text-rose-400">
-                      <div className="font-bold">${row.kpis.maxEquityDdMoney} ({row.kpis.maxEquityDdPct}%)</div>
-                      <div className="text-[10px] text-slate-400">Bal: ${row.kpis.maxDdMoney} ({row.kpis.maxDdPct}%)</div>
+                    <td dir="ltr" className="text-center fp-num fp-loss">
+                      <div className="font-bold">{formatWholeDollar(row.kpis.maxEquityDdMoney)} ({row.kpis.maxEquityDdPct}%)</div>
+                      <div className="text-[10px] fp-muted">Bal: {formatWholeDollar(row.kpis.maxDdMoney)} ({row.kpis.maxDdPct}%)</div>
                     </td>
-                    <td dir="ltr" className="text-center fp-num font-bold text-amber-300">
+                    <td dir="ltr" className="text-center fp-num font-bold fp-warn">
                       {row.kpis.totalNetR}R
                     </td>
                     <td
                       dir="ltr"
                       className={`text-center fp-num font-extrabold ${
-                        row.kpis.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        row.kpis.netProfit >= 0 ? 'fp-profit' : 'fp-loss'
                       }`}
                     >
-                      {row.kpis.netProfit >= 0 ? '+' : ''}${row.kpis.netProfit}
+                      {formatWholeDollar(row.kpis.netProfit, { signed: true })}
                     </td>
                     <td className="text-center">
                       <button
                         type="button"
                         onClick={() => onSelectExitModel(row.model)}
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
-                          isActive
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          isActive ? 'fp-btn-profit' : 'fp-btn-secondary'
                         }`}
                       >
                         {isActive && <CheckCircle2 className="w-3 h-3" />}
@@ -179,7 +201,7 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
     return (
       <div className="fp-card p-4 space-y-3">
         {basketPill}
-        <h2 className="text-[14.5px] font-bold text-purple-300 flex items-center gap-2">
+        <h2 className="text-[14.5px] font-bold fp-violet flex items-center gap-2">
           <Swords className="w-4 h-4 shrink-0" />
           <span>نبرد هم‌زمان ۴ مدل استاپ‌لاس روی معاملات یکسان</span>
         </h2>
@@ -188,9 +210,10 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
           curve={curve}
           startingBalance={startingBalance}
           height={320}
+          themeId={themeId}
           comparisonSeries={slBattle.map((b) => ({
             label: b.title,
-            color: SL_BATTLE_COLORS[b.mode],
+            color: resolveBattleModeColor(b.mode, themeId),
             points: b.curve,
           }))}
         />
@@ -199,22 +222,22 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
           <table className="fp-table">
             <thead>
               <tr>
-                <th onClick={() => onToggleSlSort('title')} className="text-right cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSlSort('title')} className="text-right cursor-pointer hover:text-[var(--fp-text)]">
                   مدل محاسبه حد ضرر{slSortArrow('title')}
                 </th>
-                <th onClick={() => onToggleSlSort('avgSlPips')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSlSort('avgSlPips')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   متوسط فاصله SL{slSortArrow('avgSlPips')}
                 </th>
-                <th onClick={() => onToggleSlSort('winRate')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSlSort('winRate')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   وین‌ریت{slSortArrow('winRate')}
                 </th>
-                <th onClick={() => onToggleSlSort('profitFactor')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSlSort('profitFactor')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   پرافیت فاکتور{slSortArrow('profitFactor')}
                 </th>
-                <th onClick={() => onToggleSlSort('maxDdPct')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSlSort('maxDdPct')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   حداکثر افت (DD){slSortArrow('maxDdPct')}
                 </th>
-                <th onClick={() => onToggleSlSort('netProfit')} className="text-center cursor-pointer hover:text-white">
+                <th onClick={() => onToggleSlSort('netProfit')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                   سود خالص ($){slSortArrow('netProfit')}
                 </th>
                 <th className="text-center">ارسال به چارت</th>
@@ -225,38 +248,38 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
                 k === 'title' ? b.title : k === 'avgSlPips' ? b.avgSlPips : (b.kpis as unknown as Record<string, number>)[k]
               ).map((b) => (
                 <tr key={b.mode}>
-                  <td className="font-bold flex items-center gap-2 text-white">
+                  <td className="font-bold flex items-center gap-2 fp-text">
                     <span
                       className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
-                      style={{ backgroundColor: SL_BATTLE_COLORS[b.mode] }}
+                      style={{ backgroundColor: resolveBattleModeColor(b.mode, themeId) }}
                     />
                     <span>{b.title}</span>
                   </td>
-                  <td dir="ltr" className="text-center fp-num text-slate-300">
+                  <td dir="ltr" className="text-center fp-num fp-text-secondary">
                     {b.avgSlPips} pips
                   </td>
-                  <td dir="ltr" className="text-center fp-num font-bold text-emerald-400">
+                  <td dir="ltr" className="text-center fp-num font-bold fp-profit">
                     {b.kpis.winRate}%
                   </td>
-                  <td dir="ltr" className="text-center fp-num font-bold text-sky-400">
+                  <td dir="ltr" className="text-center fp-num font-bold fp-accent">
                     {b.kpis.profitFactor}
                   </td>
-                  <td dir="ltr" className="text-center fp-num text-rose-400">
-                    ${b.kpis.maxDdMoney} ({b.kpis.maxDdPct}%)
+                  <td dir="ltr" className="text-center fp-num fp-loss">
+                    {formatWholeDollar(b.kpis.maxDdMoney)} ({b.kpis.maxDdPct}%)
                   </td>
                   <td
                     dir="ltr"
                     className={`text-center fp-num font-extrabold ${
-                      b.kpis.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      b.kpis.netProfit >= 0 ? 'fp-profit' : 'fp-loss'
                     }`}
                   >
-                    {b.kpis.netProfit >= 0 ? '+' : ''}${b.kpis.netProfit}
+                    {formatWholeDollar(b.kpis.netProfit, { signed: true })}
                   </td>
                   <td className="text-center">
                     <button
                       type="button"
                       onClick={() => onApplySlModeToChart(b.mode, b.title)}
-                      className="px-2.5 py-1 rounded bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold cursor-pointer"
+                      className="fp-btn-primary px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer"
                     >
                       اعمال روی چارت
                     </button>
@@ -281,7 +304,7 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       {tfCards.map((card) => (
         <div key={card.title} className="fp-card p-4 space-y-2.5">
-          <h3 className="text-[13.5px] font-bold text-[#38bdf8] flex items-center gap-2">
+          <h3 className="text-[13.5px] font-bold fp-accent flex items-center gap-2">
             <Clock className="w-4 h-4 shrink-0" />
             <span>{card.title}</span>
           </h3>
@@ -299,28 +322,28 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
               <tbody>
                 {card.rows.map((r) => (
                   <tr key={r.periodKey}>
-                    <td className="font-semibold text-white">{r.label}</td>
-                    <td dir="ltr" className="text-center fp-num">
+                    <td className="font-semibold fp-text">{r.label}</td>
+                    <td dir="ltr" className="text-center fp-num fp-text">
                       {r.trades}
                       {r.openTrades > 0 && (
-                        <span className="text-amber-300 text-[10px] font-normal" title="معاملات باز؛ در تعداد و نسبت‌ها شمرده نمی‌شوند">
+                        <span className="fp-warn text-[10px] font-normal" title="معاملات باز؛ در تعداد و نسبت‌ها شمرده نمی‌شوند">
                           {' '}+{r.openTrades} باز
                         </span>
                       )}
                     </td>
-                    <td dir="ltr" className="text-center fp-num text-emerald-400 font-bold">
+                    <td dir="ltr" className="text-center fp-num fp-profit font-bold">
                       {r.winRate}%
                     </td>
-                    <td dir="ltr" className="text-center fp-num text-sky-400">
+                    <td dir="ltr" className="text-center fp-num fp-accent">
                       {r.profitFactor}
                     </td>
                     <td
                       dir="ltr"
                       className={`text-center fp-num font-bold ${
-                        r.netMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        r.netMoney >= 0 ? 'fp-profit' : 'fp-loss'
                       }`}
                     >
-                      {r.netMoney >= 0 ? '+' : ''}${r.netMoney}
+                      {formatWholeDollar(r.netMoney, { signed: true })}
                     </td>
                   </tr>
                 ))}

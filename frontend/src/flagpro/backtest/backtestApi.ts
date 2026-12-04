@@ -19,6 +19,13 @@ export interface CoverageInfo {
   days: CoverageDay[];
 }
 
+export interface BacktestInventoryItem {
+  symbol: string;
+  firstMs: number;
+  lastMs: number;
+  bars: number;
+}
+
 export interface ImportStatus {
   running: boolean;
   progressPct: number;
@@ -133,6 +140,17 @@ export const backtestApi = {
 
   async cancelImport(): Promise<void> {
     await fetchJson(`${API_BASE}/import/cancel`, { method: 'POST' });
+  },
+
+  async inventory(): Promise<BacktestInventoryItem[]> {
+    const raw = await fetchJson<{ symbols?: Array<Record<string, unknown>> }>(`${API_BASE}/symbols`);
+    const list = Array.isArray(raw.symbols) ? raw.symbols : [];
+    return list.map((s) => ({
+      symbol: String(s.symbol ?? ''),
+      firstMs: Number(s.first_ms ?? s.firstMs ?? 0),
+      lastMs: Number(s.last_ms ?? s.lastMs ?? 0),
+      bars: Number(s.bars ?? 0),
+    })).filter((s) => s.symbol.length > 0 && s.bars > 0);
   },
 
   async coverage(symbol: string): Promise<CoverageInfo> {

@@ -468,9 +468,10 @@ export function buildNodeTypeTable(
     // Zone drawdown = the floating drawdown the smart analyzer gives a strategy of this zone alone:
     // the same simulator, money config, stop mode and exit model, over all its trades (open ones too).
     let zoneDdPct: number | null = null;
+    let zoneDdMoney: number | null = null;
     if (opts.moneyCfg && acc.closedTrades.length > 0) {
       const useZoneFilter = Boolean(opts.moneyCfg.zoneFilter);
-      zoneDdPct = computePortfolioSimulation(
+      const zoneKpis = computePortfolioSimulation(
         sortLikeAnalyzer(acc.setups),
         useZoneFilter ? opts.moneyCfg : { ...opts.moneyCfg, slModeOverride: slMode },
         {
@@ -480,16 +481,19 @@ export function buildNodeTypeTable(
             ? { perTradeSpecs: acc.perTradeSpecs }
             : {}),
         }
-      ).kpis.maxEquityDdPct;
+      ).kpis;
+      zoneDdPct = zoneKpis.maxEquityDdPct;
+      zoneDdMoney = zoneKpis.maxEquityDdMoney;
     }
     const riskClass: RiskClass | null =
       // A zone that lost money overall never gets a badge: the analyzer never shows a losing strategy either.
-      zoneDdPct === null || acc.netMoney <= 0
+      zoneDdPct === null || zoneDdMoney === null || acc.netMoney <= 0
         ? null
         : classifyRisk(
             {
               winRate: winRate ?? 0,
               maxDdPct: zoneDdPct,
+              maxDdMoney: zoneDdMoney,
               activeWeeks: weekly.activeWeeks,
               accountWiped: zoneDdPct >= 100,
             },

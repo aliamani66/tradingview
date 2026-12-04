@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react';
 import { GitCommitHorizontal } from 'lucide-react';
 import { MouthDpGroup, MouthDpRow } from './mouthDpTable';
+import { formatWholeDollar } from './dashboardFormat';
 import { useTableSort } from './tableSort';
 
 export interface MouthDpTableViewProps {
@@ -55,11 +56,11 @@ export const MouthDpTableView: React.FC<MouthDpTableViewProps> = ({
   return (
     <div className="fp-card p-4 space-y-3">
       <div>
-        <h3 className="text-[14px] font-bold text-amber-300 flex items-center gap-2">
+        <h3 className="text-[14px] font-bold fp-warn flex items-center gap-2">
           <GitCommitHorizontal className="w-4 h-4 shrink-0" />
           <span>مقایسه دهانه (Mouth) و گره شکست (DP) به تفکیک تایم‌فریم والد</span>
         </h3>
-        <p className="text-[11.5px] text-slate-400 mt-0.5">
+        <p className="text-[11.5px] fp-muted mt-0.5">
           مقایسه مستقیم عملکرد گره‌های دهانه (هم‌جهت و خلاف جهت شکست) و گره‌های DP در برابر سایر گره‌ها. روی سرستون‌ها کلیک کنید تا مرتب شوند.
         </p>
       </div>
@@ -68,25 +69,25 @@ export const MouthDpTableView: React.FC<MouthDpTableViewProps> = ({
         <table className="fp-table">
           <thead>
             <tr>
-              <th onClick={() => toggleSort('group')} className="text-right cursor-pointer hover:text-white">
+              <th onClick={() => toggleSort('group')} className="text-right cursor-pointer hover:text-[var(--fp-text)]">
                 دسته ساختاری{arrow('group')}
               </th>
-              <th onClick={() => toggleSort('parentTfTag')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => toggleSort('parentTfTag')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 تایم‌فریم والد{arrow('parentTfTag')}
               </th>
-              <th onClick={() => toggleSort('total')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => toggleSort('total')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 بسته{arrow('total')}
               </th>
-              <th onClick={() => toggleSort('open')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => toggleSort('open')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 باز{arrow('open')}
               </th>
-              <th onClick={() => toggleSort('winRate')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => toggleSort('winRate')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 وین‌ریت{arrow('winRate')}
               </th>
-              <th onClick={() => toggleSort('profitFactor')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => toggleSort('profitFactor')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 فاکتور سود{arrow('profitFactor')}
               </th>
-              <th onClick={() => toggleSort('netMoney')} className="text-center cursor-pointer hover:text-white">
+              <th onClick={() => toggleSort('netMoney')} className="text-center cursor-pointer hover:text-[var(--fp-text)]">
                 سود خالص{arrow('netMoney')}
               </th>
             </tr>
@@ -97,11 +98,12 @@ export const MouthDpTableView: React.FC<MouthDpTableViewProps> = ({
               return (
                 <tr
                   key={`${row.group}_${row.parentTfTag || 'ALL'}`}
-                  className={isSummary ? 'bg-[#111a2e]/60 font-semibold' : ''}
+                  style={isSummary ? { backgroundColor: 'var(--fp-surface-elevated)' } : undefined}
+                  className={isSummary ? 'font-semibold' : ''}
                 >
                   <td
                     className={`text-right ${
-                      isSummary ? 'text-white font-bold' : 'pr-5 text-slate-300'
+                      isSummary ? 'fp-text font-bold' : 'pr-5 fp-text-secondary'
                     }`}
                   >
                     {GROUP_LABELS_FA[row.group]}
@@ -109,7 +111,7 @@ export const MouthDpTableView: React.FC<MouthDpTableViewProps> = ({
 
                   <td className="text-center">
                     {isSummary ? (
-                      <span className="text-[11px] text-slate-400">همه تایم‌ها</span>
+                      <span className="text-[11px] fp-muted">همه تایم‌ها</span>
                     ) : (
                       <span dir="ltr" className="fp-badge fp-badge-accent fp-num">
                         {row.parentTfTag}
@@ -117,18 +119,18 @@ export const MouthDpTableView: React.FC<MouthDpTableViewProps> = ({
                     )}
                   </td>
 
-                  <td dir="ltr" className="text-center fp-num text-white">
+                  <td dir="ltr" className="text-center fp-num fp-text">
                     {row.total}
                   </td>
 
-                  <td dir="ltr" className="text-center fp-num text-slate-400">
+                  <td dir="ltr" className="text-center fp-num fp-muted">
                     {row.open}
                   </td>
 
                   <td
                     dir="ltr"
                     className={`text-center fp-num font-bold ${
-                      row.winRate === null ? 'text-slate-500' : 'text-emerald-400'
+                      row.winRate === null ? 'fp-soft' : 'fp-profit'
                     }`}
                   >
                     {formatWinRate(row.winRate)}
@@ -137,7 +139,7 @@ export const MouthDpTableView: React.FC<MouthDpTableViewProps> = ({
                   <td
                     dir="ltr"
                     className={`text-center fp-num font-bold ${
-                      row.profitFactor === null ? 'text-slate-500' : 'text-sky-400'
+                      row.profitFactor === null ? 'fp-soft' : 'fp-accent'
                     }`}
                   >
                     {formatPf(row.profitFactor)}
@@ -147,15 +149,13 @@ export const MouthDpTableView: React.FC<MouthDpTableViewProps> = ({
                     dir="ltr"
                     className={`text-center fp-num font-extrabold ${
                       row.netMoney > 0
-                        ? 'text-emerald-400'
+                        ? 'fp-profit'
                         : row.netMoney < 0
-                        ? 'text-rose-400'
-                        : 'text-slate-300'
+                        ? 'fp-loss'
+                        : 'fp-text-secondary'
                     }`}
                   >
-                    {row.netMoney >= 0 ? '+' : ''}
-                    {currencySymbol}
-                    {row.netMoney.toFixed(2)}
+                    {formatWholeDollar(row.netMoney, { signed: true, symbol: currencySymbol })}
                   </td>
                 </tr>
               );

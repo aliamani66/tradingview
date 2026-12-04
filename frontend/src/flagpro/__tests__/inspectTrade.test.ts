@@ -1,10 +1,16 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BacktestTrade } from '../backtest/tradePass';
+import { AntiSlFilterId, PortfolioKpis } from '../dashboard/analyticsEngine';
+import { DashboardMonitoringTabs } from '../dashboard/DashboardMonitoringTabs';
 import {
   buildInspectOverlay,
   inspectWindowFor,
+  journalInspectSpanFor,
   replayStartMs,
 } from '../overlay/inspectTrade';
+import { useFlagProStore } from '../store/useFlagProStore';
 import {
   FlagProBroadcastMessage,
   isChartTabOpen,
@@ -470,5 +476,162 @@ describe('inspectTrade window, overlay and sync bus', () => {
       reason: 'TP2 ✓ (+2R)',
       isWin: true,
     });
+  });
+
+  it('journalInspectSpanFor computes bounded window covering trades with latest focus timestamp', () => {
+    expect(journalInspectSpanFor([])).toBeNull();
+
+    const tEarly = makeTrade({
+      id: 'early',
+      entryTimeMs: Date.UTC(2026, 4, 1, 10, 0),
+      exitTimeMs: Date.UTC(2026, 4, 1, 12, 0),
+      boxGeometry: {
+        t1Ms: Date.UTC(2026, 4, 1, 8, 0),
+        t2Ms: Date.UTC(2026, 4, 1, 10, 0),
+        top: 2010,
+        bottom: 2005,
+        confirmationTimeMs: Date.UTC(2026, 4, 1, 8, 30),
+      },
+    });
+    const tLate = makeTrade({
+      id: 'late',
+      entryTimeMs: Date.UTC(2026, 4, 25, 14, 0),
+      exitTimeMs: Date.UTC(2026, 4, 25, 16, 0),
+      boxGeometry: {
+        t1Ms: Date.UTC(2026, 4, 25, 12, 0),
+        t2Ms: Date.UTC(2026, 4, 25, 14, 0),
+        top: 2020,
+        bottom: 2015,
+        confirmationTimeMs: Date.UTC(2026, 4, 25, 12, 30),
+      },
+    });
+
+    const span = journalInspectSpanFor([tLate, tEarly])!;
+    expect(span).not.toBeNull();
+    expect(span.toMs - span.fromMs).toBeLessThanOrEqual(14 * DAY_MS);
+    expect(span.toMs).toBeGreaterThanOrEqual(tLate.exitTimeMs);
+    expect(span.focusEntryTimeMs).toBe(tLate.entryTimeMs);
+  });
+
+  it('supports normal mode inspect_backtest_trade and show_journal_trades_on_chart sync + multi-trade store state', () => {
+    (globalThis as Record<string, unknown>).BroadcastChannel = FakeBroadcastChannel;
+    const received: FlagProBroadcastMessage[] = [];
+    const unsub = subscribeFlagProSync((msg) => received.push(msg));
+
+    const tr1 = makeTrade({ id: 'tr_1' });
+    const tr2 = makeTrade({ id: 'tr_2', entryTimeMs: tr1.entryTimeMs + 3_600_000 });
+
+    sendDashboardCommandToChart({
+      type: 'inspect_backtest_trade',
+      symbol: 'XAUUSD',
+      trade: tr1,
+      mode: 'normal',
+    });
+    sendDashboardCommandToChart({
+      type: 'show_journal_trades_on_chart',
+      symbol: 'XAUUSD',
+      trades: [tr1, tr2],
+    });
+    unsub();
+
+    expect(received).toHaveLength(2);
+    expect(received[0].type).toBe('inspect_backtest_trade');
+    expect((received[0] as { mode?: string }).mode).toBe('normal');
+    expect(received[1].type).toBe('show_journal_trades_on_chart');
+    expect((received[1] as { trades: BacktestTrade[] }).trades).toHaveLength(2);
+
+    const store = useFlagProStore.getState();
+    store.setInspectedTrades([tr1, tr2], 'normal', 1);
+    expect(useFlagProStore.getState().inspectedTrades).toHaveLength(2);
+    expect(useFlagProStore.getState().inspectedMode).toBe('normal');
+    expect(useFlagProStore.getState().inspectedFocusIndex).toBe(1);
+    store.clearInspectedTrades();
+    expect(useFlagProStore.getState().inspectedTrades).toHaveLength(0);
+    expect(useFlagProStore.getState().inspectedMode).toBeNull();
+  });
+
+  it('DashboardMonitoringTabs journal renders Show All on Chart button plus normal and replay row buttons', () => {
+    const tr = makeTrade({ id: 'j_1' });
+    const kpis: PortfolioKpis = {
+      startingBalance: 200,
+      finalBalance: 220,
+      peakBalance: 220,
+      netProfit: 20,
+      netProfitPct: 10,
+      grossProfit: 20,
+      grossLoss: 0,
+      profitFactor: 99.9,
+      maxDdMoney: 0,
+      maxDdPct: 0,
+      maxEquityDdMoney: 0,
+      maxEquityDdPct: 0,
+      totalTrades: 1,
+      wins: 1,
+      losses: 0,
+      breakevenTrades: 0,
+      closedTrades: 1,
+      openTrades: 0,
+      winRate: 100,
+      avgTradeMoney: 20,
+      avgTradeR: 2,
+      totalNetR: 2,
+      maxConcurrent: 1,
+      avgConcurrent: 1,
+      maxConsecLosses: 0,
+      maxConsecWins: 1,
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(DashboardMonitoringTabs, {
+        activeTab: 'journal',
+        byWeek: [],
+        weeklyTrades: [],
+        onToggleSort: () => {},
+        sortArrow: () => '',
+        filterAudit: [],
+        enabledAntiSlFilters: new Set<AntiSlFilterId>(),
+        onUpdateAntiSlFilters: () => {},
+        onToggleAntiSlFilter: () => {},
+        onEnableProfitableFilters: () => {},
+        kpis,
+        kingsRows: [],
+        filteredJournal: [
+          {
+            setup: tr,
+            effectiveR: 1.5,
+            riskPips: 50,
+            riskMoney: 5,
+            grossMoney: 7.5,
+            commissionMoney: 0.06,
+            netMoney: 7.44,
+            isWin: true,
+            hitTP: 2,
+            rawHitTP: 2,
+            mfeR: 2.5,
+            outcomeLabel: 'Win_TP2',
+            isClosed: true,
+            exitTimeMs: tr.exitTimeMs,
+            appliedSlMode: 'atr_buffer',
+            appliedExitModel: 'scale_50_tp1_50_tp2',
+            resolvedR: 1.5,
+          },
+        ],
+        journalSearch: '',
+        onChangeJournalSearch: () => {},
+        journalTfFilter: 'ALL',
+        onChangeJournalTfFilter: () => {},
+        journalOutcomeFilter: 'ALL',
+        onChangeJournalOutcomeFilter: () => {},
+        digits: 2,
+        isRunSource: true,
+        onFocusTrade: () => {},
+        onInspectTrade: () => {},
+        onShowAllJournalTrades: () => {},
+      })
+    );
+
+    expect(html).toContain('نمایش همه روی چارت');
+    expect(html).toContain('چارت عادی');
+    expect(html).toContain('ریپلی');
   });
 });

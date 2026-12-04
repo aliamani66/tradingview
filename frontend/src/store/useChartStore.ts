@@ -87,6 +87,11 @@ export interface ChartActionsBridge {
   applyReplaySlice?: (candles: Candle[]) => void;
   updateReplayCandle?: (candle: Candle) => void;
   restoreAllCandles?: (candles: Candle[]) => void;
+  loadHistoricalCandles?: (
+    candles: Candle[],
+    hasMore: boolean,
+    scrollToTs?: number
+  ) => void;
   getVisibleViewportTimestamps?: () => { leftTs: number | null; rightTs: number | null };
   getVisibleRightTimestamp?: () => number | null;
   scrollToTimestamp?: (ts: number) => void;
@@ -314,6 +319,14 @@ interface ChartStore {
 
   // Bar Replay state
   replay: ReplayState;
+  pendingHistoricalWindow: {
+    symbol: string;
+    timeframe: Timeframe;
+    centerTs: number;
+    beforeBars: number;
+    afterBars: number;
+    scrollToTs?: number;
+  } | null;
 
   // Phase 2: Broker Trading & Headless MT5 state
   account: AccountSummary | null;
@@ -440,6 +453,14 @@ interface ChartStore {
   toggleReplayPlaying: () => void;
   setReplaySpeed: (speedMs: number) => void;
   exitReplayMode: () => void;
+  openHistoricalWindowNormal: (opts: {
+    symbol: string;
+    timeframe: Timeframe;
+    centerTs: number;
+    beforeBars?: number;
+    afterBars?: number;
+    scrollToTs?: number;
+  }) => Promise<void>;
 
   // Phase 2: Broker Trading & Headless MT5 actions
   setTradeState: (payload: TradeStatePayload) => void;
@@ -644,6 +665,7 @@ export const useChartStore = create<ChartStore>((set, get) => ({
     subIndex: -1,
     hasMoreForward: false,
   },
+  pendingHistoricalWindow: null,
 
   account: null,
   positions: [],
@@ -2195,6 +2217,86 @@ export const useChartStore = create<ChartStore>((set, get) => ({
           set({ candles: full });
         }
       });
+  },
+
+  openHistoricalWindowNormal: async ({
+    symbol: reqSymbol,
+    timeframe: reqTf,
+    centerTs,
+    beforeBars = 400,
+    afterBars = 1500,
+    scrollToTs,
+  }) => {
+    const state = get();
+    const targetSymbol = reqSymbol || state.symbol;
+    const targetTf = reqTf || state.timeframe;
+    const targetScrollTs = scrollToTs ?? centerTs;
+
+    // Exit active replay cleanly without triggering a live 1500-bar fetch that would overwrite the window
+    const replayClearedPatch = state.replay.isActive
+      ? {
+          replay: {
+            isActive: false,
+            isSelectingCut: false,
+            isPlaying: false,
+            isLoadingReplayData: false,
+            speedMs: state.replay.speedMs,
+            stepTimeframe: targetTf,
+            replayTimeMs: 0,
+            allCandles: [],
+            cutIndex: 0,
+            subCandles: [],
+            subIndex: -1,
+            hasMoreForward: false,
+          },
+        }
+      : {};
+
+    if (targetSymbol !== state.symbol || targetTf !== state.timeframe) {
+      set({
+        ...replayClearedPatch,
+        pendingHistoricalWindow: {
+          symbol: targetSymbol,
+          timeframe: targetTf,
+          centerTs,
+          beforeBars,
+          afterBars,
+          scrollToTs: targetScrollTs,
+        },
+      });
+      if (targetSymbol !== state.symbol) {
+        get().setSymbol(targetSymbol);
+      }
+      if (get().timeframe !== targetTf) {
+        get().setTimeframe(targetTf);
+      }
+      return;
+    }
+
+    if (state.replay.isActive) {
+      set(replayClearedPatch);
+    }
+
+    const res = await api.getCandlesWindow(
+      targetSymbol,
+      targetTf,
+      centerTs,
+      beforeBars,
+      afterBars
+    );
+    if (!res.candles || res.candles.length === 0) {
+      throw new Error('Historical bars unavailable for requested window');
+    }
+    get().bridge.loadHistoricalCandles?.(
+      res.candles,
+      res.has_more,
+      targetScrollTs
+    );
+    set({
+      candles: res.candles,
+      hasMoreHistory: res.has_more,
+      crosshairData: null,
+    });
   },
 
   setTradeState: (payload) =>
