@@ -685,7 +685,7 @@ describe('FlagPro Isolated Engine Suite', () => {
       enableReactionRadar: true,
       autoRevealM1Reactions: true,
       boxDisplayFilter: 'setups_only', // Even with restrictive display filter!
-      zigzag: { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, depth: 12, backstep: 2 },
+      zigzag: { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, mode: 'flagpro_swing', depth: 12, backstep: 2 },
       timeframes: {
         ...DEFAULT_FLAGPRO_SETTINGS.timeframes,
         '4h': { ...DEFAULT_FLAGPRO_SETTINGS.timeframes['4h'], useAsIndepPivot: false, showBoxes: false },
@@ -783,9 +783,11 @@ describe('FlagPro Isolated Engine Suite', () => {
     expect(nestedM1Reacted).toBeDefined();
   });
 
-  it('13. defaults swingBars to 3, replaces an earlier box when the next box engulfs/encompasses it, and extends that engulfing 1m box all the way to live market when price returns to it', () => {
+  it('13. keeps swingBars fallback at 3 with sensitive TV default (depth=2, backstep=1), replaces an earlier box when the next box engulfs/encompasses it, and extends that engulfing 1m box all the way to live market when price returns to it', () => {
     expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.swingBars).toBe(3);
-    expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.depth).toBe(6);
+    expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.mode).toBe('tv_standard');
+    expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.depth).toBe(2);
+    expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.backstep).toBe(1);
 
     // Exact user screenshot scenario:
     // L0 (1990) -> H1 (2020) -> L1 (2010: Box 1 = [2010..2020])

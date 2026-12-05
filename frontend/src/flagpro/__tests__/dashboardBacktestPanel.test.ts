@@ -1,13 +1,18 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { CoverageInfo } from '../backtest/backtestApi';
+import { CoverageInfo, StoredRunSummary } from '../backtest/backtestApi';
+import { DEFAULT_ENGINE_SETTINGS } from '../backtest/engineSettings';
 import { DEFAULT_RUNOFF_MS, DEFAULT_WARMUP_MS } from '../backtest/runSettings';
 import {
   buildRunSpec,
   checkRunnable,
   defaultRunRange,
+  formatEngineSummaryLabel,
+  formatRunProgressBadge,
+  isRunResumable,
   presetRunRange,
+  resetEngineSettingsToRecommended,
 } from '../dashboard/backtestPanelLogic';
-import { loadStoredSettings } from '../store/useFlagProStore';
+import { loadInitialSettings, loadStoredSettings } from '../store/useFlagProStore';
 import { DEFAULT_FLAGPRO_SETTINGS } from '../types';
 
 const DAY_MS = 86_400_000;
@@ -200,6 +205,15 @@ describe('backtestPanelLogic', () => {
 
     const empty = loadStoredSettings();
     expect(empty.estimatedSpreadPips).toBe(DEFAULT_FLAGPRO_SETTINGS.estimatedSpreadPips);
+    expect(empty.zigzag).toEqual({
+      mode: 'tv_standard',
+      depth: 2,
+      swingBars: 3,
+      deviationPct: 0,
+      deviationPoints: 0,
+      backstep: 1,
+      includeDevelopingLeg: true,
+    });
 
     store.set(
       'pro_charts_flagpro_settings_v3',
@@ -208,5 +222,114 @@ describe('backtestPanelLogic', () => {
     const loaded = loadStoredSettings();
     expect(loaded.estimatedSpreadPips).toBe(2.3);
     expect(loaded.timeframes['4h'].visibleRoles.dp).toBe(true);
+
+    // One-time migration upgrades legacy default flagpro_swing -> tv_standard sensitive preset
+    store.clear();
+    store.set(
+      'pro_charts_flagpro_settings_v3',
+      JSON.stringify({
+        zigzag: {
+          mode: 'flagpro_swing',
+          depth: 6,
+          swingBars: 3,
+          deviationPct: 0,
+          deviationPoints: 0,
+          backstep: 2,
+          includeDevelopingLeg: true,
+        },
+      }),
+    );
+    const migrated = loadInitialSettings();
+    expect(migrated.zigzag).toMatchObject({
+      mode: 'tv_standard',
+      depth: 2,
+      deviationPct: 0,
+      backstep: 1,
+    });
+
+    // Preserves deliberate custom ZigZag configuration when sensitive migration hasn't run yet
+    store.clear();
+    store.set('pro_charts_flagpro_mig_swing3_v1', '1');
+    store.set(
+      'pro_charts_flagpro_settings_v3',
+      JSON.stringify({
+        zigzag: {
+          mode: 'tv_standard',
+          depth: 12,
+          swingBars: 3,
+          deviationPct: 0.25,
+          deviationPoints: 0,
+          backstep: 3,
+          includeDevelopingLeg: true,
+        },
+      }),
+    );
+    const custom = loadInitialSettings();
+    expect(custom.zigzag).toMatchObject({
+      mode: 'tv_standard',
+      depth: 12,
+      deviationPct: 0.25,
+      backstep: 3,
+    });
+  });
+
+  it('isRunResumable detects paused, errored, and crashed running jobs while ignoring completed or active-in-tab runs', () => {
+    const baseRun: StoredRunSummary = {
+      id: 'run_1',
+      symbol: 'EURUSD',
+      fromMs: Date.UTC(2026, 0, 1),
+      toMs: Date.UTC(2026, 2, 1),
+      stepSec: 60,
+      spreadPips: 0.8,
+      htfAlignment: 'ny_close',
+      tradesCount: 120,
+      createdAtMs: 1,
+      meta: {},
+      status: 'paused',
+      completedUntilMs: Date.UTC(2026, 1, 1),
+      chunkDays: 14,
+      chunksDone: 2,
+      chunksTotal: 4,
+      updatedAtMs: 2,
+    };
+
+    expect(isRunResumable(baseRun, null)).toBe(true);
+    expect(isRunResumable(baseRun, 'run_1')).toBe(false);
+    expect(isRunResumable({ ...baseRun, status: 'running' }, null)).toBe(true); // crashed/reloaded run
+    expect(isRunResumable({ ...baseRun, status: 'error' }, null)).toBe(true);
+    expect(isRunResumable({ ...baseRun, status: 'completed' }, null)).toBe(false);
+  });
+
+  it('formatRunProgressBadge, formatEngineSummaryLabel, and resetEngineSettingsToRecommended work cleanly', () => {
+    const jan1 = Date.UTC(2026, 0, 1);
+    const jan11 = Date.UTC(2026, 0, 11);
+    const jan21 = Date.UTC(2026, 0, 21);
+    const partial: StoredRunSummary = {
+      id: 'r_p',
+      symbol: 'EURUSD',
+      fromMs: jan1,
+      toMs: jan21,
+      stepSec: 60,
+      spreadPips: 0.8,
+      htfAlignment: 'ny_close',
+      tradesCount: 42,
+      createdAtMs: 1,
+      meta: {},
+      status: 'paused',
+      completedUntilMs: jan11,
+      chunkDays: 10,
+      chunksDone: 1,
+      chunksTotal: 2,
+      updatedAtMs: 2,
+    };
+    const badge = formatRunProgressBadge(partial);
+    expect(badge).toContain('ناتمام');
+    expect(badge).toContain('50%');
+    expect(badge).toContain('2026-01-11');
+
+    expect(formatRunProgressBadge({ ...partial, status: 'completed' })).toBe('کامل');
+    expect(formatEngineSummaryLabel({ ...DEFAULT_ENGINE_SETTINGS, chunkDays: 14 }, 8)).toContain('6 کارگر');
+    expect(formatEngineSummaryLabel({ ...DEFAULT_ENGINE_SETTINGS, chunkDays: 14 }, 8)).toContain('14 روز');
+    expect(resetEngineSettingsToRecommended()).toEqual(DEFAULT_ENGINE_SETTINGS);
   });
 });

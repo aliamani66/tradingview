@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BacktestRunResult,
+  finalizeSegmentsSync,
   requiredDataRange,
+  runBacktestInWorkers,
   runBacktestSync,
+  sliceCandlesForSegment,
   splitSegments,
+  walkSegmentWithStats,
+  WorkerRequest,
+  WorkerResponse,
 } from '../backtest/runner';
 import {
   BacktestRunSpec,
@@ -306,5 +313,174 @@ describe('backtestRunner walk-forward guarantees', () => {
       fromMs: 1_699_999_000_000,
       toMs: 1_705_000_500_000,
     });
+  });
+
+  it('sliceCandlesForSegment slices [fromMs, toMs) accurately via binary search', () => {
+    const s = buildOriginScenario({ prependWarmupBars: 100 });
+    const c = s.candles1m;
+    const fromMs = c[25].timestamp;
+    const toMs = c[75].timestamp;
+    const sliced = sliceCandlesForSegment(c, fromMs, toMs);
+    expect(sliced).toEqual(c.slice(25, 75));
+    expect(sliceCandlesForSegment(c, c[c.length - 1].timestamp + M1_MS, toMs + 100_000_000)).toEqual([]);
+  });
+
+  it('walkSegmentWithStats, per-segment slicing with seedHtf, and finalizeSegmentsSync match 1-segment runBacktestSync', () => {
+    const s = buildOriginScenario({
+      prependWarmupBars: 5500,
+      pullbackBox2: 'after_break',
+    });
+    // Use 5000m warmup (= DEFAULT_BAR_CAPS['1m']) with 5500m prepended so segments slice strictly past m1[0]
+    // and exercise seedHtf while keeping full 1m/5m/15m chart mapping identical across segments.
+    const warmupMs = 5000 * M1_MS;
+    const spec = makeSpecForScenario(s, {
+      stepSec: 300,
+      warmupMs,
+    });
+
+    const segs = splitSegments(spec, 4);
+    expect(segs[3].fromMs - warmupMs).toBeGreaterThan(s.candles1m[0].timestamp);
+
+    const ref = runBacktestSync({ spec, m1: s.candles1m, segments: 1 });
+    const seg4 = runBacktestSync({ spec, m1: s.candles1m, segments: 4 });
+    expect(seg4.trades).toEqual(ref.trades);
+    expect({ ...seg4.stats, elapsedMs: 0 }).toEqual({ ...ref.stats, elapsedMs: 0 });
+
+    const walked = segs.map((seg) =>
+      walkSegmentWithStats({
+        spec,
+        m1: s.candles1m,
+        segFromMs: seg.fromMs,
+        segToMs: seg.toMs,
+      }),
+    );
+    const stepsSum = walked.reduce((acc, w) => acc + w.stepsRun, 0);
+    expect(stepsSum).toBe(ref.stats.steps);
+
+    const simM1 = sliceCandlesForSegment(
+      s.candles1m,
+      spec.fromMs - warmupMs,
+      spec.toMs + spec.runoffMs,
+    );
+    const finalized = finalizeSegmentsSync({
+      spec,
+      m1: simM1,
+      segTimelines: walked.map((w) => w.timelines),
+      segStartsMs: segs.map((seg) => seg.fromMs),
+    });
+    expect(finalized.trades).toEqual(ref.trades);
+    expect(finalized.nodeCount).toBe(ref.stats.nodes);
+  });
+
+  it('aborts runBacktestInWorkers immediately during walking and finalizing even when terminated Workers emit no events', async () => {
+    const s = buildOriginScenario({ prependWarmupBars: 200 });
+    const spec = makeSpecForScenario(s);
+    const origWorker = (globalThis as Record<string, unknown>).Worker;
+
+    interface MockWorkerInstance {
+      terminated: boolean;
+      posted: WorkerRequest[];
+      onmessage: ((ev: MessageEvent<WorkerResponse>) => void) | null;
+      onerror: ((ev: ErrorEvent) => void) | null;
+      postMessage: (msg: WorkerRequest) => void;
+      terminate: () => void;
+    }
+
+    const spawned: MockWorkerInstance[] = [];
+    let autoFinishWalk = false;
+
+    class SilentTerminateWorker implements MockWorkerInstance {
+      terminated = false;
+      posted: WorkerRequest[] = [];
+      onmessage: ((ev: MessageEvent<WorkerResponse>) => void) | null = null;
+      onerror: ((ev: ErrorEvent) => void) | null = null;
+
+      constructor() {
+        spawned.push(this);
+      }
+
+      postMessage(msg: WorkerRequest) {
+        this.posted.push(msg);
+        if (autoFinishWalk && msg.type === 'walk') {
+          queueMicrotask(() => {
+            if (!this.terminated) {
+              this.onmessage?.({
+                data: { type: 'done', timelines: [], stepsRun: 1 },
+              } as unknown as MessageEvent<WorkerResponse>);
+            }
+          });
+        }
+      }
+
+      terminate() {
+        // Real browser Worker.terminate() kills the thread without firing onmessage or onerror.
+        this.terminated = true;
+      }
+    }
+
+    (globalThis as Record<string, unknown>).Worker = SilentTerminateWorker;
+    try {
+      // Case 1: Abort during walking
+      const ac1 = new AbortController();
+      const p1 = runBacktestInWorkers({
+        spec,
+        m1: s.candles1m,
+        workers: 2,
+        signal: ac1.signal,
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(spawned.length).toBe(2);
+      ac1.abort();
+
+      const res1 = await Promise.race<'rejected' | 'resolved' | 'hung'>([
+        p1.then(
+          (): 'resolved' => 'resolved',
+          (err: unknown): 'rejected' => {
+            expect(err instanceof Error ? err.message : String(err)).toBe('cancelled');
+            return 'rejected';
+          },
+        ),
+        new Promise<'hung'>((r) => setTimeout(() => r('hung'), 250)),
+      ]);
+      expect(res1).toBe('rejected');
+      expect(spawned.every((w) => w.terminated)).toBe(true);
+
+      // Case 2: Abort during finalizing
+      spawned.length = 0;
+      autoFinishWalk = true;
+      const ac2 = new AbortController();
+      const stages: string[] = [];
+      const p2: Promise<BacktestRunResult> = runBacktestInWorkers({
+        spec,
+        m1: s.candles1m,
+        workers: 2,
+        signal: ac2.signal,
+        onStage: (st) => stages.push(st),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(stages).toContain('finalizing');
+      const finalizeWorker = spawned[spawned.length - 1];
+      expect(finalizeWorker.posted[0]?.type).toBe('finalize');
+      ac2.abort();
+
+      const res2 = await Promise.race<'rejected' | 'resolved' | 'hung'>([
+        p2.then(
+          (): 'resolved' => 'resolved',
+          (err: unknown): 'rejected' => {
+            expect(err instanceof Error ? err.message : String(err)).toBe('cancelled');
+            return 'rejected';
+          },
+        ),
+        new Promise<'hung'>((r) => setTimeout(() => r('hung'), 250)),
+      ]);
+      expect(res2).toBe('rejected');
+      expect(finalizeWorker.terminated).toBe(true);
+    } finally {
+      if (origWorker === undefined) {
+        delete (globalThis as Record<string, unknown>).Worker;
+      } else {
+        (globalThis as Record<string, unknown>).Worker = origWorker;
+      }
+    }
   });
 });

@@ -4,7 +4,7 @@ import {
   simulatePaperBarTick,
   sliceCandlesAtReplayTime,
 } from '../services/replayEngine';
-import { fetchOlderPagesToReach } from '../services/replayChartView';
+import { loadReplayWindowWithHistory } from '../services/replayChartView';
 import {
   AccountSummary,
   ActiveIndicator,
@@ -1903,25 +1903,14 @@ export const useChartStore = create<ChartStore>((set, get) => ({
     try {
       // History is fetched by bar count: the window endpoint spans a fixed stretch of time, so weekends and
       // session gaps would leave only a handful of bars on screen after the switch.
-      const [histRes, res] = await Promise.all([
-        api.getCandles(state.symbol, tf, 1500, anchorMs).catch(() => null),
-        api.getCandlesWindow(state.symbol, tf, anchorMs, 400, 1500),
-      ]);
-      const windowStartTs = res.candles[0]?.timestamp ?? Number.POSITIVE_INFINITY;
-      const olderHistory = (histRes?.candles ?? []).filter((c) => c.timestamp < windowStartTs);
-      if (olderHistory.length > 0) {
-        res.candles = [...olderHistory, ...res.candles];
-      }
-      if (coverageTargetTs !== null && coverageTargetTs < anchorMs) {
-        const extended = await fetchOlderPagesToReach(
-          res.candles,
-          coverageTargetTs,
-          Boolean(histRes?.has_more ?? true),
-          (beforeTs) => api.getCandles(state.symbol, tf, 5000, beforeTs),
-          2
-        );
-        res.candles = extended.candles;
-      }
+      const res = await loadReplayWindowWithHistory({
+        anchorMs,
+        fetchHistory: () => api.getCandles(state.symbol, tf, 1500, anchorMs),
+        fetchWindow: () => api.getCandlesWindow(state.symbol, tf, anchorMs, 400, 1500),
+        coverageTargetTs,
+        fetchOlderPage: (beforeTs) => api.getCandles(state.symbol, tf, 5000, beforeTs),
+        maxExtraPages: 2,
+      });
       const tfSec = getTimeframeSeconds(tf);
       const tfMs = tfSec * 1000;
       const isMidBar = anchorMs % tfMs !== 0;

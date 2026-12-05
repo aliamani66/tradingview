@@ -1,6 +1,6 @@
 import { Candle } from '../../types/chart';
 import { runFlagProPipeline } from '../engine/pipeline';
-import { AsOfMtfSlicer } from './asOfSlicer';
+import { AsOfMtfSlicer, buildSeedHtfFromM1, HtfSeedMap } from './asOfSlicer';
 import {
   mergeSegmentTimelines,
   NodeTimeline,
@@ -15,6 +15,8 @@ export interface BacktestProgress {
   doneSteps: number;
   totalSteps: number;
 }
+
+export type BacktestStage = 'walking' | 'finalizing';
 
 export interface BacktestRunResult {
   spec: BacktestRunSpec;
@@ -35,14 +37,70 @@ export type WorkerRequest =
       m1: Float64Array;
       segFromMs: number;
       segToMs: number;
+      seedHtf?: HtfSeedMap;
+      seedLastClosed?: boolean;
+    }
+  | {
+      type: 'finalize';
+      spec: BacktestRunSpec;
+      m1: Float64Array;
+      segTimelines: NodeTimeline[][];
+      segStartsMs: number[];
     }
   | { type: 'cancel' };
 
 export type WorkerResponse =
   | { type: 'progress'; doneSteps: number; totalSteps: number }
   | { type: 'done'; timelines: NodeTimeline[]; stepsRun: number }
+  | { type: 'finalized'; trades: BacktestTrade[]; nodeCount: number }
   | { type: 'error'; message: string }
   | { type: 'cancelled' };
+
+function lowerBoundCandleTs(candles: Candle[], targetMs: number): number {
+  let lo = 0;
+  let hi = candles.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (candles[mid].timestamp < targetMs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Slices sorted `m1` candles strictly to `[fromMs, toMs)` via binary search. */
+export function sliceCandlesForSegment(
+  m1: Candle[],
+  fromMs: number,
+  toMs: number,
+): Candle[] {
+  if (m1.length === 0 || toMs <= fromMs) return [];
+  const start = lowerBoundCandleTs(m1, fromMs);
+  const end = lowerBoundCandleTs(m1, toMs);
+  if (end <= start) return [];
+  return m1.slice(start, end);
+}
+
+function buildSegmentSeed(
+  m1: Candle[],
+  segSliceStartMs: number,
+  spec: BacktestRunSpec,
+  seedHtf?: HtfSeedMap,
+  seedLastClosed = false,
+): { seedHtf?: HtfSeedMap; seedLastClosed: boolean } {
+  if (m1.length > 0 && segSliceStartMs > m1[0].timestamp) {
+    return {
+      seedHtf: buildSeedHtfFromM1(
+        m1,
+        segSliceStartMs,
+        spec.htfAlignment,
+        seedHtf,
+        seedLastClosed,
+      ),
+      seedLastClosed: false,
+    };
+  }
+  return { seedHtf, seedLastClosed };
+}
 
 export function requiredDataRange(spec: BacktestRunSpec): { fromMs: number; toMs: number } {
   return {
@@ -113,17 +171,28 @@ function walkSegmentInternal(params: {
   m1: Candle[];
   segFromMs: number;
   segToMs: number;
+  seedHtf?: HtfSeedMap;
+  seedLastClosed?: boolean;
   onProgress?: (p: BacktestProgress) => void;
   shouldCancel?: () => boolean;
 }): { timelines: NodeTimeline[]; stepsRun: number } {
-  const { spec, m1, segFromMs, segToMs, onProgress, shouldCancel } = params;
+  const {
+    spec,
+    m1,
+    segFromMs,
+    segToMs,
+    seedHtf,
+    seedLastClosed = false,
+    onProgress,
+    shouldCancel,
+  } = params;
   const stepMs = spec.stepSec * 1000;
   const totalSteps = Math.max(0, Math.ceil((segToMs - segFromMs) / stepMs));
   if (totalSteps === 0 || m1.length === 0) {
     return { timelines: [], stepsRun: 0 };
   }
 
-  const slicer = new AsOfMtfSlicer(m1, spec.htfAlignment);
+  const slicer = new AsOfMtfSlicer(m1, spec.htfAlignment, undefined, seedHtf, seedLastClosed);
   // Warm up slicer strictly to the previous step (`segFromMs - stepMs`) so `segFromMs` itself
   // detects newly visible bars identically whether it is at a segment start or mid-segment!
   const preView = slicer.advanceTo(segFromMs - stepMs);
@@ -178,25 +247,62 @@ function walkSegmentInternal(params: {
   return { timelines: recorder.finish(), stepsRun };
 }
 
+export function walkSegmentWithStats(params: {
+  spec: BacktestRunSpec;
+  m1: Candle[];
+  segFromMs: number;
+  segToMs: number;
+  seedHtf?: HtfSeedMap;
+  seedLastClosed?: boolean;
+  onProgress?: (p: BacktestProgress) => void;
+  shouldCancel?: () => boolean;
+}): { timelines: NodeTimeline[]; stepsRun: number } {
+  return walkSegmentInternal(params);
+}
+
 export function walkSegment(params: {
   spec: BacktestRunSpec;
   m1: Candle[];
   segFromMs: number;
   segToMs: number;
+  seedHtf?: HtfSeedMap;
+  seedLastClosed?: boolean;
   onProgress?: (p: BacktestProgress) => void;
   shouldCancel?: () => boolean;
 }): NodeTimeline[] {
   return walkSegmentInternal(params).timelines;
 }
 
+export function finalizeSegmentsSync(params: {
+  spec: BacktestRunSpec;
+  m1: Candle[];
+  segTimelines: NodeTimeline[][];
+  segStartsMs: number[];
+}): { trades: BacktestTrade[]; nodeCount: number } {
+  const { spec, m1, segTimelines, segStartsMs } = params;
+  const merged = mergeSegmentTimelines(segTimelines, segStartsMs);
+  const trades = simulateTimelineTrades({ timelines: merged, m1, spec });
+  return { trades, nodeCount: merged.length };
+}
+
 export function runBacktestSync(params: {
   spec: BacktestRunSpec;
   m1: Candle[];
   segments?: number;
+  seedHtf?: HtfSeedMap;
+  seedLastClosed?: boolean;
   onProgress?: (p: BacktestProgress) => void;
   shouldCancel?: () => boolean;
 }): BacktestRunResult {
-  const { spec, m1, segments = 1, onProgress, shouldCancel } = params;
+  const {
+    spec,
+    m1,
+    segments = 1,
+    seedHtf,
+    seedLastClosed = false,
+    onProgress,
+    shouldCancel,
+  } = params;
   const startedAt = Date.now();
   const segList = splitSegments(spec, segments);
   const stepMs = spec.stepSec * 1000;
@@ -208,11 +314,16 @@ export function runBacktestSync(params: {
 
   for (const seg of segList) {
     const segTotalSteps = Math.max(0, Math.ceil((seg.toMs - seg.fromMs) / stepMs));
+    const segSliceStart = seg.fromMs - spec.warmupMs;
+    const segSeed = buildSegmentSeed(m1, segSliceStart, spec, seedHtf, seedLastClosed);
+    const segM1 = sliceCandlesForSegment(m1, segSliceStart, seg.toMs);
     const { timelines, stepsRun } = walkSegmentInternal({
       spec,
-      m1,
+      m1: segM1,
       segFromMs: seg.fromMs,
       segToMs: seg.toMs,
+      seedHtf: segSeed.seedHtf,
+      seedLastClosed: segSeed.seedLastClosed,
       shouldCancel,
       onProgress: onProgress
         ? (p) =>
@@ -227,11 +338,17 @@ export function runBacktestSync(params: {
     totalStepsRun += stepsRun;
   }
 
-  const merged = mergeSegmentTimelines(
-    segTimelines,
-    segList.map((s) => s.fromMs),
+  const simM1 = sliceCandlesForSegment(
+    m1,
+    spec.fromMs - spec.warmupMs,
+    spec.toMs + spec.runoffMs,
   );
-  const trades = simulateTimelineTrades({ timelines: merged, m1, spec });
+  const { trades, nodeCount } = finalizeSegmentsSync({
+    spec,
+    m1: simM1.length > 0 ? simM1 : m1,
+    segTimelines,
+    segStartsMs: segList.map((s) => s.fromMs),
+  });
   const openTrades = trades.filter((t) => t.isOpen).length;
 
   return {
@@ -239,7 +356,7 @@ export function runBacktestSync(params: {
     trades,
     stats: {
       steps: totalStepsRun,
-      nodes: merged.length,
+      nodes: nodeCount,
       trades: trades.length,
       openTrades,
       elapsedMs: Math.max(0, Date.now() - startedAt),
@@ -251,10 +368,22 @@ export async function runBacktestInWorkers(params: {
   spec: BacktestRunSpec;
   m1: Candle[];
   workers?: number;
+  seedHtf?: HtfSeedMap;
+  seedLastClosed?: boolean;
   onProgress?: (p: BacktestProgress) => void;
+  onStage?: (stage: BacktestStage) => void;
   signal?: AbortSignal;
 }): Promise<BacktestRunResult> {
-  const { spec, m1, workers, onProgress, signal } = params;
+  const {
+    spec,
+    m1,
+    workers,
+    seedHtf,
+    seedLastClosed = false,
+    onProgress,
+    onStage,
+    signal,
+  } = params;
 
   if (signal?.aborted) {
     throw new Error('cancelled');
@@ -267,10 +396,13 @@ export async function runBacktestInWorkers(params: {
   const workerCount = Math.max(1, workers ?? Math.min(8, Math.max(1, hw - 1)));
 
   if (typeof Worker === 'undefined') {
+    onStage?.('walking');
     return runBacktestSync({
       spec,
       m1,
       segments: workerCount,
+      seedHtf,
+      seedLastClosed,
       onProgress,
       shouldCancel: () => Boolean(signal?.aborted),
     });
@@ -286,12 +418,14 @@ export async function runBacktestInWorkers(params: {
     };
   }
 
+  onStage?.('walking');
   const stepMs = spec.stepSec * 1000;
   const totalSteps = Math.max(0, Math.ceil((spec.toMs - spec.fromMs) / stepMs));
-  const basePacked = packCandlesToFloat64(m1);
 
   const perWorkerDone = new Array<number>(segList.length).fill(0);
   const activeWorkers: Worker[] = [];
+  const pendingRejects = new Set<(err: Error) => void>();
+  let aborted = Boolean(signal?.aborted);
 
   const reportCombined = () => {
     if (!onProgress) return;
@@ -301,99 +435,190 @@ export async function runBacktestInWorkers(params: {
   };
 
   const terminateAll = () => {
-    for (const w of activeWorkers) {
+    while (activeWorkers.length > 0) {
+      const w = activeWorkers.pop();
       try {
-        w.terminate();
+        w?.terminate();
       } catch {
         // ignore
       }
     }
   };
 
+  const rejectAllAsCancelled = () => {
+    aborted = true;
+    const rejects = Array.from(pendingRejects);
+    pendingRejects.clear();
+    for (const rej of rejects) {
+      rej(new Error('cancelled'));
+    }
+    terminateAll();
+  };
+
+  const runWorkerTask = <T>(
+    req: WorkerRequest,
+    transfer: Transferable[],
+    onMessage: (
+      msg: WorkerResponse,
+      done: (value: T) => void,
+      fail: (err: Error) => void,
+    ) => void,
+  ): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      if (aborted || signal?.aborted) {
+        reject(new Error('cancelled'));
+        return;
+      }
+
+      let worker: Worker;
+      try {
+        worker = new Worker(new URL('./backtest.worker.ts', import.meta.url), {
+          type: 'module',
+        });
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      activeWorkers.push(worker);
+
+      let settled = false;
+      const cleanup = () => {
+        pendingRejects.delete(fail);
+        worker.onmessage = null;
+        worker.onerror = null;
+        try {
+          worker.terminate();
+        } catch {
+          // ignore
+        }
+      };
+      const done = (value: T) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      pendingRejects.add(fail);
+
+      worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
+        const msg = ev.data;
+        if (!msg) return;
+        if (msg.type === 'cancelled') {
+          fail(new Error('cancelled'));
+        } else if (msg.type === 'error') {
+          fail(new Error(msg.message || 'Backtest worker failed'));
+        } else {
+          onMessage(msg, done, fail);
+        }
+      };
+
+      worker.onerror = (err) => {
+        fail(new Error(err.message || 'Backtest worker error'));
+      };
+
+      if (aborted || signal?.aborted) {
+        fail(new Error('cancelled'));
+        return;
+      }
+
+      worker.postMessage(req, transfer);
+    });
+
   let abortHandler: (() => void) | null = null;
 
   try {
-    const promises = segList.map(
-      (seg, idx) =>
-        new Promise<{ timelines: NodeTimeline[]; stepsRun: number }>((resolve, reject) => {
-          const worker = new Worker(new URL('./backtest.worker.ts', import.meta.url), {
-            type: 'module',
-          });
-          activeWorkers.push(worker);
-
-          const copy = new Float64Array(basePacked);
-          const segTotal = Math.max(0, Math.ceil((seg.toMs - seg.fromMs) / stepMs));
-
-          worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
-            const msg = ev.data;
-            if (!msg) return;
-            if (msg.type === 'progress') {
-              perWorkerDone[idx] = msg.doneSteps;
-              reportCombined();
-            } else if (msg.type === 'done') {
-              perWorkerDone[idx] = segTotal;
-              reportCombined();
-              worker.terminate();
-              resolve({ timelines: msg.timelines, stepsRun: msg.stepsRun });
-            } else if (msg.type === 'cancelled') {
-              worker.terminate();
-              reject(new Error('cancelled'));
-            } else if (msg.type === 'error') {
-              worker.terminate();
-              reject(new Error(msg.message || 'Backtest worker failed'));
-            }
-          };
-
-          worker.onerror = (err) => {
-            worker.terminate();
-            reject(new Error(err.message || 'Backtest worker error'));
-          };
-
-          const req: WorkerRequest = {
-            type: 'walk',
-            spec,
-            m1: copy,
-            segFromMs: seg.fromMs,
-            segToMs: seg.toMs,
-          };
-          worker.postMessage(req, [copy.buffer]);
-        }),
-    );
-
     if (signal) {
-      abortHandler = () => {
-        for (const w of activeWorkers) {
-          try {
-            w.postMessage({ type: 'cancel' } satisfies WorkerRequest);
-          } catch {
-            // ignore
-          }
-        }
-        terminateAll();
-      };
+      abortHandler = rejectAllAsCancelled;
       signal.addEventListener('abort', abortHandler, { once: true });
     }
-
-    const results = await Promise.all(promises);
-    if (signal?.aborted) {
+    if (aborted || signal?.aborted) {
       throw new Error('cancelled');
     }
 
-    const merged = mergeSegmentTimelines(
-      results.map((r) => r.timelines),
-      segList.map((s) => s.fromMs),
-    );
+    const promises = segList.map((seg, idx) => {
+      const segSliceStart = seg.fromMs - spec.warmupMs;
+      const segSeed = buildSegmentSeed(m1, segSliceStart, spec, seedHtf, seedLastClosed);
+      const segM1 = sliceCandlesForSegment(m1, segSliceStart, seg.toMs);
+      const segBuf = packCandlesToFloat64(segM1);
+      const segTotal = Math.max(0, Math.ceil((seg.toMs - seg.fromMs) / stepMs));
+      const req: WorkerRequest = {
+        type: 'walk',
+        spec,
+        m1: segBuf,
+        segFromMs: seg.fromMs,
+        segToMs: seg.toMs,
+        seedHtf: segSeed.seedHtf,
+        seedLastClosed: segSeed.seedLastClosed,
+      };
+      return runWorkerTask<{ timelines: NodeTimeline[]; stepsRun: number }>(
+        req,
+        [segBuf.buffer],
+        (msg, done) => {
+          if (msg.type === 'progress') {
+            perWorkerDone[idx] = msg.doneSteps;
+            reportCombined();
+          } else if (msg.type === 'done') {
+            perWorkerDone[idx] = segTotal;
+            reportCombined();
+            done({ timelines: msg.timelines, stepsRun: msg.stepsRun });
+          }
+        },
+      );
+    });
+
+    const results = await Promise.all(promises);
+    if (aborted || signal?.aborted) {
+      throw new Error('cancelled');
+    }
+
+    onStage?.('finalizing');
     const totalStepsRun = results.reduce((acc, r) => acc + r.stepsRun, 0);
-    const trades = simulateTimelineTrades({ timelines: merged, m1, spec });
-    const openTrades = trades.filter((t) => t.isOpen).length;
+    const segTimelines = results.map((r) => r.timelines);
+    const segStartsMs = segList.map((s) => s.fromMs);
+
+    const simSlice = sliceCandlesForSegment(
+      m1,
+      spec.fromMs - spec.warmupMs,
+      spec.toMs + spec.runoffMs,
+    );
+    const simBuf = packCandlesToFloat64(simSlice.length > 0 ? simSlice : m1);
+
+    const finalized = await runWorkerTask<{ trades: BacktestTrade[]; nodeCount: number }>(
+      {
+        type: 'finalize',
+        spec,
+        m1: simBuf,
+        segTimelines,
+        segStartsMs,
+      },
+      [simBuf.buffer],
+      (msg, done) => {
+        if (msg.type === 'finalized') {
+          done({ trades: msg.trades, nodeCount: msg.nodeCount });
+        }
+      },
+    );
+
+    if (aborted || signal?.aborted) {
+      throw new Error('cancelled');
+    }
+
+    const openTrades = finalized.trades.filter((t) => t.isOpen).length;
 
     return {
       spec,
-      trades,
+      trades: finalized.trades,
       stats: {
         steps: totalStepsRun,
-        nodes: merged.length,
-        trades: trades.length,
+        nodes: finalized.nodeCount,
+        trades: finalized.trades.length,
         openTrades,
         elapsedMs: Math.max(0, Date.now() - startedAt),
       },

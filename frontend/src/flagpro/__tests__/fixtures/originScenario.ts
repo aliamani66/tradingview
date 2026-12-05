@@ -128,11 +128,23 @@ function buildCandles(legs: Leg[], mirror: boolean): { candles: Candle[]; legEnd
   return { candles: out, legEnds };
 }
 
+/** ZigZag config the synthetic scenario geometry in this fixture was tuned against. */
+const SCENARIO_ZIGZAG = {
+  mode: 'flagpro_swing' as const,
+  depth: 6,
+  swingBars: 3,
+  deviationPct: 0,
+  deviationPoints: 0,
+  backstep: 2,
+  includeDevelopingLeg: true,
+};
+
 /** Pipeline settings used by `runScenarioAt`. */
 export function scenarioSettings(settingsPatch: Partial<FlagProSettings> = {}): FlagProSettings {
   const d = DEFAULT_FLAGPRO_SETTINGS;
   return {
     ...d,
+    zigzag: { ...SCENARIO_ZIGZAG },
     smartDisplayMode: false,
     historyDaysBack: 0,
     timeframes: {
@@ -162,7 +174,7 @@ function sliceTo(candles: Candle[], tMs: number): Candle[] {
 function h4PivotsAt(candles1m: Candle[], tMs: number): ZigZagPivot[] {
   return buildAlternatingPivots(
     resampleCandles(sliceTo(candles1m, tMs), '4h'),
-    DEFAULT_FLAGPRO_SETTINGS.zigzag,
+    SCENARIO_ZIGZAG,
     0.01
   );
 }

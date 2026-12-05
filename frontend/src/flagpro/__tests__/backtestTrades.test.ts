@@ -726,4 +726,81 @@ describe('tradePass simulateTimelineTrades', () => {
     expect(trades[0].nodeTypeKey).toBe('M5 ▲ Origin(H4)');
     expect(trades[0].entryTimeMs).toBe(BASE_TS + 38 * M1_MS);
   });
+
+  it('indexed buildCausalPassportForTrade handles >8 intervals per timeline and 20+ timelines identically', () => {
+    // Build an H4 parent with 12 intervals (testing binary search branch > 8) and 20 extra unrelated timelines
+    const h4Box = makeBox({
+      id: 'h4_parent',
+      tf: '4h',
+      tfTag: 'H4',
+      t1Ms: BASE_TS - 240 * M1_MS,
+      t2Ms: BASE_TS + 120 * M1_MS,
+      formationTimeMs: BASE_TS - 120 * M1_MS,
+      confirmationTimeMs: BASE_TS - 60 * M1_MS,
+      topPivotTimeMs: BASE_TS - 180 * M1_MS,
+      bottomPivotTimeMs: BASE_TS - 120 * M1_MS,
+      top: 2020,
+      bottom: 2000,
+      isBullish: true,
+    });
+    const h4Intervals: NodeInterval[] = [];
+    for (let k = 0; k < 12; k++) {
+      const ivFrom = BASE_TS + k * 2 * M1_MS;
+      const ivTo = k < 11 ? BASE_TS + (k + 1) * 2 * M1_MS : null;
+      h4Intervals.push(makeInterval(h4Box, ivFrom, ivTo));
+    }
+    const h4Tl: NodeTimeline = { key: '4h|parent|1', tf: '4h', intervals: h4Intervals };
+
+    const extraTimelines: NodeTimeline[] = [];
+    for (let i = 0; i < 22; i++) {
+      const exBox = makeBox({
+        id: `ex_${i}`,
+        tf: i % 2 === 0 ? '15m' : '1h',
+        tfTag: i % 2 === 0 ? 'M15' : 'H1',
+        t1Ms: BASE_TS + (60 + i) * M1_MS,
+        t2Ms: BASE_TS + (80 + i) * M1_MS,
+        top: 2500 + i,
+        bottom: 2490 + i,
+      });
+      extraTimelines.push({
+        key: `extra|${i}`,
+        tf: exBox.tf,
+        intervals: [makeInterval(exBox, BASE_TS + (60 + i) * M1_MS, null)],
+      });
+    }
+
+    const childBox = makeBox({
+      id: 'm5_child',
+      tf: '5m',
+      tfTag: 'M5',
+      top: 2010,
+      bottom: 2005,
+      isBullish: true,
+      isOInner: true,
+      isOInnerBull: true,
+      originSourceTfTag: 'H4',
+      rsTags: ['Origin'],
+    });
+    const childTl: NodeTimeline = {
+      key: '5m|child_idx|1',
+      tf: '5m',
+      intervals: [makeInterval(childBox, BASE_TS + 15 * M1_MS, null)],
+    };
+
+    const m1 = makeSeries(70);
+    m1[16] = { ...m1[16], open: 2010, high: 2014, low: 2010, close: 2012 };
+    m1[20] = { ...m1[20], open: 2011, high: 2011, low: 2009.5, close: 2010.5 };
+    m1[30] = { ...m1[30], open: 2010.5, high: 2030, low: 2010, close: 2028 };
+
+    const trades = simulateTimelineTrades({
+      timelines: [childTl, h4Tl, ...extraTimelines],
+      m1,
+      spec: makeSpec(),
+    });
+    const tr = trades.find((t) => t.nodeKey === '5m|child_idx|1');
+    expect(tr).toBeDefined();
+    expect(tr!.boundaryTruncated).toBeUndefined();
+    expect(tr!.passport?.fractalParents.some((p) => p.boxId === 'h4_parent')).toBe(true);
+    expect(tr!.passport?.mtfAlignment).toBe('aligned');
+  });
 });

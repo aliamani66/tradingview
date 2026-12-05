@@ -37,6 +37,7 @@ const inflightWindowRequests = new Map<string, Promise<Candle[]>>();
 
 const CACHE_TTL_MS = 20_000;
 const HIST_WINDOW_TTL_MS = 300_000; // 5 minutes
+const REPLAY_CACHE_TTL_MS = 3_600_000; // 1 hour (past replay data never mutates)
 
 function getCacheKey(symbol: string, tf: string): string {
   return `${symbol.toUpperCase()}__${tf}`;
@@ -219,7 +220,8 @@ export async function fetchTfCandlesCached(
   daysBack: number,
   proximityRadarEnabled = true,
   forceRefresh = false,
-  ipSourceResolutionEnabled = true
+  ipSourceResolutionEnabled = true,
+  ttlMs = CACHE_TTL_MS
 ): Promise<Candle[]> {
   const key = getCacheKey(symbol, tf);
   const limit = getDefaultBarLimit(
@@ -234,7 +236,7 @@ export async function fetchTfCandlesCached(
   if (
     !forceRefresh &&
     hit &&
-    now - hit.fetchedAtMs < CACHE_TTL_MS &&
+    now - hit.fetchedAtMs < ttlMs &&
     hit.limit >= limit &&
     hit.candles.length > 0
   ) {
@@ -275,7 +277,8 @@ async function fetchHistoricalWindowCached(
   tf: FlagProTimeframe,
   centerTs: number,
   beforeBars = 850,
-  afterBars = 850
+  afterBars = 850,
+  ttlMs = HIST_WINDOW_TTL_MS
 ): Promise<Candle[]> {
   // Quantize centerTs to 1-hour grid so live tick jitter hits memory cache in 0ms
   const quantizedTs = Math.round(centerTs / 3_600_000) * 3_600_000;
@@ -283,7 +286,7 @@ async function fetchHistoricalWindowCached(
   const now = Date.now();
   const cached = histWindowCache.get(key);
 
-  if (cached && now - cached.fetchedAtMs < HIST_WINDOW_TTL_MS && cached.candles.length > 0) {
+  if (cached && now - cached.fetchedAtMs < ttlMs && cached.candles.length > 0) {
     return cached.candles;
   }
 
@@ -434,6 +437,8 @@ export async function loadMtfCandleBundle(params: {
   const chartSec = getTimeframeSeconds(chartTf);
   const isReplay = Boolean(replay?.isActive && replay.replayTimeMs > 0);
   const replayTimeMs = isReplay && replay ? replay.replayTimeMs : 0;
+  const mtfTtlMs = isReplay ? REPLAY_CACHE_TTL_MS : CACHE_TTL_MS;
+  const histTtlMs = isReplay ? REPLAY_CACHE_TTL_MS : HIST_WINDOW_TTL_MS;
   const radarOn = Boolean(settings.smartDisplayMode && settings.enableProximityRadar);
   const ipSrcOn = Boolean(settings.showIndepPivotSourceNodes);
 
@@ -463,7 +468,8 @@ export async function loadMtfCandleBundle(params: {
           settings.historyDaysBack,
           radarOn,
           false,
-          ipSrcOn
+          ipSrcOn,
+          mtfTtlMs
         );
         if (deepRaw.length === 0) return [tf, liveSeries];
 
@@ -478,7 +484,8 @@ export async function loadMtfCandleBundle(params: {
         settings.historyDaysBack,
         radarOn,
         false,
-        ipSrcOn
+        ipSrcOn,
+        mtfTtlMs
       );
 
       // 2b. In Replay (or when viewing deep chart history), `raw` only covers recent bars near today.
@@ -500,7 +507,8 @@ export async function loadMtfCandleBundle(params: {
           tf,
           anchorEndTs,
           winBefore,
-          winAfter
+          winAfter,
+          histTtlMs
         );
         if (histWin.length > 0) {
           if (raw.length === 0 || histWin[histWin.length - 1].timestamp < raw[0].timestamp) {
@@ -608,7 +616,7 @@ export async function loadMtfCandleBundle(params: {
 
           const rawWindows = await Promise.all(
             centers.map((cTs) =>
-              fetchHistoricalWindowCached(symbol, fineTf, cTs, 500, 500)
+              fetchHistoricalWindowCached(symbol, fineTf, cTs, 500, 500, histTtlMs)
             )
           );
 

@@ -1,6 +1,7 @@
 import {
+  finalizeSegmentsSync,
   unpackCandlesFromFloat64,
-  walkSegment,
+  walkSegmentWithStats,
   WorkerRequest,
   WorkerResponse,
 } from './runner';
@@ -25,53 +26,13 @@ ctx.onmessage = (ev: MessageEvent<WorkerRequest>) => {
     cancelled = false;
     try {
       const m1 = unpackCandlesFromFloat64(msg.m1);
-      let stepsRun = 0;
-      const stepMs = msg.spec.stepSec * 1000;
-      // Count non-weekend steps accurately by wrapping walkSegment
-      let prevM1Ts = -Infinity;
-      for (let i = 0; i < m1.length; i++) {
-        if (m1[i].timestamp + 60_000 <= msg.segFromMs - stepMs) {
-          prevM1Ts = m1[i].timestamp;
-        } else {
-          break;
-        }
-      }
-      let cursor = 0;
-      while (cursor < m1.length && m1[cursor].timestamp + 60_000 <= msg.segFromMs - stepMs) {
-        cursor++;
-      }
-      for (let T = msg.segFromMs; T < msg.segToMs; T += stepMs) {
-        while (cursor < m1.length && m1[cursor].timestamp + 60_000 <= T) {
-          prevM1Ts = m1[cursor].timestamp;
-          cursor++;
-          // Mark that at least one bar closed by T
-        }
-      }
-      // Run walkSegment directly and compute stepsRun cleanly
-      cursor = 0;
-      let lastTs = -Infinity;
-      while (cursor < m1.length && m1[cursor].timestamp + 60_000 <= msg.segFromMs - stepMs) {
-        lastTs = m1[cursor].timestamp;
-        cursor++;
-      }
-      for (let T = msg.segFromMs; T < msg.segToMs; T += stepMs) {
-        let curTs = lastTs;
-        while (cursor < m1.length && m1[cursor].timestamp + 60_000 <= T) {
-          curTs = m1[cursor].timestamp;
-          cursor++;
-        }
-        if (curTs !== lastTs) {
-          stepsRun++;
-          lastTs = curTs;
-        }
-      }
-      void prevM1Ts;
-
-      const timelines = walkSegment({
+      const { timelines, stepsRun } = walkSegmentWithStats({
         spec: msg.spec,
         m1,
         segFromMs: msg.segFromMs,
         segToMs: msg.segToMs,
+        seedHtf: msg.seedHtf,
+        seedLastClosed: msg.seedLastClosed,
         shouldCancel: () => cancelled,
         onProgress: (p) => {
           ctx.postMessage({
@@ -83,6 +44,28 @@ ctx.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       });
 
       ctx.postMessage({ type: 'done', timelines, stepsRun });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message === 'cancelled') {
+        ctx.postMessage({ type: 'cancelled' });
+      } else {
+        ctx.postMessage({ type: 'error', message });
+      }
+    }
+    return;
+  }
+
+  if (msg.type === 'finalize') {
+    cancelled = false;
+    try {
+      const m1 = unpackCandlesFromFloat64(msg.m1);
+      const { trades, nodeCount } = finalizeSegmentsSync({
+        spec: msg.spec,
+        m1,
+        segTimelines: msg.segTimelines,
+        segStartsMs: msg.segStartsMs,
+      });
+      ctx.postMessage({ type: 'finalized', trades, nodeCount });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message === 'cancelled') {

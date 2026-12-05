@@ -163,6 +163,180 @@ def test_get_missing_run_is_404(env):
     assert client.get("/api/backtest/runs/nope").status_code == 404
 
 
+def test_chunked_run_lifecycle_and_stitch_dedup(env):
+    client, _, _ = env
+    start_payload = {
+        "id": "chunk_r1",
+        "symbol": "EURUSD",
+        "from_ms": 0,
+        "to_ms": 3000,
+        "step_sec": 60,
+        "spread_pips": 0.8,
+        "htf_alignment": "ny_close",
+        "chunk_days": 14,
+        "chunks_total": 2,
+        "meta": {"settings": {"enabled": True}, "pointSize": 0.0001, "digits": 5},
+    }
+    r_start = client.post("/api/backtest/runs/start", json=start_payload)
+    assert r_start.status_code == 200
+    started = r_start.json()
+    assert started["id"] == "chunk_r1"
+    assert started["status"] == "running"
+    assert started["completed_until_ms"] == 0
+    assert started["chunks_done"] == 0
+    assert started["chunks_total"] == 2
+    assert started["chunk_days"] == 14
+
+    c0 = client.post(
+        "/api/backtest/runs/chunk_r1/chunks",
+        json={
+            "chunk_idx": 0,
+            "from_ms": 0,
+            "to_ms": 1500,
+            "trades": [
+                {"nodeKey": "A", "entryTimeMs": 100, "isOpen": False},
+                {"nodeKey": "B", "entryTimeMs": 200, "isOpen": True, "boundaryTruncated": True},
+            ],
+            "meta_patch": {"htfCarry": {"1h": [{"timestamp": 0}]}},
+        },
+    )
+    assert c0.status_code == 200
+    assert c0.json()["chunks_done"] == 1
+    assert c0.json()["completed_until_ms"] == 1500
+
+    c1 = client.post(
+        "/api/backtest/runs/chunk_r1/chunks",
+        json={
+            "chunk_idx": 1,
+            "from_ms": 1500,
+            "to_ms": 3000,
+            "trades": [
+                {"nodeKey": "A", "entryTimeMs": 999, "isOpen": False},
+                {"nodeKey": "C", "entryTimeMs": 2500, "isOpen": True},
+            ],
+        },
+    )
+    assert c1.status_code == 200
+    assert c1.json()["chunks_done"] == 2
+    assert c1.json()["completed_until_ms"] == 3000
+
+    # Partial GET before finalize stitches chunks, drops boundaryTruncated, and dedups nodeKey keeping earliest
+    partial = client.get("/api/backtest/runs/chunk_r1").json()
+    assert [t["nodeKey"] for t in partial["trades"]] == ["A", "C"]
+    assert partial["trades"][0]["entryTimeMs"] == 100
+    assert partial["meta"]["htfCarry"] == {"1h": [{"timestamp": 0}]}
+
+    fin = client.post("/api/backtest/runs/chunk_r1/finalize", json={"early_finalize": False})
+    assert fin.status_code == 200
+    fin_body = fin.json()
+    assert fin_body["finalized"] is True
+    assert fin_body["trades_count"] == 2
+    assert fin_body["to_ms"] == 3000
+
+    listing = client.get("/api/backtest/runs", params={"symbol": "EURUSD"}).json()
+    assert len(listing) == 1
+    assert listing[0]["status"] == "completed"
+    assert listing[0]["completed_until_ms"] == 3000
+    assert listing[0]["trades_count"] == 2
+
+    full = client.get("/api/backtest/runs/chunk_r1").json()
+    assert [t["nodeKey"] for t in full["trades"]] == ["A", "C"]
+    assert full["trades"][0]["entryTimeMs"] == 100
+
+
+def test_early_finalize_clamps_to_ms_and_pause_resume_status(env):
+    client, _, _ = env
+    client.post(
+        "/api/backtest/runs/start",
+        json={
+            "id": "chunk_r2",
+            "symbol": "XAUUSD",
+            "from_ms": 0,
+            "to_ms": 3000,
+            "step_sec": 60,
+            "spread_pips": 0.5,
+            "htf_alignment": "epoch",
+            "chunk_days": 7,
+            "chunks_total": 3,
+            "meta": {"settings": {"enabled": True}},
+        },
+    )
+    client.post(
+        "/api/backtest/runs/chunk_r2/chunks",
+        json={
+            "chunk_idx": 0,
+            "from_ms": 0,
+            "to_ms": 1000,
+            "trades": [{"nodeKey": "X1", "entryTimeMs": 500, "isOpen": False}],
+        },
+    )
+    st = client.post(
+        "/api/backtest/runs/chunk_r2/status",
+        json={"status": "paused", "meta_patch": {"pausedAt": 1234}},
+    )
+    assert st.status_code == 200
+    listing = client.get("/api/backtest/runs", params={"symbol": "XAUUSD"}).json()
+    assert listing[0]["status"] == "paused"
+    assert listing[0]["completed_until_ms"] == 1000
+    assert listing[0]["meta"]["pausedAt"] == 1234
+
+    fin = client.post("/api/backtest/runs/chunk_r2/finalize", json={"early_finalize": True})
+    assert fin.status_code == 200
+    assert fin.json()["to_ms"] == 1000
+    listing_after = client.get("/api/backtest/runs", params={"symbol": "XAUUSD"}).json()
+    assert listing_after[0]["status"] == "completed"
+    assert listing_after[0]["to_ms"] == 1000
+    assert listing_after[0]["chunks_total"] == 1
+
+
+def test_delete_chunked_run_removes_chunks_too(env):
+    client, _, _ = env
+    client.post(
+        "/api/backtest/runs/start",
+        json={
+            "id": "chunk_del",
+            "symbol": "EURUSD",
+            "from_ms": 0,
+            "to_ms": 2000,
+            "step_sec": 60,
+            "spread_pips": 0.8,
+            "htf_alignment": "ny_close",
+            "chunk_days": 14,
+            "chunks_total": 2,
+            "meta": {},
+        },
+    )
+    client.post(
+        "/api/backtest/runs/chunk_del/chunks",
+        json={
+            "chunk_idx": 0,
+            "from_ms": 0,
+            "to_ms": 1000,
+            "trades": [{"nodeKey": "D1", "entryTimeMs": 100, "isOpen": False}],
+        },
+    )
+    assert client.delete("/api/backtest/runs/chunk_del").json() == {"deleted": True}
+    assert client.get("/api/backtest/runs/chunk_del").status_code == 404
+    # Re-starting same id starts clean with 0 chunks
+    r2 = client.post(
+        "/api/backtest/runs/start",
+        json={
+            "id": "chunk_del",
+            "symbol": "EURUSD",
+            "from_ms": 0,
+            "to_ms": 2000,
+            "step_sec": 60,
+            "spread_pips": 0.8,
+            "htf_alignment": "ny_close",
+            "chunk_days": 14,
+            "chunks_total": 2,
+            "meta": {},
+        },
+    )
+    assert r2.status_code == 200
+    assert client.get("/api/backtest/runs/chunk_del").json()["trades"] == []
+
+
 def test_import_start_validates_dates(env):
     client, _, stub = env
     base = {"symbol": "EURUSD"}

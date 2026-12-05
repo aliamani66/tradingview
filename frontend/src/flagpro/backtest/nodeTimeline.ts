@@ -80,6 +80,10 @@ function computeOriginAnchorPrice(
   return price;
 }
 
+export function cloneIdentityFast(id: NodeIdentity): NodeIdentity {
+  return { ...id, roles: [...id.roles] };
+}
+
 function cloneBoxWithoutPassport(box: FlagBoxItem): FlagBoxItem {
   const { passport: _passport, ...rest } = box;
   return structuredClone(rest);
@@ -105,16 +109,8 @@ export class TimelineRecorder {
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
 
-      const identity = box.identity
-        ? structuredClone(box.identity)
-        : buildNodeIdentity(box, this.settings);
-      const nodeTypeKey = box.nodeTypeKey ?? formatNodeName(identity, { showRefTf: true });
-      const nodeName =
-        box.displayLabel ||
-        formatNodeName(identity, {
-          showRefTf: this.settings.showOriginSourceTag,
-          separator: this.settings.labelFormat === 'full_chain' ? ' > ' : '/',
-        });
+      const identitySrc = box.identity ?? buildNodeIdentity(box, this.settings);
+      const nodeTypeKey = box.nodeTypeKey ?? formatNodeName(identitySrc, { showRefTf: true });
       const isBuy = resolveTradeDirection(box, this.settings);
       const sig = `${nodeTypeKey}|${isBuy ? 'B' : 'S'}`;
 
@@ -124,6 +120,14 @@ export class TimelineRecorder {
         curOpen.toMs = tMs;
         this.openByKey.delete(key);
       }
+
+      const identity = cloneIdentityFast(identitySrc);
+      const nodeName =
+        box.displayLabel ||
+        formatNodeName(identity, {
+          showRefTf: this.settings.showOriginSourceTag,
+          separator: this.settings.labelFormat === 'full_chain' ? ' > ' : '/',
+        });
 
       const dpBest = this.settings.enableDP ? highestLink(box.dpLinks) : null;
       const mouthBest = highestLink(box.mouthLinks);
@@ -221,7 +225,7 @@ export function mergeSegmentTimelines(
 
       const clonedNext = nextTl.intervals.map((iv) => ({
         ...iv,
-        identity: structuredClone(iv.identity),
+        identity: cloneIdentityFast(iv.identity),
         box: cloneBoxWithoutPassport(iv.box),
       }));
 
@@ -254,7 +258,7 @@ export function mergeSegmentTimelines(
         tf: tl.tf,
         intervals: tl.intervals.map((iv) => ({
           ...iv,
-          identity: structuredClone(iv.identity),
+          identity: cloneIdentityFast(iv.identity),
           box: cloneBoxWithoutPassport(iv.box),
         })),
       });

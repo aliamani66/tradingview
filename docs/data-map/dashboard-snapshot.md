@@ -16,8 +16,10 @@
 
 | File | Role | Where | Note |
 |---|---|---|---|
-| `frontend/src/flagpro/backtest/backtestApi.ts` | define, carry | `StoredRunSummary`, `StoredRun`, `mapRunSummary`, `listRuns`, `getRun` | API client and types for stored backtest runs (`/api/backtest/runs`). |
-| `frontend/src/flagpro/dashboard/BacktestPanel.tsx` | show, use | `storedRuns`, `StoredRunSummary` | Lists stored runs with select and delete buttons. |
+| `frontend/src/flagpro/backtest/backtestApi.ts` | define, carry | `StoredRunSummary`, `StoredRunStatus`, `StoredRun`, `mapRunSummary`, `listRuns`, `getRun`, `startRun`, `saveRunChunk`, `finalizeRun`, `setRunStatus` | API client and types for stored and chunked backtest runs (`/api/backtest/runs*`). |
+| `frontend/src/flagpro/backtest/chunkedRunner.ts` | carry, use | `StoredRunSummary`, `StoredRunStatus`, `runChunkedBacktest` | Runs date chunks, saves per-chunk progress via `saveRunChunk`, handles Pause/Resume status updates and finalization. |
+| `frontend/src/flagpro/dashboard/backtestPanelLogic.ts` | compute | `StoredRunSummary`, `isRunResumable`, `formatRunProgressBadge` | Determines resumable run status and formats incomplete progress badges. |
+| `frontend/src/flagpro/dashboard/BacktestPanel.tsx` | show, use | `storedRuns`, `StoredRunSummary` | Lists stored/resumable runs with Resume, View Partial, Early Finalize, and Delete actions. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show, carry | `DashboardSource`, `storedRuns`, `describeRun`, `FlagProComputedSnapshot` | Source selector (live or a stored run) and header symbol/timeframe from the snapshot. |
 | `frontend/src/flagpro/dashboard/dataSource.ts` | define, compute | `DashboardSource`, `runToSnapshot`, `isBacktestSnapshot`, `describeRun` | Converts a `StoredRun` to a snapshot; its stats come from `summarizeTradeStats` (same rule as the live chart). |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use, carry | `snapshot`, `dataSource`, `storedRuns`, `loadInitialDashboardSource`, `persistDashboardSource` | Holds the current snapshot, loads it from DB or run, persists the chosen source. |

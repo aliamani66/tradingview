@@ -51,7 +51,13 @@ describe.each(modes)('pivot timing ($name)', ({ cfg }) => {
 
 describe('pivot timing on short series', () => {
   it('a series shorter than swingBars*2+6 returns [] and does not throw', () => {
-    expect(buildAlternatingPivots(makeV().slice(0, 9), DEFAULT_FLAGPRO_SETTINGS.zigzag, 0.01)).toEqual([]);
+    expect(
+      buildAlternatingPivots(
+        makeV().slice(0, 9),
+        { ...DEFAULT_FLAGPRO_SETTINGS.zigzag, mode: 'flagpro_swing' },
+        0.01
+      )
+    ).toEqual([]);
   });
 });
 

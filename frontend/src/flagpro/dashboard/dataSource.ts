@@ -25,7 +25,11 @@ export function isBacktestSnapshot(s: FlagProComputedSnapshot | null): boolean {
 export function describeRun(r: StoredRunSummary): string {
   const stepLabel = r.stepSec === 300 ? '5m' : `${Math.max(1, Math.round(r.stepSec / 60))}m`;
   const countStr = Number(r.tradesCount || 0).toLocaleString('en-US');
-  return `${r.symbol} · ${fmtUtcDate(r.fromMs)} → ${fmtUtcDate(r.toMs)} · ${stepLabel} · ${countStr} معامله`;
+  const isIncomplete = r.status !== undefined && r.status !== 'completed';
+  const endMs =
+    isIncomplete && (r.completedUntilMs ?? 0) > r.fromMs ? r.completedUntilMs! : r.toMs;
+  const suffix = isIncomplete ? ' · ناتمام' : '';
+  return `${r.symbol} · ${fmtUtcDate(r.fromMs)} → ${fmtUtcDate(endMs)} · ${stepLabel} · ${countStr} معامله${suffix}`;
 }
 
 function normalizeStoredTrade(raw: Partial<BacktestTrade>, idx: number): SimulatedTradeSetup & Partial<BacktestTrade> {
@@ -118,6 +122,13 @@ export function runToSnapshot(run: StoredRun): FlagProComputedSnapshot {
   // One shared rule with the live chart (M-01 / M-02). `isOpen` is `!isClosed` for stored trades, so `isClosed` is the single test.
   const tradeStats = summarizeTradeStats(trades);
 
+  const effectiveMaxTimeMs =
+    run.status !== undefined &&
+    run.status !== 'completed' &&
+    (run.completedUntilMs ?? 0) > run.fromMs
+      ? run.completedUntilMs!
+      : run.toMs;
+
   return {
     symbol: run.symbol,
     chartTf: 'backtest',
@@ -126,7 +137,7 @@ export function runToSnapshot(run: StoredRun): FlagProComputedSnapshot {
     pipSize,
     computedAtMs: run.createdAtMs || Date.now(),
     minTimeMs: run.fromMs,
-    maxTimeMs: run.toMs,
+    maxTimeMs: effectiveMaxTimeMs,
     chartZigZag: [],
     boxes: [],
     visibleBoxes: [],

@@ -9,7 +9,7 @@ import {
   SimulatedTradeSetup,
 } from '../types';
 import { bucketStartMs, buildHtfFromM1, HtfAlignment } from './htfBuilder';
-import { NodeTimeline } from './nodeTimeline';
+import { cloneIdentityFast, NodeInterval, NodeTimeline } from './nodeTimeline';
 import { BacktestRunSpec } from './runSettings';
 
 const M1_MS = 60_000;
@@ -18,6 +18,7 @@ export interface BacktestTrade extends SimulatedTradeSetup {
   nodeKey: string;
   labelFirstSeenMs: number; // fromMs of the interval the entry belongs to
   isOpen: boolean; // not closed when the data ended
+  boundaryTruncated?: boolean; // open at end of an intermediate chunk; stripped on stitch
   dpBreakDir: 'up' | 'down' | null;
   mouthBreakDir: 'up' | 'down' | null;
   mouthParentTfTag: string;
@@ -28,6 +29,55 @@ export interface BacktestTrade extends SimulatedTradeSetup {
     bottom: number;
     confirmationTimeMs: number;
   };
+}
+
+interface TimelineIndexEntry {
+  tl: NodeTimeline;
+  firstFromMs: number;
+  lastEndMs: number | null;
+  tfSec: number;
+}
+
+function buildTimelineIndex(timelines: NodeTimeline[]): TimelineIndexEntry[] {
+  const entries: TimelineIndexEntry[] = [];
+  for (const tl of timelines) {
+    if (tl.intervals.length === 0) continue;
+    const firstFromMs = tl.intervals[0].fromMs;
+    const lastEndMs = tl.intervals[tl.intervals.length - 1].toMs;
+    entries.push({
+      tl,
+      firstFromMs,
+      lastEndMs,
+      tfSec: FLAGPRO_TF_SECONDS[tl.tf],
+    });
+  }
+  entries.sort((a, b) => a.firstFromMs - b.firstFromMs);
+  return entries;
+}
+
+function findLatestIntervalAt(
+  intervals: NodeInterval[],
+  entryTimeMs: number,
+): NodeInterval | null {
+  const n = intervals.length;
+  if (n === 0 || intervals[0].fromMs > entryTimeMs) return null;
+  if (n <= 8) {
+    let latest: NodeInterval | null = null;
+    for (let i = 0; i < n; i++) {
+      const iv = intervals[i];
+      if (iv.fromMs > entryTimeMs) break;
+      latest = iv;
+    }
+    return latest;
+  }
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (intervals[mid].fromMs <= entryTimeMs) lo = mid;
+    else hi = mid - 1;
+  }
+  return intervals[lo];
 }
 
 /** Upper bound index of 1m bars closed by `asOfMs` (`timestamp + 60_000 <= asOfMs`). */
@@ -95,6 +145,7 @@ export function simulateTimelineTrades(params: {
       : safePoint;
   const spreadPriceOverride = Math.max(0, spec.spreadPips * pipSize);
   const atrPeriod = spec.settings.slAtrPeriod || 14;
+  const timelineIndex = buildTimelineIndex(timelines);
 
   const out: BacktestTrade[] = [];
 
@@ -161,7 +212,7 @@ export function simulateTimelineTrades(params: {
       }
 
       const passport = buildCausalPassportForTrade({
-        timelines,
+        timelineIndex,
         targetBox: interval.box,
         targetIdentity: interval.identity,
         entryTimeMs: sim.entryTimeMs,
@@ -173,7 +224,7 @@ export function simulateTimelineTrades(params: {
         id: `bt_${tl.key}_${sim.entryTimeMs}`,
         nodeName: interval.nodeName,
         nodeTypeKey: interval.nodeTypeKey,
-        identity: structuredClone(interval.identity),
+        identity: cloneIdentityFast(interval.identity),
         passport,
         isBuy: interval.isBuy,
         passesRoleFilter: true,
@@ -209,35 +260,36 @@ export function simulateTimelineTrades(params: {
  * so fractal nesting, swap lineage, and IP anchors match live runs with zero future look-ahead.
  */
 function buildCausalPassportForTrade(params: {
-  timelines: NodeTimeline[];
+  timelineIndex: TimelineIndexEntry[];
   targetBox: FlagBoxItem;
   targetIdentity: NodeTimeline['intervals'][number]['identity'];
   entryTimeMs: number;
   spec: BacktestRunSpec;
 }): BoxNodePassport | undefined {
-  const { timelines, targetBox, targetIdentity, entryTimeMs, spec } = params;
+  const { timelineIndex, targetBox, targetIdentity, entryTimeMs, spec } = params;
   const selfCopy: FlagBoxItem = {
     ...targetBox,
     passport: undefined,
-    identity: structuredClone(targetIdentity),
+    identity: cloneIdentityFast(targetIdentity),
   };
   const selfSec = FLAGPRO_TF_SECONDS[targetBox.tf];
   const causalPool: FlagBoxItem[] = [selfCopy];
 
-  for (const tl of timelines) {
-    let latestIv: NodeTimeline['intervals'][number] | null = null;
-    for (const iv of tl.intervals) {
-      if (iv.fromMs > entryTimeMs) break;
-      latestIv = iv;
+  for (let i = 0; i < timelineIndex.length; i++) {
+    const entry = timelineIndex[i];
+    if (entry.firstFromMs > entryTimeMs) break;
+    const isHtf = entry.tfSec > selfSec;
+    if (isHtf && entry.lastEndMs !== null && entry.lastEndMs <= entryTimeMs) {
+      continue;
     }
+    const latestIv = findLatestIntervalAt(entry.tl.intervals, entryTimeMs);
     if (!latestIv || latestIv.box.id === selfCopy.id) continue;
-    const isHtf = FLAGPRO_TF_SECONDS[tl.tf] > selfSec;
     const aliveAtEntry = latestIv.toMs === null || latestIv.toMs > entryTimeMs;
     if (isHtf && !aliveAtEntry) continue;
     causalPool.push({
       ...latestIv.box,
       passport: undefined,
-      identity: structuredClone(latestIv.identity),
+      identity: cloneIdentityFast(latestIv.identity),
     });
   }
 

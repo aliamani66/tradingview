@@ -23,6 +23,7 @@ INSPECT_REBUILD_TFS = ["5m", "15m", "30m", "1h"]
 _FAR_FUTURE_MS = 4_102_444_800_000  # 2100-01-01
 
 _RUN_FIELDS = ("id", "symbol", "from_ms", "to_ms", "step_sec", "spread_pips", "htf_alignment", "trades")
+_START_RUN_FIELDS = ("id", "symbol", "from_ms", "to_ms", "step_sec", "spread_pips", "htf_alignment")
 
 _store: Optional[BacktestStore] = None
 _import_service: Optional[BacktestImportService] = None
@@ -121,6 +122,62 @@ def candles(
     rows = _get_store().get_m1(_norm_symbol(symbol), from_ms, to_ms, limit)
     next_from = rows[-1]["timestamp"] + MINUTE_MS if len(rows) >= limit else None
     return {"candles": rows, "next_from_ms": next_from}
+
+
+@backtest_router.post("/runs/start")
+def start_run(payload: Dict[str, Any]) -> Dict[str, Any]:
+    missing = [f for f in _START_RUN_FIELDS if f not in payload]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Missing fields: {', '.join(missing)}")
+    run_id = str(payload["id"]).strip()
+    if not run_id:
+        raise HTTPException(status_code=400, detail="id must not be empty")
+    try:
+        return flagpro_service.start_backtest_run(
+            {**payload, "id": run_id, "symbol": _norm_symbol(str(payload["symbol"]))}
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid run: {exc}")
+
+
+@backtest_router.post("/runs/{run_id}/chunks")
+def save_run_chunk(run_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    for req_field in ("chunk_idx", "from_ms", "to_ms", "trades"):
+        if req_field not in payload:
+            raise HTTPException(status_code=400, detail=f"Missing field: {req_field}")
+    try:
+        return flagpro_service.save_backtest_chunk(run_id, payload)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Run not found")
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid chunk: {exc}")
+
+
+@backtest_router.post("/runs/{run_id}/finalize")
+def finalize_run(run_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    body = payload or {}
+    meta_patch = body.get("meta_patch") if isinstance(body.get("meta_patch"), dict) else None
+    res = flagpro_service.finalize_backtest_run(
+        run_id,
+        early_finalize=bool(body.get("early_finalize", False)),
+        meta_patch=meta_patch,
+    )
+    if res is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return res
+
+
+@backtest_router.post("/runs/{run_id}/status")
+def update_run_status(run_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    status = str(payload.get("status") or "").strip()
+    meta_patch = payload.get("meta_patch") if isinstance(payload.get("meta_patch"), dict) else None
+    try:
+        res = flagpro_service.update_backtest_run_status(run_id, status, meta_patch=meta_patch)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if res is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return res
 
 
 @backtest_router.post("/runs")

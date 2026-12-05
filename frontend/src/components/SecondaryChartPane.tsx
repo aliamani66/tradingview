@@ -2,6 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { init, dispose, Chart, OverlayEvent } from 'klinecharts';
 import { api } from '../services/api';
 import { marketWs } from '../services/ws';
+import {
+  captureVisibleViewportTimestamps,
+  loadReplayWindowWithHistory,
+} from '../services/replayChartView';
 import { sliceCandlesAtReplayTime } from '../services/replayEngine';
 import {
   setOverlayFromPixelConverter,
@@ -595,17 +599,27 @@ export const SecondaryChartPane: React.FC<SecondaryChartPaneProps> = ({ paneId }
     setPaneTick(null);
     const isSyncedReplay =
       replay.isActive && !replay.isSelectingCut && paneSymbol === symbol && replay.replayTimeMs > 0;
+    const viewport = isSyncedReplay ? captureVisibleViewportTimestamps(chart) : null;
+    const coverageTargetTs = viewport ? (viewport.rightTs ?? viewport.leftTs) : null;
     const req = isSyncedReplay
-      ? api.getCandlesWindow(paneSymbol, paneTf, replay.replayTimeMs, 350, 1000)
+      ? loadReplayWindowWithHistory({
+          anchorMs: replay.replayTimeMs,
+          fetchHistory: () => api.getCandles(paneSymbol, paneTf, 1500, replay.replayTimeMs),
+          fetchWindow: () => api.getCandlesWindow(paneSymbol, paneTf, replay.replayTimeMs, 350, 1000),
+          coverageTargetTs,
+          fetchOlderPage: (beforeTs) => api.getCandles(paneSymbol, paneTf, 5000, beforeTs),
+          maxExtraPages: 2,
+        })
       : api.getCandles(paneSymbol, paneTf, 500);
 
     req
       .then((res) => {
         if (cancelled) return;
-        digitsRef.current = res.digits;
+        const resolvedDigits = res.digits ?? digitsRef.current;
+        digitsRef.current = resolvedDigits;
         rawCandlesRef.current = res.candles;
         setPaneCandlesState(res.candles);
-        chart.setPriceVolumePrecision(res.digits, 0);
+        chart.setPriceVolumePrecision(resolvedDigits, 0);
         const curReplay = useChartStore.getState().replay;
         const base =
           curReplay.isActive &&
@@ -621,7 +635,7 @@ export const SecondaryChartPane: React.FC<SecondaryChartPaneProps> = ({ paneId }
               ).visible
             : res.candles;
         const data =
-          chartType === 'heikin_ashi' ? computeHeikinAshi(base, res.digits) : base;
+          chartType === 'heikin_ashi' ? computeHeikinAshi(base, resolvedDigits) : base;
         chart.applyNewData(data, isSyncedReplay ? false : res.has_more);
       })
       .catch(() => {});

@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { applyNewDataKeepingView, ViewKeepingChart } from '../replayChartView';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  applyNewDataKeepingView,
+  loadReplayWindowWithHistory,
+  ViewKeepingChart,
+} from '../replayChartView';
 
 interface Bar {
   timestamp: number;
@@ -55,5 +59,29 @@ describe('applyNewDataKeepingView', () => {
     applyNewDataKeepingView(chart, bars(400), false);
 
     expect(chart.rightEdgeTs()).toBe(399 * MIN);
+  });
+});
+
+describe('loadReplayWindowWithHistory (N-01)', () => {
+  it('prepends count-based older history before a session-gapped replay window', async () => {
+    const anchorMs = 2000 * MIN;
+    const history = Array.from({ length: 1500 }, (_, i) => ({
+      timestamp: anchorMs - (1500 - i) * MIN,
+    }));
+    const windowBars = [
+      ...Array.from({ length: 40 }, (_, i) => ({ timestamp: anchorMs - (40 - i) * MIN })),
+      ...Array.from({ length: 100 }, (_, i) => ({ timestamp: anchorMs + i * MIN })),
+    ];
+
+    const res = await loadReplayWindowWithHistory({
+      anchorMs,
+      fetchHistory: vi.fn(async () => ({ candles: history, has_more: true })),
+      fetchWindow: vi.fn(async () => ({ candles: windowBars, digits: 2, has_more: true })),
+    });
+
+    expect(res.digits).toBe(2);
+    expect(res.candles.length).toBe(1600);
+    expect(res.candles[0].timestamp).toBe(anchorMs - 1500 * MIN);
+    expect(res.candles[res.candles.length - 1].timestamp).toBe(anchorMs + 99 * MIN);
   });
 });

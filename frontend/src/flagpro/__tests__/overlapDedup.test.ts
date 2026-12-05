@@ -9,6 +9,13 @@ function run(removeOverlapping: boolean) {
   const d = DEFAULT_FLAGPRO_SETTINGS;
   const settings: FlagProSettings = {
     ...d,
+    zigzag: {
+      ...d.zigzag,
+      mode: 'flagpro_swing',
+      depth: 6,
+      swingBars: 3,
+      backstep: 2,
+    },
     smartDisplayMode: false,
     historyDaysBack: 0,
     removeOverlapping,

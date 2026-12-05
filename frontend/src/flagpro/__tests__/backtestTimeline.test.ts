@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cloneIdentityFast,
   mergeSegmentTimelines,
   nodeKeyOf,
   signatureOf,
@@ -220,5 +221,25 @@ describe('nodeTimeline recorder and merge', () => {
     const [tl] = rec.finish();
     expect(tl.intervals[0].box.top).toBe(2010);
     expect(tl.intervals[0].box.passport).toBeUndefined();
+  });
+
+  it('cloneIdentityFast isolates roles array and fast observe preserves immutability across unchanged steps', () => {
+    const id = buildNodeIdentity(makeBox(), DEFAULT_FLAGPRO_SETTINGS);
+    const copy = cloneIdentityFast(id);
+    copy.roles.push('Origin');
+    expect(id.roles).not.toContain('Origin');
+
+    const rec = new TimelineRecorder(DEFAULT_FLAGPRO_SETTINGS);
+    const b = makeBox({ top: 2015 });
+    rec.observe(100, [b], []);
+    // Mutating source box on subsequent unchanged steps does not mutate recorded interval
+    b.top = 2099;
+    rec.observe(200, [b], []);
+    rec.observe(300, [b], []);
+
+    const [tl] = rec.finish();
+    expect(tl.intervals).toHaveLength(1);
+    expect(tl.intervals[0].box.top).toBe(2015);
+    expect(tl.intervals[0].signature).toBe(signatureOf(b, DEFAULT_FLAGPRO_SETTINGS));
   });
 });

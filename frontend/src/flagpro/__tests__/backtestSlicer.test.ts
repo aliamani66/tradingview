@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { AsOfMtfSlicer, DEFAULT_BAR_CAPS } from '../backtest/asOfSlicer';
+import {
+  AsOfMtfSlicer,
+  buildSeedHtfFromM1,
+  DEFAULT_BAR_CAPS,
+  exportHtfCarry,
+  HtfSeedMap,
+} from '../backtest/asOfSlicer';
 import { buildHtfFromM1, HtfAlignment } from '../backtest/htfBuilder';
 import { Candle } from '../../types/chart';
 import { FlagProTimeframe, TF_TOP_DOWN_ORDER } from '../types';
@@ -184,4 +190,29 @@ describe('AsOfMtfSlicer', () => {
     expect(slicer.advanceTo(start + 100_000 * MIN).mtfCandles['1m']!.length).toBe(DEFAULT_BAR_CAPS['1m']);
     expect(elapsedMs).toBeLessThan(3000);
   });
+
+  for (const alignment of ['ny_close', 'epoch'] as HtfAlignment[]) {
+    it(`pre-seeded slicer matches full-history slicer at any split point (${alignment})`, () => {
+      const base = Date.UTC(2024, 0, 1);
+      const m1Full = makeM1(base, base + 90 * DAY);
+      const splitTs = base + 40 * DAY + 13 * HOUR + 37 * MIN; // mid-week, mid-day, mid-hour split
+      const targetTs = base + 75 * DAY;
+
+      const slicerA = new AsOfMtfSlicer(m1Full, alignment);
+      const viewA = slicerA.advanceTo(targetTs);
+
+      const seedHtf: HtfSeedMap = buildSeedHtfFromM1(m1Full, splitTs, alignment);
+      const m1Tail = m1Full.filter((c) => c.timestamp >= splitTs);
+      const slicerB = new AsOfMtfSlicer(m1Tail, alignment, undefined, seedHtf);
+      const viewB = slicerB.advanceTo(targetTs);
+
+      for (const tf of ['1h', '4h', '1D', '1W'] as const) {
+        expect(viewB.mtfCandles[tf], `${tf} parity`).toEqual(viewA.mtfCandles[tf]);
+      }
+
+      const carry = exportHtfCarry(viewB);
+      expect(carry['1h']?.length).toBe(viewB.mtfCandles['1h']?.length);
+      expect(carry['1W']?.length).toBe(viewB.mtfCandles['1W']?.length);
+    });
+  }
 });

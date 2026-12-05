@@ -701,12 +701,12 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   historyDaysBack: 15,
 
   zigzag: {
-    mode: 'flagpro_swing',
-    depth: 6, // TV Standard: 6 => 3 bars left / 3 bars right
-    swingBars: 3, // Default Swing Bars = 3
+    mode: 'tv_standard',
+    depth: 2, // Temporary F-01 most-sensitive TV Standard default (2 bars)
+    swingBars: 3, // Default Swing Bars = 3 when switching to FlagPro Swing
     deviationPct: 0,
     deviationPoints: 0,
-    backstep: 2,
+    backstep: 1,
     includeDevelopingLeg: true,
   },
   showChartZigZag: true,

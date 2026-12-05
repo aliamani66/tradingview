@@ -345,3 +345,13 @@
   - حلقهٔ بررسی جهت‌های مجزا (`sideIdx = 1, 2`) و ضریب `× ۳` از `searchStrategies` و `countOptimizerCombinations` حذف شد تا بهینه‌ساز فقط معاملات تجمیعی (`ALL`) هر گره را ارزیابی کند.
 - **جداسازی چشمی هدر و تایل‌های بالای داشبورد (`DashboardHeaderKpis.tsx` و `dashboard.css`):**
   - بخش بالایی داشبورد (هدر، نوار ابزار، فیلترها و تایل‌های KPI) در باکس مشخص `.fp-top-deck` با پس‌زمینه، کادر و سایهٔ متمایز از فضای تب‌های پایین صفحه جدا شد (سازگار با هر ۴ تم داشبورد).
+
+---
+
+## ۳۱. موتور جدید بک‌تست عمیق تکه‌تکه (`F-03`)، رفع کرش پنل راست (`B-01`) و بهبود ریپلای (`N-01`, `N-04`) [پیاده‌سازی و تست کامل شد ✓]
+- **موتور بک‌تست عمیق تکه‌تکه با ذخیرهٔ فوری SQLite و Pause/Resume (`F-03`):**
+  - **تنظیمات موتور و تشخیص `CPU` (`engineSettings.ts`):** تشخیص خودکار هسته‌های پردازنده (`detectCpuAdvisor`)، انتخاب خودکار/دستی تعداد کارگر، تنظیم دورهٔ ذخیرهٔ تکه‌ای (`7/14/30/60` روز یا دلخواه)، وقفهٔ آزادسازی حافظه بین تکه‌ها، برآوردگر فشار رم (`estimateChunkLoad`) و هشدار بسته‌شدن تب (`beforeunload`).
+  - **بهینه‌سازی رم و سرعت مرورگر (`asOfSlicer.ts`, `nodeTimeline.ts`, `tradePass.ts`, `runner.ts`, `backtest.worker.ts`):** برش دقیق کندل‌های `1m` به ازای هر کارگر همراه با پیش‌بارگذاری سبک تایم‌های بالاتر (`5m`..`1W`)، بررسی سریع امضای گره قبل از `structuredClone`، ایندکس‌کردن بازسازی علی پاسپورت، و انتقال تجمیع و شبیه‌سازی نهایی به Web Worker (`finalize`) بدون فریز شدن ترد اصلی UI.
+  - **ذخیرهٔ تکه‌تکه در SQLite و ادامهٔ بدون افت (`flagpro_service.py`, `backtest_api.py`, `backtestApi.ts`, `chunkedRunner.ts`, `dataSource.ts`, `BacktestPanel.tsx`, `DashboardHeaderKpis.tsx`):** جدول `flagpro_backtest_chunks`، اندپوینت‌های `/runs/start`، `/runs/{id}/chunks`، `/runs/{id}/finalize` و `/runs/{id}/status`، حذف معاملات نیمه‌تمامِ مرز تکه (`boundaryTruncated`)، توقف موقت فوری (`Pause`)، ادامه (`Resume` حتی پس از ریلود یا کرش)، مشاهدهٔ `آمار تا اینجا` با محدودکردن دقیق بازه به `completedUntilMs` (حفظ دقت `۷۰/۳۰` بهینه‌ساز)، و `تکمیل با همین مقدار`.
+- **رفع باگ کرش جمع‌کردن پنل راست (`B-01`):** انتقال `useFlagProStore` به بالای `if (!watchlistVisible) return null;` در `RightWatchlist.tsx` همراه با تست رگرسیون (`RightWatchlistHooks.test.ts`).
+- **بهبود ریپلای (`N-01` و `N-04`):** دریافت تاریخچهٔ ۱۵۰۰ کندلی در پنجره‌های دوم و سوم چارت هنگام ریپلای (`SecondaryChartPane.tsx` و `replayChartView.ts`) و افزایش عمر کش چندتایم‌فریمی به ۱ ساعت در حالت ریپلای (`mtfDataManager.ts`).

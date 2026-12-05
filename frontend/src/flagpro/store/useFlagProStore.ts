@@ -85,6 +85,7 @@ const LS_FLAGPRO_KEY = 'pro_charts_flagpro_settings_v3';
 const LS_SWING3_MIGRATED_KEY = 'pro_charts_flagpro_mig_swing3_v1';
 const LS_ULTRACLEAN_MIGRATED_KEY = 'pro_charts_flagpro_mig_ultraclean_v1';
 const LS_ALL_TF_IP_MOUTH_MIGRATED_KEY = 'pro_charts_flagpro_mig_all_tf_ip_mouth_v1';
+const LS_ZZ_SENSITIVE_MIGRATED_KEY = 'pro_charts_flagpro_mig_zz_sensitive_v1';
 
 function structuredCloneSettings(s: FlagProSettings): FlagProSettings {
   return JSON.parse(JSON.stringify(s));
@@ -166,13 +167,14 @@ export function loadStoredSettings(): FlagProSettings {
   }
 }
 
-function loadInitialSettings(): FlagProSettings {
+export function loadInitialSettings(): FlagProSettings {
   try {
     const raw = localStorage.getItem(LS_FLAGPRO_KEY);
     if (!raw) {
       localStorage.setItem(LS_SWING3_MIGRATED_KEY, '1');
       localStorage.setItem(LS_ULTRACLEAN_MIGRATED_KEY, '1');
       localStorage.setItem(LS_ALL_TF_IP_MOUTH_MIGRATED_KEY, '1');
+      localStorage.setItem(LS_ZZ_SENSITIVE_MIGRATED_KEY, '1');
       return structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
     }
     const merged = mergeLoadedSettings(JSON.parse(raw));
@@ -181,6 +183,28 @@ function loadInitialSettings(): FlagProSettings {
       if (merged.zigzag.swingBars === 6) merged.zigzag.swingBars = 3;
       if (merged.zigzag.depth === 12) merged.zigzag.depth = 6;
       localStorage.setItem(LS_SWING3_MIGRATED_KEY, '1');
+      migrated = true;
+    }
+    if (!localStorage.getItem(LS_ZZ_SENSITIVE_MIGRATED_KEY)) {
+      const z = merged.zigzag;
+      if (
+        z.mode === 'flagpro_swing' &&
+        z.swingBars === 3 &&
+        z.depth === 6 &&
+        z.backstep === 2 &&
+        (z.deviationPct ?? 0) === 0 &&
+        (z.deviationPoints ?? 0) === 0
+      ) {
+        merged.zigzag = {
+          ...z,
+          mode: 'tv_standard',
+          depth: 2,
+          deviationPct: 0,
+          deviationPoints: 0,
+          backstep: 1,
+        };
+      }
+      localStorage.setItem(LS_ZZ_SENSITIVE_MIGRATED_KEY, '1');
       migrated = true;
     }
     if (!localStorage.getItem(LS_ULTRACLEAN_MIGRATED_KEY)) {

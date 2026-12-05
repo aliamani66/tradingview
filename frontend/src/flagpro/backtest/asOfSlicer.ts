@@ -1,8 +1,12 @@
 import { Candle } from '../../types/chart';
 import { FlagProTimeframe, MtfCandleMap, TF_TOP_DOWN_ORDER } from '../types';
-import { bucketStartMs, HtfAlignment } from './htfBuilder';
+import { bucketStartMs, buildHtfFromM1, HtfAlignment } from './htfBuilder';
 
 const M1_MS = 60_000;
+
+export type HtfSeedTimeframe = '5m' | '15m' | '1h' | '4h' | '1D' | '1W';
+export type HtfSeedMap = Partial<Record<HtfSeedTimeframe, Candle[]>>;
+const SEED_TFS: readonly HtfSeedTimeframe[] = ['1W', '1D', '4h', '1h', '15m', '5m'];
 
 /** Maximum number of bars kept per timeframe (oldest bars are dropped first). */
 export const DEFAULT_BAR_CAPS: Record<FlagProTimeframe, number> = {
@@ -30,6 +34,123 @@ interface TfSeries {
   bars: Candle[];
   /** The newest bar of this series (still forming while its bucket is open); mutated in place */
   last: Candle | null;
+  seedFloorBucketMs: number;
+  seedLastClosed: boolean;
+}
+
+function upperBoundTs(candles: Candle[], beforeTs: number): number {
+  let lo = 0;
+  let hi = candles.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (candles[mid].timestamp < beforeTs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function trimToCap(bars: Candle[], cap: number): Candle[] {
+  if (bars.length <= cap) return bars.map((b) => ({ ...b }));
+  return bars.slice(bars.length - cap).map((b) => ({ ...b }));
+}
+
+/**
+ * Builds compact `1h/4h/1D/1W` seed bars from `m1` strictly before `beforeM1Ts`,
+ * optionally chaining an earlier `priorSeed` (whose trailing bucket may already be closed).
+ */
+export function buildSeedHtfFromM1(
+  m1: Candle[],
+  beforeM1Ts: number,
+  alignment: HtfAlignment,
+  priorSeed?: HtfSeedMap,
+  priorSeedLastClosed = false,
+): HtfSeedMap {
+  const cutoffIdx = upperBoundTs(m1, beforeM1Ts);
+  const prefix = cutoffIdx > 0 ? m1.slice(0, cutoffIdx) : [];
+  const out: HtfSeedMap = {};
+
+  for (const tf of SEED_TFS) {
+    const cap = DEFAULT_BAR_CAPS[tf];
+    const prior = priorSeed?.[tf] ?? [];
+    const built = prefix.length > 0 ? buildHtfFromM1(prefix, tf, alignment) : [];
+
+    if (prior.length === 0) {
+      if (built.length > 0) out[tf] = trimToCap(built, cap);
+      continue;
+    }
+    if (built.length === 0) {
+      out[tf] = trimToCap(prior, cap);
+      continue;
+    }
+
+    const priorLastTs = prior[prior.length - 1].timestamp;
+    let merged: Candle[];
+    if (priorSeedLastClosed) {
+      const newer = built.filter((b) => b.timestamp > priorLastTs);
+      merged = [...prior, ...newer];
+    } else {
+      const firstBuiltTs = built[0].timestamp;
+      const older = prior.filter((b) => b.timestamp < firstBuiltTs);
+      if (priorLastTs === firstBuiltTs) {
+        const p = prior[prior.length - 1];
+        const b = built[0];
+        const combined: Candle = {
+          timestamp: p.timestamp,
+          open: p.open,
+          high: Math.max(p.high, b.high),
+          low: Math.min(p.low, b.low),
+          close: b.close,
+          volume: (p.volume || 0) + (b.volume || 0),
+        };
+        merged = [...older, combined, ...built.slice(1)];
+      } else {
+        merged = [...older, ...built];
+      }
+    }
+    out[tf] = trimToCap(merged, cap);
+  }
+
+  return out;
+}
+
+/** Extracts compact `1h/4h/1D/1W` carry bars from an `AsOfView` for chunk persistence / resumption. */
+export function exportHtfCarry(
+  view: AsOfView,
+  barCaps?: Partial<Record<HtfSeedTimeframe, number>>,
+): HtfSeedMap {
+  const out: HtfSeedMap = {};
+  for (const tf of SEED_TFS) {
+    const src = view.mtfCandles[tf];
+    if (!src || src.length === 0) continue;
+    const cap = barCaps?.[tf] ?? DEFAULT_BAR_CAPS[tf];
+    out[tf] = trimToCap(src, cap);
+  }
+  return out;
+}
+
+/**
+ * Prepares `htfCarry` from a prior chunk (already complete through the prior chunk end)
+ * for a new chunk whose `1m` slice starts at `nextChunkM1StartMs`.
+ */
+export function sliceSeedHtfForM1Start(
+  htfCarry: HtfSeedMap | undefined,
+  nextChunkM1StartMs: number,
+  alignment: HtfAlignment,
+): { seedHtf?: HtfSeedMap; seedLastClosed: boolean } {
+  if (!htfCarry) return { seedHtf: undefined, seedLastClosed: false };
+  const out: HtfSeedMap = {};
+  let any = false;
+  for (const tf of SEED_TFS) {
+    const src = htfCarry[tf];
+    if (!src || src.length === 0) continue;
+    const startBucket = bucketStartMs(nextChunkM1StartMs, tf, alignment);
+    const kept = src.filter((b) => b.timestamp <= startBucket);
+    if (kept.length > 0) {
+      out[tf] = trimToCap(kept, DEFAULT_BAR_CAPS[tf]);
+      any = true;
+    }
+  }
+  return { seedHtf: any ? out : undefined, seedLastClosed: true };
 }
 
 /**
@@ -53,13 +174,33 @@ export class AsOfMtfSlicer {
   private cursor = 0;
   private lastTMs = -Infinity;
 
-  constructor(m1: Candle[], alignment: HtfAlignment, barCaps?: Partial<Record<FlagProTimeframe, number>>) {
+  constructor(
+    m1: Candle[],
+    alignment: HtfAlignment,
+    barCaps?: Partial<Record<FlagProTimeframe, number>>,
+    seedHtf?: HtfSeedMap,
+    seedLastClosed = false,
+  ) {
     this.m1 = m1;
     this.alignment = alignment;
     this.series = TF_TOP_DOWN_ORDER.map((tf) => {
-      const bars: Candle[] = [];
+      const cap = barCaps?.[tf] ?? DEFAULT_BAR_CAPS[tf];
+      const seeded =
+        tf !== '1m'
+          ? seedHtf?.[tf as HtfSeedTimeframe]
+          : undefined;
+      const bars: Candle[] =
+        seeded && seeded.length > 0 ? trimToCap(seeded, cap) : [];
+      const last = bars.length > 0 ? bars[bars.length - 1] : null;
       this.mtfCandles[tf] = bars;
-      return { tf, cap: barCaps?.[tf] ?? DEFAULT_BAR_CAPS[tf], bars, last: null };
+      return {
+        tf,
+        cap,
+        bars,
+        last,
+        seedFloorBucketMs: last ? last.timestamp : -Infinity,
+        seedLastClosed: Boolean(last && seedLastClosed),
+      };
     });
   }
 
@@ -85,6 +226,11 @@ export class AsOfMtfSlicer {
     }
 
     const bucket = bucketStartMs(c.timestamp, s.tf, this.alignment);
+    if (s.seedFloorBucketMs !== -Infinity) {
+      if (bucket < s.seedFloorBucketMs) return;
+      if (s.seedLastClosed && bucket === s.seedFloorBucketMs) return;
+    }
+
     const cur = s.last;
     if (cur && cur.timestamp === bucket) {
       if (c.high > cur.high) cur.high = c.high;

@@ -186,6 +186,8 @@ export const RightWatchlist: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
+  const flagProEnabled = useFlagProStore((s) => s.settings.enabled);
+
   if (!watchlistVisible) return null;
 
   const handleCreateAlert = async (e: React.FormEvent) => {
@@ -203,8 +205,6 @@ export const RightWatchlist: React.FC = () => {
     });
     setAlertNote('');
   };
-
-  const flagProEnabled = useFlagProStore((s) => s.settings.enabled);
 
   return (
     <aside

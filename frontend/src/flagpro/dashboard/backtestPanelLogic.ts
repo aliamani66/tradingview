@@ -1,4 +1,9 @@
-import { CoverageInfo, DataGap, findDataGaps } from '../backtest/backtestApi';
+import { CoverageInfo, DataGap, findDataGaps, StoredRunSummary } from '../backtest/backtestApi';
+import {
+  BacktestEngineSettings,
+  DEFAULT_ENGINE_SETTINGS,
+  resolveEffectiveWorkers,
+} from '../backtest/engineSettings';
 import { HtfAlignment } from '../backtest/htfBuilder';
 import { requiredDataRange } from '../backtest/runner';
 import {
@@ -163,4 +168,37 @@ export function defaultInstrumentPrecision(symbol: string): {
     return { pointSize: 0.001, digits: 3 };
   }
   return { pointSize: 0.00001, digits: 5 };
+}
+
+export function isRunResumable(
+  run: StoredRunSummary,
+  activeRunIdInTab: string | null,
+): boolean {
+  if (!run.status || run.status === 'completed') return false;
+  if (activeRunIdInTab && run.id === activeRunIdInTab) return false;
+  return true;
+}
+
+export function formatRunProgressBadge(run: StoredRunSummary): string {
+  if (!run.status || run.status === 'completed') return 'کامل';
+  const span = Math.max(1, run.toMs - run.fromMs);
+  const doneMs = Math.max(0, (run.completedUntilMs ?? run.fromMs) - run.fromMs);
+  const pct = Math.max(0, Math.min(99, Math.round((doneMs / span) * 100)));
+  const dateStr =
+    run.completedUntilMs && run.completedUntilMs > 0
+      ? new Date(run.completedUntilMs).toISOString().slice(0, 10)
+      : '----/--/--';
+  return `ناتمام · ${pct}% · ذخیره تا ${dateStr}`;
+}
+
+export function formatEngineSummaryLabel(
+  settings: BacktestEngineSettings,
+  coresOverride?: number,
+): string {
+  const workers = resolveEffectiveWorkers(settings, coresOverride);
+  return `${workers} کارگر · ذخیره هر ${settings.chunkDays} روز`;
+}
+
+export function resetEngineSettingsToRecommended(): BacktestEngineSettings {
+  return { ...DEFAULT_ENGINE_SETTINGS };
 }

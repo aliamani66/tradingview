@@ -305,4 +305,30 @@ describe('dashboard dataSource conversion and backwards compatibility', () => {
     expect(tr.mfeR).toBe(10.8);
     expect(tr.mfeTimeMs).toBe(1_700_005_100_000);
   });
+
+  it('runToSnapshot clamps maxTimeMs to completedUntilMs on incomplete runs for accurate 70/30 splits', () => {
+    const jan1 = Date.UTC(2026, 0, 1);
+    const jul1 = Date.UTC(2026, 6, 1);
+    const dec31 = Date.UTC(2026, 11, 31);
+
+    const pausedRun: StoredRun = {
+      ...makeRun([]),
+      fromMs: jan1,
+      toMs: dec31,
+      status: 'paused',
+      completedUntilMs: jul1,
+      chunksDone: 6,
+      chunksTotal: 12,
+    };
+    const partialSnap = runToSnapshot(pausedRun);
+    expect(partialSnap.minTimeMs).toBe(jan1);
+    expect(partialSnap.maxTimeMs).toBe(jul1);
+    expect(describeRun(pausedRun)).toContain('ناتمام');
+
+    const completedRun: StoredRun = {
+      ...pausedRun,
+      status: 'completed',
+    };
+    expect(runToSnapshot(completedRun).maxTimeMs).toBe(dec31);
+  });
 });

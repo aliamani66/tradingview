@@ -65,6 +65,62 @@ export async function fetchOlderPagesToReach<T extends { timestamp: number }>(
 }
 
 /**
+ * Loads replay candles around `anchorMs` by combining a count-based history page (so weekends and
+ * session gaps still yield 1,500+ bars) with the replay forward window, optionally paging older
+ * bars to cover `coverageTargetTs`.
+ */
+export async function loadReplayWindowWithHistory<T extends { timestamp: number }>(params: {
+  anchorMs: number;
+  fetchHistory: () => Promise<{ candles: T[]; has_more?: boolean } | null>;
+  fetchWindow: () => Promise<{ candles: T[]; digits?: number; has_more?: boolean }>;
+  coverageTargetTs?: number | null;
+  fetchOlderPage?: (beforeTs: number) => Promise<{ candles: T[]; has_more: boolean }>;
+  maxExtraPages?: number;
+}): Promise<{ candles: T[]; digits?: number; has_more: boolean }> {
+  const {
+    anchorMs,
+    fetchHistory,
+    fetchWindow,
+    coverageTargetTs = null,
+    fetchOlderPage,
+    maxExtraPages = 2,
+  } = params;
+
+  const [histRes, winRes] = await Promise.all([
+    fetchHistory().catch(() => null),
+    fetchWindow(),
+  ]);
+
+  let merged = Array.isArray(winRes.candles) ? winRes.candles : [];
+  const windowStartTs = merged[0]?.timestamp ?? Number.POSITIVE_INFINITY;
+  const olderHistory = (histRes?.candles ?? []).filter((c) => c.timestamp < windowStartTs);
+  if (olderHistory.length > 0) {
+    merged = [...olderHistory, ...merged];
+  }
+
+  if (
+    fetchOlderPage &&
+    coverageTargetTs !== null &&
+    coverageTargetTs < anchorMs
+  ) {
+    const extended = await fetchOlderPagesToReach(
+      merged,
+      coverageTargetTs,
+      Boolean(histRes?.has_more ?? true),
+      fetchOlderPage,
+      maxExtraPages
+    );
+    merged = extended.candles;
+  }
+
+  return {
+    candles: merged,
+    digits: winRes.digits,
+    has_more: Boolean(winRes.has_more),
+  };
+}
+
+/**
  * Replaces the chart's data list and puts the view back on the bar that was at its right edge.
  *
  * `applyNewData` always jumps to the newest bar of the new list. When the new list reaches far past

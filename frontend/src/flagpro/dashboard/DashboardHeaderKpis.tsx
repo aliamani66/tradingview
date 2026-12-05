@@ -12,6 +12,7 @@ import {
   History,
   Layers,
   Palette,
+  Pause,
   RefreshCw,
   Scale,
   ShieldAlert,
@@ -290,17 +291,38 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
                   style={{ backgroundColor: 'var(--fp-profit)' }}
                 />
                 <span dir="ltr" className="fp-num">
-                  بک‌تست {backtestLiveStatus.symbol} · {backtestLiveStatus.pct.toFixed(0)}%
+                  بک‌تست {backtestLiveStatus.symbol} · {backtestLiveStatus.chunkText ? `${backtestLiveStatus.chunkText} · ` : ''}{backtestLiveStatus.pct.toFixed(0)}%
                 </span>
               </button>
               <button
                 type="button"
+                disabled={Boolean(backtestLiveStatus.stoppingMode)}
+                onClick={backtestLiveStatus.onPause}
+                title="توقف موقت و ذخیره تکه‌های انجام‌شده"
+                className={`fp-btn-secondary fp-warn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                  backtestLiveStatus.stoppingMode ? 'opacity-60 cursor-wait' : 'cursor-pointer'
+                }`}
+              >
+                <Pause className="w-2.5 h-2.5" />
+                <span>{backtestLiveStatus.stoppingMode === 'pausing' ? 'توقف...' : 'توقف'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(backtestLiveStatus.stoppingMode)}
                 onClick={backtestLiveStatus.onCancel}
                 title="لغو اجرای بک‌تست عمیق"
-                className="fp-btn-danger flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer"
+                className={`fp-btn-danger flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                  backtestLiveStatus.stoppingMode ? 'opacity-60 cursor-wait' : 'cursor-pointer'
+                }`}
               >
                 <Square className="w-2.5 h-2.5" />
-                <span>لغو</span>
+                <span>
+                  {backtestLiveStatus.stoppingMode === 'cancelling'
+                    ? 'لغو...'
+                    : backtestLiveStatus.confirmCancelArmed
+                      ? 'تایید لغو؟'
+                      : 'لغو'}
+                </span>
               </button>
             </div>
           )}

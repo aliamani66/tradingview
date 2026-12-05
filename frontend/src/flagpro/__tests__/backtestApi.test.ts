@@ -192,8 +192,104 @@ describe('backtestApi client and findDataGaps', () => {
         tradesCount: 55,
         createdAtMs: 999,
         meta: { stats: { steps: 3 } },
+        status: 'completed',
+        completedUntilMs: 20,
+        chunkDays: 0,
+        chunksDone: 0,
+        chunksTotal: 0,
+        updatedAtMs: 0,
       },
     ]);
+  });
+
+  it('startRun, saveRunChunk, finalizeRun, and setRunStatus post snake_case payloads to chunked endpoints', async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      calls.push({ url, body });
+      if (url.endsWith('/runs/start')) {
+        return new Response(
+          JSON.stringify({
+            id: 'r_chk',
+            symbol: 'EURUSD',
+            from_ms: 100,
+            to_ms: 1000,
+            step_sec: 60,
+            spread_pips: 0.8,
+            htf_alignment: 'ny_close',
+            trades_count: 0,
+            created_at_ms: 500,
+            meta: {},
+            status: 'running',
+            completed_until_ms: 100,
+            chunk_days: 14,
+            chunks_done: 0,
+            chunks_total: 3,
+            updated_at_ms: 500,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/chunks')) {
+        return new Response(
+          JSON.stringify({ saved: true, chunks_done: 1, completed_until_ms: 400, trades_count: 5 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/status')) {
+        return new Response(
+          JSON.stringify({ id: 'r_chk', status: 'paused', completed_until_ms: 400 }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ finalized: true, trades_count: 5, to_ms: 400 }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const started = await backtestApi.startRun({
+      id: 'r_chk',
+      symbol: 'EURUSD',
+      fromMs: 100,
+      toMs: 1000,
+      stepSec: 60,
+      spreadPips: 0.8,
+      htfAlignment: 'ny_close',
+      chunkDays: 14,
+      chunksTotal: 3,
+      meta: { settings: {} },
+    });
+    expect(started.status).toBe('running');
+    expect(started.chunksTotal).toBe(3);
+
+    const chk = await backtestApi.saveRunChunk('r_chk', {
+      chunkIdx: 0,
+      fromMs: 100,
+      toMs: 400,
+      trades: [],
+      metaPatch: { htfCarry: {} },
+    });
+    expect(chk).toEqual({
+      saved: true,
+      chunksDone: 1,
+      completedUntilMs: 400,
+      tradesCount: 5,
+    });
+
+    await backtestApi.setRunStatus('r_chk', 'paused', { reason: 'user' });
+    const fin = await backtestApi.finalizeRun('r_chk', { earlyFinalize: true });
+    expect(fin).toEqual({ finalized: true, tradesCount: 5, toMs: 400 });
+
+    expect(calls[0].url).toMatch(/\/runs\/start$/);
+    expect(calls[0].body.chunk_days).toBe(14);
+    expect(calls[1].url).toMatch(/\/runs\/r_chk\/chunks$/);
+    expect(calls[1].body.chunk_idx).toBe(0);
+    expect(calls[2].url).toMatch(/\/runs\/r_chk\/status$/);
+    expect(calls[2].body.status).toBe('paused');
+    expect(calls[3].url).toMatch(/\/runs\/r_chk\/finalize$/);
+    expect(calls[3].body.early_finalize).toBe(true);
   });
 
   it('a non-2xx response rejects with the status in the message', async () => {

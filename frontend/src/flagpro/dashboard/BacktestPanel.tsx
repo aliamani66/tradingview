@@ -1,9 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
+  Cpu,
   Database,
   DownloadCloud,
+  Pause,
   Play,
+  RotateCcw,
+  Settings2,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -16,19 +21,28 @@ import {
   ImportStatus,
   StoredRunSummary,
 } from '../backtest/backtestApi';
-import { HtfAlignment } from '../backtest/htfBuilder';
+import { ChunkedRunProgress, runChunkedBacktest } from '../backtest/chunkedRunner';
 import {
-  BacktestProgress,
-  requiredDataRange,
-  runBacktestInWorkers,
-} from '../backtest/runner';
+  BacktestEngineSettings,
+  detectCpuAdvisor,
+  estimateChunkLoad,
+  loadEngineSettings,
+  resolveEffectiveWorkers,
+  saveEngineSettings,
+} from '../backtest/engineSettings';
+import { HtfAlignment } from '../backtest/htfBuilder';
+import { requiredDataRange } from '../backtest/runner';
 import { loadStoredSettings } from '../store/useFlagProStore';
 import {
   buildRunSpec,
   checkRunnable,
   defaultInstrumentPrecision,
   defaultRunRange,
+  formatEngineSummaryLabel,
+  formatRunProgressBadge,
+  isRunResumable,
   presetRunRange,
+  resetEngineSettingsToRecommended,
   RUN_RANGE_PRESETS,
 } from './backtestPanelLogic';
 import { describeRun } from './dataSource';
@@ -38,7 +52,12 @@ export interface BacktestRunLiveStatus {
   running: boolean;
   symbol: string;
   pct: number;
+  chunkText: string;
   stageText: string;
+  savedCount: number;
+  stoppingMode?: 'pausing' | 'cancelling' | null;
+  confirmCancelArmed?: boolean;
+  onPause: () => void;
   onCancel: () => void;
 }
 
@@ -137,13 +156,57 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
   );
   const [gapsAccepted, setGapsAccepted] = useState<boolean>(false);
 
+  // Engine settings & chunked execution state
+  const [engineSettings, setEngineSettings] = useState<BacktestEngineSettings>(() =>
+    loadEngineSettings(),
+  );
+  const [showEngineSettings, setShowEngineSettings] = useState<boolean>(false);
+  const cpuAdvisor = useMemo(() => detectCpuAdvisor(), []);
+  const effectiveWorkers = useMemo(
+    () => resolveEffectiveWorkers(engineSettings, cpuAdvisor.detectedCores),
+    [engineSettings, cpuAdvisor.detectedCores],
+  );
+
+  const updateEngineSettings = (patch: Partial<BacktestEngineSettings>) => {
+    setEngineSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveEngineSettings(next);
+      return next;
+    });
+  };
+
   // Execution progress state
   const [runningBacktest, setRunningBacktest] = useState<boolean>(false);
+  const [activeRunIdInTab, setActiveRunIdInTab] = useState<string | null>(null);
   const [runStageText, setRunStageText] = useState<string>('');
-  const [progress, setProgress] = useState<BacktestProgress | null>(null);
+  const [chunkProgress, setChunkProgress] = useState<ChunkedRunProgress | null>(null);
   const [runStartedAtMs, setRunStartedAtMs] = useState<number>(0);
   const [runError, setRunError] = useState<string>('');
+  const [stoppingMode, setStoppingMode] = useState<'pausing' | 'cancelling' | null>(null);
+  const [confirmCancelArmed, setConfirmCancelArmed] = useState<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
+  const abortReasonRef = useRef<'pause' | 'cancel'>('cancel');
+  const activeRunIdRef = useRef<string | null>(null);
+  const chunkProgressRef = useRef<ChunkedRunProgress | null>(null);
+  const confirmCancelArmedRef = useRef<boolean>(false);
+  const cancelArmTimerRef = useRef<number | null>(null);
+
+  const disarmCancelConfirm = () => {
+    confirmCancelArmedRef.current = false;
+    setConfirmCancelArmed(false);
+    if (cancelArmTimerRef.current !== null) {
+      window.clearTimeout(cancelArmTimerRef.current);
+      cancelArmTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (cancelArmTimerRef.current !== null) {
+        window.clearTimeout(cancelArmTimerRef.current);
+      }
+    };
+  }, []);
 
   const refreshInventory = async () => {
     try {
@@ -282,99 +345,194 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
     } catch {}
   };
 
-  const handleStartRun = async () => {
-    setRunError('');
-    if (!fromMs || !toMs || toMs <= fromMs) {
-      setRunError('بازه تاریخ شروع و پایان معتبر نیست.');
-      return;
-    }
-    const freshSettings = loadStoredSettings();
-    const spec = buildRunSpec({
-      symbol: symbol.trim().toUpperCase(),
-      fromMs,
-      toMs,
+  const preflightEstimate = useMemo(() => {
+    const spanDays =
+      fromMs && toMs && toMs > fromMs ? Math.max(1, Math.ceil((toMs - fromMs) / 86_400_000)) : 30;
+    return estimateChunkLoad({
+      workers: effectiveWorkers,
+      chunkDays: engineSettings.chunkDays,
       stepSec,
-      spreadPips,
-      htfAlignment,
-      pointSize,
-      digits,
-      base: freshSettings,
+      totalSpanDays: spanDays,
     });
+  }, [fromMs, toMs, effectiveWorkers, engineSettings.chunkDays, stepSec]);
 
-    const blk = checkRunnable({
-      cov: coverage,
-      importRunning: Boolean(importStatus?.running),
-      spec,
-      gapsAccepted,
-    });
-    if (blk) return;
+  useEffect(() => {
+    if (!runningBacktest || !engineSettings.warnBeforeUnload) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [runningBacktest, engineSettings.warnBeforeUnload]);
+
+  const handleStartRun = async (resumeRun?: StoredRunSummary) => {
+    setRunError('');
+    const isResume = Boolean(resumeRun);
+    const freshSettings = loadStoredSettings();
+
+    let spec;
+    if (resumeRun) {
+      const rMeta = (resumeRun.meta || {}) as Record<string, unknown>;
+      spec = {
+        ...buildRunSpec({
+          symbol: resumeRun.symbol,
+          fromMs: resumeRun.fromMs,
+          toMs: resumeRun.toMs,
+          stepSec: resumeRun.stepSec === 300 ? 300 : 60,
+          spreadPips: resumeRun.spreadPips,
+          htfAlignment: resumeRun.htfAlignment,
+          pointSize: typeof rMeta.pointSize === 'number' ? rMeta.pointSize : pointSize,
+          digits: typeof rMeta.digits === 'number' ? rMeta.digits : digits,
+          base: freshSettings,
+        }),
+        id: resumeRun.id,
+      };
+    } else {
+      if (!fromMs || !toMs || toMs <= fromMs) {
+        setRunError('بازه تاریخ شروع و پایان معتبر نیست.');
+        return;
+      }
+      spec = buildRunSpec({
+        symbol: symbol.trim().toUpperCase(),
+        fromMs,
+        toMs,
+        stepSec,
+        spreadPips,
+        htfAlignment,
+        pointSize,
+        digits,
+        base: freshSettings,
+      });
+
+      const blk = checkRunnable({
+        cov: coverage,
+        importRunning: Boolean(importStatus?.running),
+        spec,
+        gapsAccepted,
+      });
+      if (blk) return;
+    }
 
     const ac = new AbortController();
     abortRef.current = ac;
+    abortReasonRef.current = 'cancel';
+    activeRunIdRef.current = spec.id;
+    setActiveRunIdInTab(spec.id);
     setRunningBacktest(true);
     setRunStartedAtMs(Date.now());
-    setProgress({ doneSteps: 0, totalSteps: Math.max(1, Math.ceil((toMs - fromMs) / (stepSec * 1000))) });
-    setRunStageText('در حال بارگذاری کندل‌های ۱ دقیقه از مخزن بک‌تست...');
+    const initProgress: ChunkedRunProgress = {
+      chunkIdx: resumeRun?.chunksDone ?? 0,
+      chunksDone: resumeRun?.chunksDone ?? 0,
+      chunksTotal: Math.max(1, resumeRun?.chunksTotal ?? preflightEstimate.chunksTotal),
+      overallPct: 0,
+      stage: 'loading',
+      stageFa: isResume ? 'در حال ادامهٔ اجرای ذخیره‌شده...' : 'در حال آماده‌سازی تکه اول...',
+      completedUntilMs: resumeRun?.completedUntilMs ?? spec.fromMs,
+      savedTradesCount: resumeRun?.tradesCount ?? 0,
+    };
+    chunkProgressRef.current = initProgress;
+    setChunkProgress(initProgress);
+    setRunStageText(initProgress.stageFa);
 
     try {
-      const req = requiredDataRange(spec);
-      const m1 = await backtestApi.loadM1(spec.symbol, req.fromMs, req.toMs, (loaded) => {
-        setRunStageText(`بارگذاری کندل‌های ۱ دقیقه (${loaded.toLocaleString('en-US')} کندل)...`);
-      });
-      if (ac.signal.aborted) throw new Error('cancelled');
-
-      setRunStageText('در حال اجرای گام‌به‌گام بدون نگاه به آینده (Walk-Forward)...');
-      const result = await runBacktestInWorkers({
+      const result = await runChunkedBacktest({
         spec,
-        m1,
+        engineSettings,
+        resumeFromRun: resumeRun,
+        gapsAccepted: !isResume && gapsAccepted ? rangeGaps : [],
         signal: ac.signal,
-        onProgress: (p) => setProgress(p),
+        getAbortReason: () => abortReasonRef.current,
+        coresOverride: cpuAdvisor.detectedCores,
+        onProgress: (p) => {
+          chunkProgressRef.current = p;
+          setChunkProgress(p);
+          setRunStageText(p.stageFa);
+        },
       });
 
-      setRunStageText('در حال ذخیره‌سازی نتایج در دیتابیس...');
-      await backtestApi.saveRun(result, {
-        gapsAccepted: gapsAccepted ? rangeGaps : [],
-      });
-      await onRunsChanged(spec.id);
-      onNotify(
-        `بک‌تست کامل و ذخیره شد (${result.trades.length.toLocaleString('en-US')} معامله در ${(
-          result.stats.elapsedMs / 1000
-        ).toFixed(1)} ثانیه).`,
-      );
+      if (result.status === 'paused') {
+        await onRunsChanged();
+        onNotify(
+          `اجرا موقتاً متوقف شد (${result.tradesCount.toLocaleString('en-US')} معامله تا ${toUtcDateStr(
+            result.completedUntilMs,
+          )} در دیتابیس محفوظ ماند).`,
+        );
+      } else {
+        await onRunsChanged(engineSettings.autoOpenOnComplete ? result.runId : undefined);
+        onNotify(
+          `بک‌تست کامل و ذخیره شد (${result.tradesCount.toLocaleString('en-US')} معامله).`,
+        );
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'cancelled') {
-        onNotify('اجرای بک‌تست لغو شد.');
+        const killId = activeRunIdRef.current;
+        if (killId) {
+          await backtestApi.deleteRun(killId).catch(() => {});
+        }
+        await onRunsChanged();
+        onNotify('اجرای بک‌تست لغو و پاک شد.');
       } else {
+        await onRunsChanged();
         setRunError(msg);
       }
     } finally {
+      disarmCancelConfirm();
+      setStoppingMode(null);
       setRunningBacktest(false);
       setRunStageText('');
+      activeRunIdRef.current = null;
+      setActiveRunIdInTab(null);
       abortRef.current = null;
     }
   };
 
+  const handlePauseRun = () => {
+    if (!abortRef.current) return;
+    disarmCancelConfirm();
+    setStoppingMode('pausing');
+    setRunStageText('در حال توقف موقت و ذخیره وضعیت...');
+    abortReasonRef.current = 'pause';
+    abortRef.current.abort();
+  };
+
   const handleCancelRun = () => {
-    abortRef.current?.abort();
+    if (!abortRef.current) return;
+    const savedChunks = chunkProgressRef.current?.chunksDone ?? 0;
+    if (savedChunks > 0 && !confirmCancelArmedRef.current) {
+      confirmCancelArmedRef.current = true;
+      setConfirmCancelArmed(true);
+      if (cancelArmTimerRef.current !== null) {
+        window.clearTimeout(cancelArmTimerRef.current);
+      }
+      cancelArmTimerRef.current = window.setTimeout(() => {
+        confirmCancelArmedRef.current = false;
+        setConfirmCancelArmed(false);
+        cancelArmTimerRef.current = null;
+      }, 5000);
+      onNotify('تکه ذخیره شده وجود دارد؛ برای لغو و حذف کامل، دوباره روی «لغو» کلیک کنید (یا برای حفظ تکه‌ها Pause بزنید).');
+      return;
+    }
+    disarmCancelConfirm();
+    setStoppingMode('cancelling');
+    setRunStageText('در حال لغو و پاک‌سازی...');
+    abortReasonRef.current = 'cancel';
+    abortRef.current.abort();
   };
 
   const elapsedSec = runningBacktest && runStartedAtMs > 0
     ? Math.max(0, Math.floor((Date.now() - runStartedAtMs) / 1000))
     : 0;
-  const pct =
-    progress && progress.totalSteps > 0
-      ? Math.min(100, (progress.doneSteps / progress.totalSteps) * 100)
-      : 0;
+  const pct = chunkProgress ? Math.min(100, Math.max(0, chunkProgress.overallPct)) : 0;
   const estRemainSec =
-    progress && progress.doneSteps > 50 && elapsedSec > 0
-      ? Math.max(
-          0,
-          Math.round(
-            ((progress.totalSteps - progress.doneSteps) / progress.doneSteps) * elapsedSec,
-          ),
-        )
+    pct >= 3 && elapsedSec > 0 && pct < 100
+      ? Math.max(0, Math.round(((100 - pct) / pct) * elapsedSec))
       : null;
+  const chunkText = chunkProgress
+    ? `تکه ${Math.min(chunkProgress.chunksTotal, chunkProgress.chunksDone + 1)}/${chunkProgress.chunksTotal}`
+    : '';
+  const savedCount = chunkProgress?.savedTradesCount ?? 0;
 
   useEffect(() => {
     if (!onRunStatusChange) return;
@@ -386,10 +544,15 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
       running: true,
       symbol,
       pct,
+      chunkText,
       stageText: runStageText || 'در حال اجرا...',
-      onCancel: () => abortRef.current?.abort(),
+      savedCount,
+      stoppingMode,
+      confirmCancelArmed,
+      onPause: handlePauseRun,
+      onCancel: handleCancelRun,
     });
-  }, [runningBacktest, symbol, pct, runStageText, onRunStatusChange]);
+  }, [runningBacktest, symbol, pct, chunkText, runStageText, savedCount, stoppingMode, confirmCancelArmed, onRunStatusChange]);
 
   return (
     <div className="space-y-4">
@@ -674,45 +837,199 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
               در هر گام زمانی فقط کندل‌های بسته‌شده تا همان لحظه دیده می‌شوند و هر معامله با همان اسمی ثبت می‌شود که گره در لحظه ورود داشته است.
             </p>
           </div>
-          {coverage.bars > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className="fp-muted font-semibold">انتخاب سریع بازه:</span>
-              {RUN_RANGE_PRESETS.map((preset) => {
-                const r = presetRunRange(coverage, preset.id);
-                const rFrom = r ? toUtcDateStr(r.fromMs) : '';
-                const rTo = r ? toUtcDateStr(r.toMs) : '';
-                const isSelected = Boolean(r && runFromDate === rFrom && runToDate === rTo);
-                return (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowEngineSettings((v) => !v)}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                showEngineSettings ? 'fp-btn-primary' : 'fp-btn-secondary'
+              }`}
+              title="تنظیمات هسته CPU، تعداد کارگر و دوره ذخیره تکه‌ای"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              <span>تنظیمات موتور</span>
+              <span className="fp-badge fp-num">{formatEngineSummaryLabel(engineSettings, cpuAdvisor.detectedCores)}</span>
+            </button>
+            {coverage.bars > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="fp-muted font-semibold">انتخاب سریع بازه:</span>
+                {RUN_RANGE_PRESETS.map((preset) => {
+                  const r = presetRunRange(coverage, preset.id);
+                  const rFrom = r ? toUtcDateStr(r.fromMs) : '';
+                  const rTo = r ? toUtcDateStr(r.toMs) : '';
+                  const isSelected = Boolean(r && runFromDate === rFrom && runToDate === rTo);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={!r}
+                      onClick={() => {
+                        if (!r) return;
+                        setRunFromDate(rFrom);
+                        setRunToDate(rTo);
+                        setGapsAccepted(false);
+                      }}
+                      title={
+                        r
+                          ? `${rFrom} → ${rTo}`
+                          : 'دیتای کافی در مخزن برای این بازه (با احتساب ۸ هفته گرم‌شدن) وجود ندارد'
+                      }
+                      className={`px-2.5 py-1 rounded-lg font-bold transition-all ${
+                        !r
+                          ? 'fp-well fp-soft cursor-not-allowed opacity-50'
+                          : isSelected
+                          ? 'fp-btn-primary shadow-sm cursor-pointer'
+                          : 'fp-btn-secondary cursor-pointer'
+                      }`}
+                    >
+                      {preset.labelFa}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Engine Settings Drawer */}
+        {showEngineSettings && (
+          <div className="fp-well rounded-lg p-3 space-y-3 text-[12px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--fp-border)' }}>
+              <div className="flex items-center gap-2 font-bold fp-text">
+                <Cpu className="w-4 h-4 fp-accent" />
+                <span>تنظیمات موتور بک‌تست و مصرف رم</span>
+                <span className="fp-badge fp-badge-accent fp-num">
+                  CPU: {cpuAdvisor.detectedCores} هسته · پیشنهادی: {cpuAdvisor.recommendedWorkers} کارگر
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const rec = resetEngineSettingsToRecommended();
+                  setEngineSettings(rec);
+                  saveEngineSettings(rec);
+                }}
+                className="fp-btn-secondary flex items-center gap-1 px-2 py-1 rounded text-[11px] cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>بازگشت به پیشنهادی</span>
+              </button>
+            </div>
+            <div className="text-[11px] fp-muted">{cpuAdvisor.reasonFa}</div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="space-y-1">
+                <span className="fp-muted block">تعداد کارگر هم‌زمان (Workers):</span>
+                <div className="flex items-center gap-1.5">
                   <button
-                    key={preset.id}
                     type="button"
-                    disabled={!r}
-                    onClick={() => {
-                      if (!r) return;
-                      setRunFromDate(rFrom);
-                      setRunToDate(rTo);
-                      setGapsAccepted(false);
-                    }}
-                    title={
-                      r
-                        ? `${rFrom} → ${rTo}`
-                        : 'دیتای کافی در مخزن برای این بازه (با احتساب ۸ هفته گرم‌شدن) وجود ندارد'
-                    }
-                    className={`px-2.5 py-1 rounded-lg font-bold transition-all ${
-                      !r
-                        ? 'fp-well fp-soft cursor-not-allowed opacity-50'
-                        : isSelected
-                        ? 'fp-btn-primary shadow-sm cursor-pointer'
-                        : 'fp-btn-secondary cursor-pointer'
+                    onClick={() => updateEngineSettings({ workerMode: 'auto' })}
+                    className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                      engineSettings.workerMode === 'auto' ? 'fp-btn-primary' : 'fp-btn-secondary'
                     }`}
                   >
-                    {preset.labelFa}
+                    خودکار ({cpuAdvisor.recommendedWorkers})
                   </button>
-                );
-              })}
+                  <button
+                    type="button"
+                    onClick={() => updateEngineSettings({ workerMode: 'manual' })}
+                    className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                      engineSettings.workerMode === 'manual' ? 'fp-btn-primary' : 'fp-btn-secondary'
+                    }`}
+                  >
+                    دستی
+                  </button>
+                  {engineSettings.workerMode === 'manual' && (
+                    <FpNumberField
+                      min={1}
+                      max={cpuAdvisor.maxAllowedWorkers}
+                      step={1}
+                      value={engineSettings.manualWorkers}
+                      onChange={(raw) =>
+                        updateEngineSettings({
+                          manualWorkers: Math.max(
+                            1,
+                            Math.min(cpuAdvisor.maxAllowedWorkers, Math.round(Number(raw) || 1)),
+                          ),
+                        })
+                      }
+                      widthClass="w-16"
+                      ariaLabel="تعداد کارگر"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <span className="fp-muted block">دورهٔ ذخیره تکه‌ای (روز):</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {[7, 14, 30, 60].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => updateEngineSettings({ chunkDays: d })}
+                      className={`px-2 py-1 rounded text-[11px] font-bold fp-num cursor-pointer ${
+                        engineSettings.chunkDays === d ? 'fp-btn-primary' : 'fp-btn-secondary'
+                      }`}
+                    >
+                      {d}d
+                    </button>
+                  ))}
+                  <FpNumberField
+                    min={1}
+                    max={180}
+                    step={1}
+                    value={engineSettings.chunkDays}
+                    onChange={(raw) =>
+                      updateEngineSettings({
+                        chunkDays: Math.max(1, Math.min(180, Math.round(Number(raw) || 14))),
+                      })
+                    }
+                    widthClass="w-16"
+                    ariaLabel="روز هر تکه"
+                  />
+                </div>
+              </div>
+
+              <label className="space-y-1">
+                <span className="fp-muted block">وقفهٔ آزادسازی حافظه بین تکه‌ها:</span>
+                <select
+                  value={engineSettings.interChunkCooldownMs}
+                  onChange={(e) =>
+                    updateEngineSettings({ interChunkCooldownMs: Number(e.target.value) || 0 })
+                  }
+                  className="fp-select w-full px-2 py-1 font-semibold"
+                >
+                  <option value={0}>۰ میلی‌ثانیه (بدون مکث)</option>
+                  <option value={150}>۱۵۰ میلی‌ثانیه (پیشنهادی)</option>
+                  <option value={500}>۵۰۰ میلی‌ثانیه (رم ضعیف)</option>
+                  <option value={1000}>۱۰۰۰ میلی‌ثانیه (حداکثر ایمنی)</option>
+                </select>
+              </label>
+
+              <div className="space-y-1.5 pt-1">
+                <label className="flex items-center gap-2 cursor-pointer text-[11.5px]">
+                  <input
+                    type="checkbox"
+                    checked={engineSettings.warnBeforeUnload}
+                    onChange={(e) => updateEngineSettings({ warnBeforeUnload: e.target.checked })}
+                  />
+                  <span>هشدار قبل از بستن تب هنگام اجرا</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-[11.5px]">
+                  <input
+                    type="checkbox"
+                    checked={engineSettings.autoOpenOnComplete}
+                    onChange={(e) =>
+                      updateEngineSettings({ autoOpenOnComplete: e.target.checked })
+                    }
+                  />
+                  <span>بازکردن خودکار آمار پس از اتمام</span>
+                </label>
+              </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-[12px]">
           <label className="space-y-1">
@@ -852,6 +1169,28 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
           </div>
         )}
 
+        {fromMs > 0 && toMs > fromMs && (
+          <div className="fp-well rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+            <span className="fp-text-secondary">
+              این بازه در{' '}
+              <b className="fp-num fp-text">{preflightEstimate.chunksTotal}</b> تکهٔ{' '}
+              <b className="fp-num fp-text">{engineSettings.chunkDays}</b> روزه با{' '}
+              <b className="fp-num fp-text">{effectiveWorkers}</b> کارگر اجرا و پایان هر تکه در دیتابیس ذخیره می‌شود.
+            </span>
+            <span
+              className={`fp-badge ${
+                preflightEstimate.riskLevel === 'heavy'
+                  ? 'fp-badge-warn'
+                  : preflightEstimate.riskLevel === 'balanced'
+                  ? 'fp-badge-accent'
+                  : 'fp-badge-profit'
+              }`}
+            >
+              {preflightEstimate.labelFa}
+            </span>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-3">
           {!runningBacktest ? (
             <button
@@ -868,24 +1207,48 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
               <span>شروع اجرای بک‌تست عمیق</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={handleCancelRun}
-              className="fp-btn-danger flex items-center gap-2 px-4 py-2 rounded-lg text-[12.5px] font-extrabold cursor-pointer"
-            >
-              <Square className="w-4 h-4" />
-              <span>لغو اجرا</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={stoppingMode !== null}
+                onClick={handlePauseRun}
+                className={`fp-btn-secondary fp-warn flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[12.5px] font-extrabold ${
+                  stoppingMode !== null ? 'opacity-60 cursor-wait' : 'cursor-pointer'
+                }`}
+                title="توقف فوری و حفظ تکه‌های ذخیره‌شده برای ادامه بعدی"
+              >
+                <Pause className="w-4 h-4" />
+                <span>{stoppingMode === 'pausing' ? 'در حال توقف...' : 'توقف موقت (Pause)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={stoppingMode !== null}
+                onClick={handleCancelRun}
+                className={`fp-btn-danger flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[12.5px] font-extrabold ${
+                  stoppingMode !== null ? 'opacity-60 cursor-wait' : 'cursor-pointer'
+                }`}
+              >
+                <Square className="w-4 h-4" />
+                <span>
+                  {stoppingMode === 'cancelling'
+                    ? 'در حال لغو...'
+                    : confirmCancelArmed
+                      ? 'تایید لغو و حذف؟'
+                      : 'لغو اجرا'}
+                </span>
+              </button>
+            </div>
           )}
 
-          {runningBacktest && progress && (
+          {runningBacktest && chunkProgress && (
             <div className="flex-1 min-w-[260px] fp-well rounded-lg p-2.5 space-y-1.5 text-[11.5px]">
-              <div className="flex items-center justify-between">
-                <span className="fp-text-secondary font-semibold">{runStageText}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="fp-text-secondary font-semibold">
+                  <span className="fp-badge fp-badge-accent fp-num ml-1.5">{chunkText}</span>
+                  {runStageText}
+                </span>
                 <span dir="ltr" className="fp-num fp-profit font-bold">
-                  {progress.doneSteps.toLocaleString('en-US')} / {progress.totalSteps.toLocaleString('en-US')} ({pct.toFixed(1)}%)
-                  {' · '}
-                  {elapsedSec}s
+                  {pct.toFixed(0)}% · {elapsedSec}s
                   {estRemainSec !== null ? ` (ETA ~${estRemainSec}s)` : ''}
                 </span>
               </div>
@@ -894,6 +1257,13 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
                   className="h-full transition-all"
                   style={{ backgroundColor: 'var(--fp-profit)', width: `${pct}%` }}
                 />
+              </div>
+              <div className="text-[10.5px] fp-muted flex items-center justify-between">
+                <span>
+                  ذخیره‌شده تا <b dir="ltr" className="fp-num">{toUtcDateStr(chunkProgress.completedUntilMs)}</b> ·{' '}
+                  <b className="fp-num">{savedCount.toLocaleString('en-US')}</b> معامله
+                </span>
+                <span>کارگر فعال: <b className="fp-num">{effectiveWorkers}</b></span>
               </div>
             </div>
           )}
@@ -916,6 +1286,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
               <thead>
                 <tr>
                   <th className="text-right">مشخصات اجرا</th>
+                  <th className="text-center">وضعیت</th>
                   <th className="text-center">اسپرد</th>
                   <th className="text-center">تراز تایم بالا</th>
                   <th className="text-center">زمان ساخت</th>
@@ -925,12 +1296,23 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
               <tbody>
                 {storedRuns.map((r) => {
                   const isSel = activeRunId === r.id;
+                  const resumable = isRunResumable(r, activeRunIdInTab);
+                  const statusLabel = formatRunProgressBadge(r);
                   return (
                     <tr
                       key={r.id}
                       style={isSel ? { backgroundColor: 'var(--fp-table-selected)' } : undefined}
                     >
                       <td className="font-bold fp-text">{describeRun(r)}</td>
+                      <td className="text-center">
+                        <span
+                          className={`fp-badge fp-num ${
+                            resumable ? 'fp-badge-warn' : 'fp-badge-profit'
+                          }`}
+                        >
+                          {statusLabel}
+                        </span>
+                      </td>
                       <td dir="ltr" className="text-center fp-num fp-warn">
                         {r.spreadPips}p
                       </td>
@@ -941,16 +1323,57 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
                         {new Date(r.createdAtMs).toISOString().slice(0, 16).replace('T', ' ')}
                       </td>
                       <td>
-                        <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onSelectRun(r.id)}
-                            className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
-                              isSel ? 'fp-btn-profit' : 'fp-btn-primary'
-                            }`}
-                          >
-                            {isSel ? 'فعال در داشبورد' : 'نمایش آمار در داشبورد'}
-                          </button>
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          {resumable ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={runningBacktest}
+                                onClick={() => void handleStartRun(r)}
+                                className={`flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-bold ${
+                                  runningBacktest
+                                    ? 'fp-well fp-soft cursor-not-allowed opacity-50'
+                                    : 'fp-btn-profit cursor-pointer'
+                                }`}
+                              >
+                                <Play className="w-3 h-3" />
+                                <span>ادامه (Resume)</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onSelectRun(r.id)}
+                                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                                  isSel ? 'fp-btn-profit' : 'fp-btn-primary'
+                                }`}
+                              >
+                                آمار تا اینجا
+                              </button>
+                              <button
+                                type="button"
+                                disabled={runningBacktest}
+                                onClick={async () => {
+                                  await backtestApi.finalizeRun(r.id, { earlyFinalize: true });
+                                  await onRunsChanged(r.id);
+                                  onNotify('اجرا با همین مقدار تکمیل و نهایی شد.');
+                                }}
+                                title="بستن تاریخ پایان روی آخرین تکه ذخیره‌شده و تبدیل به اجرای کامل"
+                                className="fp-btn-secondary flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>تکمیل با همین مقدار</span>
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onSelectRun(r.id)}
+                              className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                                isSel ? 'fp-btn-profit' : 'fp-btn-primary'
+                              }`}
+                            >
+                              {isSel ? 'فعال در داشبورد' : 'نمایش آمار در داشبورد'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={async () => {

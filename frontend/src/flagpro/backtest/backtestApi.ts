@@ -39,6 +39,8 @@ export interface ImportStatus {
   finishedAtMs?: number;
 }
 
+export type StoredRunStatus = 'running' | 'paused' | 'completed' | 'error';
+
 export interface StoredRunSummary {
   id: string;
   symbol: string;
@@ -50,6 +52,12 @@ export interface StoredRunSummary {
   tradesCount: number;
   createdAtMs: number;
   meta: Record<string, unknown>;
+  status?: StoredRunStatus;
+  completedUntilMs?: number;
+  chunkDays?: number;
+  chunksDone?: number;
+  chunksTotal?: number;
+  updatedAtMs?: number;
 }
 
 export interface StoredRun extends StoredRunSummary {
@@ -77,12 +85,25 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-function mapRunSummary(raw: Record<string, unknown>): StoredRunSummary {
+function normalizeRunStatus(raw: unknown): StoredRunStatus {
+  if (raw === 'running' || raw === 'paused' || raw === 'completed' || raw === 'error') {
+    return raw;
+  }
+  return 'completed';
+}
+
+export function mapRunSummary(raw: Record<string, unknown>): StoredRunSummary {
+  const toMs = Number(raw.to_ms ?? raw.toMs ?? 0);
+  const completedRaw = raw.completed_until_ms ?? raw.completedUntilMs;
+  const completedUntilMs =
+    completedRaw !== undefined && completedRaw !== null
+      ? Number(completedRaw)
+      : toMs;
   return {
     id: String(raw.id ?? ''),
     symbol: String(raw.symbol ?? ''),
     fromMs: Number(raw.from_ms ?? raw.fromMs ?? 0),
-    toMs: Number(raw.to_ms ?? raw.toMs ?? 0),
+    toMs,
     stepSec: Number(raw.step_sec ?? raw.stepSec ?? 60),
     spreadPips: Number(raw.spread_pips ?? raw.spreadPips ?? 0),
     htfAlignment: ((raw.htf_alignment ?? raw.htfAlignment) === 'epoch'
@@ -94,6 +115,12 @@ function mapRunSummary(raw: Record<string, unknown>): StoredRunSummary {
       raw.meta && typeof raw.meta === 'object'
         ? (raw.meta as Record<string, unknown>)
         : {},
+    status: normalizeRunStatus(raw.status),
+    completedUntilMs,
+    chunkDays: Number(raw.chunk_days ?? raw.chunkDays ?? 0),
+    chunksDone: Number(raw.chunks_done ?? raw.chunksDone ?? 0),
+    chunksTotal: Number(raw.chunks_total ?? raw.chunksTotal ?? 0),
+    updatedAtMs: Number(raw.updated_at_ms ?? raw.updatedAtMs ?? 0),
   };
 }
 
@@ -174,17 +201,19 @@ export const backtestApi = {
     fromMs: number,
     toMs: number,
     onPage?: (loaded: number) => void,
+    signal?: AbortSignal,
   ): Promise<Candle[]> {
     const all: Candle[] = [];
     let cursorMs: number | null = fromMs;
     const symQ = encodeURIComponent(symbol);
 
     while (cursorMs !== null && cursorMs < toMs) {
+      if (signal?.aborted) throw new Error('cancelled');
       const url: string = `${API_BASE}/candles?symbol=${symQ}&from_ms=${cursorMs}&to_ms=${toMs}&limit=100000`;
       const page: { candles: Candle[]; next_from_ms: number | null } = await fetchJson<{
         candles: Candle[];
         next_from_ms: number | null;
-      }>(url);
+      }>(url, signal ? { signal } : undefined);
       if (Array.isArray(page.candles) && page.candles.length > 0) {
         for (const c of page.candles) all.push(c);
         onPage?.(all.length);
@@ -257,6 +286,110 @@ export const backtestApi = {
     await fetchJson(`${API_BASE}/runs/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
+  },
+
+  async startRun(p: {
+    id: string;
+    symbol: string;
+    fromMs: number;
+    toMs: number;
+    stepSec: number;
+    spreadPips: number;
+    htfAlignment: HtfAlignment;
+    chunkDays: number;
+    chunksTotal: number;
+    meta: Record<string, unknown>;
+  }): Promise<StoredRunSummary> {
+    const raw = await fetchJson<Record<string, unknown>>(`${API_BASE}/runs/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: p.id,
+        symbol: p.symbol,
+        from_ms: p.fromMs,
+        to_ms: p.toMs,
+        step_sec: p.stepSec,
+        spread_pips: p.spreadPips,
+        htf_alignment: p.htfAlignment,
+        chunk_days: p.chunkDays,
+        chunks_total: p.chunksTotal,
+        meta: p.meta,
+      }),
+    });
+    return mapRunSummary(raw);
+  },
+
+  async saveRunChunk(
+    runId: string,
+    p: {
+      chunkIdx: number;
+      fromMs: number;
+      toMs: number;
+      trades: BacktestTrade[];
+      metaPatch?: Record<string, unknown>;
+    },
+  ): Promise<{ saved: boolean; chunksDone: number; completedUntilMs: number; tradesCount: number }> {
+    const raw = await fetchJson<Record<string, unknown>>(
+      `${API_BASE}/runs/${encodeURIComponent(runId)}/chunks`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chunk_idx: p.chunkIdx,
+          from_ms: p.fromMs,
+          to_ms: p.toMs,
+          trades: p.trades,
+          ...(p.metaPatch ? { meta_patch: p.metaPatch } : {}),
+        }),
+      },
+    );
+    return {
+      saved: Boolean(raw.saved),
+      chunksDone: Number(raw.chunks_done ?? raw.chunksDone ?? 0),
+      completedUntilMs: Number(raw.completed_until_ms ?? raw.completedUntilMs ?? p.toMs),
+      tradesCount: Number(raw.trades_count ?? raw.tradesCount ?? 0),
+    };
+  },
+
+  async finalizeRun(
+    runId: string,
+    opts?: { earlyFinalize?: boolean; metaPatch?: Record<string, unknown> },
+  ): Promise<{ finalized: boolean; tradesCount: number; toMs: number }> {
+    const raw = await fetchJson<Record<string, unknown>>(
+      `${API_BASE}/runs/${encodeURIComponent(runId)}/finalize`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          early_finalize: Boolean(opts?.earlyFinalize),
+          ...(opts?.metaPatch ? { meta_patch: opts.metaPatch } : {}),
+        }),
+      },
+    );
+    return {
+      finalized: Boolean(raw.finalized),
+      tradesCount: Number(raw.trades_count ?? raw.tradesCount ?? 0),
+      toMs: Number(raw.to_ms ?? raw.toMs ?? 0),
+    };
+  },
+
+  async setRunStatus(
+    runId: string,
+    status: StoredRunStatus,
+    metaPatch?: Record<string, unknown>,
+  ): Promise<StoredRunSummary> {
+    const raw = await fetchJson<Record<string, unknown>>(
+      `${API_BASE}/runs/${encodeURIComponent(runId)}/status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status,
+          ...(metaPatch ? { meta_patch: metaPatch } : {}),
+        }),
+      },
+    );
+    return mapRunSummary(raw);
   },
 
   async inspectWindow(
