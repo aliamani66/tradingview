@@ -9,6 +9,7 @@ import {
   SimulatedTradeSetup,
 } from '../types';
 import { bucketStartMs, buildHtfFromM1, HtfAlignment } from './htfBuilder';
+import { HtfSeedMap } from './asOfSlicer';
 import { cloneIdentityFast, NodeInterval, NodeTimeline } from './nodeTimeline';
 import { BacktestRunSpec } from './runSettings';
 
@@ -22,6 +23,8 @@ export interface BacktestTrade extends SimulatedTradeSetup {
   dpBreakDir: 'up' | 'down' | null;
   mouthBreakDir: 'up' | 'down' | null;
   mouthParentTfTag: string;
+  /** E-08: the ATR series at formation time had fewer than `atrPeriod + 1` bars, so the stop used a shortened average. */
+  atrInsufficient?: boolean;
   boxGeometry: {
     t1Ms: number;
     t2Ms: number;
@@ -115,19 +118,30 @@ export function buildCausalAtrSeries(
   alignment: HtfAlignment,
   asOfMs: number,
   atrPeriod: number,
+  seedHtf?: HtfSeedMap,
 ): Candle[] {
+  // E-08: HTF history carried from before the loaded 1m window (htfCarry / run seed) feeds the
+  // ATR series too, so weekly/daily ATR is not silently averaged over a handful of buckets.
+  const seedBars = tf !== '1m' && seedHtf ? seedHtf[tf] ?? [] : [];
   const closedBucketEndMs = bucketStartMs(asOfMs, tf, alignment);
   const closedBucketsEnd = countClosedM1By(m1, closedBucketEndMs);
   const endExclusive =
     closedBucketsEnd > 0 ? closedBucketsEnd : countClosedM1By(m1, asOfMs);
-  if (endExclusive <= 0) return [];
+  if (endExclusive <= 0) return seedBars;
   const tfMs = FLAGPRO_TF_SECONDS[tf] * 1000;
   const lookbackBars = Math.max(30, atrPeriod + 16);
   // Start on a bucket boundary so the first ATR bar is a full bucket, not a partial one.
   const windowStartMs = bucketStartMs(asOfMs - lookbackBars * tfMs, tf, alignment);
   const startIdx = lowerBoundM1(m1, windowStartMs, endExclusive);
+  // Seed bars strictly before the first built bucket never duplicate a built one.
+  const builtStartMs =
+    startIdx < endExclusive
+      ? bucketStartMs(m1[startIdx].timestamp, tf, alignment)
+      : closedBucketEndMs;
+  const keptSeed = seedBars.filter((b) => b.timestamp < builtStartMs);
   const slice = m1.slice(startIdx, endExclusive);
-  return buildHtfFromM1(slice, tf, alignment);
+  const built = buildHtfFromM1(slice, tf, alignment);
+  return keptSeed.length > 0 ? [...keptSeed, ...built] : built;
 }
 
 export function simulateTimelineTrades(params: {
@@ -138,8 +152,10 @@ export function simulateTimelineTrades(params: {
   onlyNodeKeys?: Set<string>;
   /** Nodes already traded in an earlier chunk (K-02); they stay in the list for the passport pool but are not re-simulated. */
   skipNodeKeys?: Set<string>;
+  /** E-08: HTF candles carried from before the loaded 1m window, used to extend the ATR series. */
+  seedHtf?: HtfSeedMap;
 }): BacktestTrade[] {
-  const { timelines, m1, spec, onlyNodeKeys, skipNodeKeys } = params;
+  const { timelines, m1, spec, onlyNodeKeys, skipNodeKeys, seedHtf } = params;
   if (m1.length === 0 || timelines.length === 0) return [];
 
   const safePoint = spec.pointSize > 0 ? spec.pointSize : 0.0001;
@@ -186,7 +202,11 @@ export function simulateTimelineTrades(params: {
         spec.htfAlignment,
         atrCutMs,
         atrPeriod,
+        seedHtf,
       );
+      // E-08: not enough HTF bars for a full ATR average — flag it instead of silently
+      // substituting a shorter (or 1m) series.
+      const atrInsufficient = atrSeries.length < atrPeriod + 1;
 
       const priorSameDirFromMs =
         sameDirChainFromMs !== undefined && sameDirChainFromMs < interval.fromMs
@@ -240,6 +260,7 @@ export function simulateTimelineTrades(params: {
         dpBreakDir: interval.dpBreakDir,
         mouthBreakDir: interval.mouthBreakDir,
         mouthParentTfTag: interval.mouthParentTfTag,
+        atrInsufficient,
         boxGeometry: {
           t1Ms: interval.box.t1Ms,
           t2Ms: interval.box.t2Ms,

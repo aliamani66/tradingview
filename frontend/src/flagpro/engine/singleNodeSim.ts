@@ -423,7 +423,8 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
 
   const boxHeight = Math.abs(box.top - box.bottom);
   const entryPrice = isBuy ? box.top : box.bottom;
-  const effectiveAtrSeries = atrSeries.length > 0 ? atrSeries : entrySeries;
+  // E-08: no silent 1m substitution for an empty HTF ATR series — the trade is flagged
+  // `atrInsufficient` upstream and the ATR modes degrade to the fixed-pips buffer.
 
   const activeSlPrice = calculateSetupStopLoss({
     isBuy,
@@ -432,7 +433,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
     patternLow,
     boxHeight,
     evalTimeMs: formEndMs,
-    atrCandles: effectiveAtrSeries,
+    atrCandles: atrSeries,
     settings,
     pipSize: safePip,
     pointSize,
@@ -610,7 +611,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
             patternLow,
             boxHeight,
             evalTimeMs: formEndMs,
-            atrCandles: effectiveAtrSeries,
+            atrCandles: atrSeries,
             settings,
             pipSize: safePip,
             pointSize,

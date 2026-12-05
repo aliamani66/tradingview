@@ -91,11 +91,13 @@ export async function finalizeWithOpenTradeExtension(params: {
   priorTimelines?: NodeTimeline[];
   /** Node keys already traded in previous chunks (K-02); they feed the passport pool only. */
   skipNodeKeys?: Set<string>;
+  /** E-08: HTF candles carried from before the loaded 1m window, for the ATR series. */
+  seedHtf?: HtfSeedMap;
   extend?: OpenTradeExtension;
   runFinalize?: FinalizeFn;
   shouldCancel?: () => boolean;
 }): Promise<FinalizeOutcome & { boundaryOpenTrades: number; boundaryStillOpenTrades: number }> {
-  const { spec, m1, segTimelines, segStartsMs, priorTimelines, skipNodeKeys, extend, runFinalize, shouldCancel } = params;
+  const { spec, m1, segTimelines, segStartsMs, priorTimelines, skipNodeKeys, seedHtf, extend, runFinalize, shouldCancel } = params;
   const allSegTimelines = priorTimelines ? [priorTimelines, ...segTimelines] : segTimelines;
   const allSegStartsMs = priorTimelines ? [spec.fromMs, ...segStartsMs] : segStartsMs;
   const finalize: FinalizeFn =
@@ -108,6 +110,7 @@ export async function finalizeWithOpenTradeExtension(params: {
         segStartsMs: allSegStartsMs,
         onlyNodeKeys,
         skipNodeKeys,
+        seedHtf,
       }));
 
   const first = await finalize(m1);
@@ -166,6 +169,7 @@ export type WorkerRequest =
       segStartsMs: number[];
       onlyNodeKeys?: string[];
       skipNodeKeys?: string[];
+      seedHtf?: HtfSeedMap;
     }
   | { type: 'cancel' };
 
@@ -414,8 +418,10 @@ export function finalizeSegmentsSync(params: {
   segStartsMs: number[];
   onlyNodeKeys?: Set<string>;
   skipNodeKeys?: Set<string>;
+  /** E-08: HTF candles carried from before the loaded 1m window, for the ATR series. */
+  seedHtf?: HtfSeedMap;
 }): { trades: BacktestTrade[]; nodeCount: number; timelines: NodeTimeline[] } {
-  const { spec, m1, segTimelines, segStartsMs, onlyNodeKeys, skipNodeKeys } = params;
+  const { spec, m1, segTimelines, segStartsMs, onlyNodeKeys, skipNodeKeys, seedHtf } = params;
   const merged = mergeSegmentTimelines(segTimelines, segStartsMs);
   const trades = simulateTimelineTrades({
     timelines: merged,
@@ -423,6 +429,7 @@ export function finalizeSegmentsSync(params: {
     spec,
     onlyNodeKeys,
     skipNodeKeys,
+    seedHtf,
   });
   return { trades, nodeCount: merged.length, timelines: merged };
 }

@@ -66,6 +66,7 @@ ctx.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         segStartsMs: msg.segStartsMs,
         onlyNodeKeys: msg.onlyNodeKeys ? new Set(msg.onlyNodeKeys) : undefined,
         skipNodeKeys: msg.skipNodeKeys ? new Set(msg.skipNodeKeys) : undefined,
+        seedHtf: msg.seedHtf,
       });
       ctx.postMessage({ type: 'finalized', trades, nodeCount, timelines });
     } catch (err) {
