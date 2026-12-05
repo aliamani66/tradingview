@@ -202,6 +202,17 @@ export function requiredDataRange(spec: BacktestRunSpec): { fromMs: number; toMs
   };
 }
 
+/**
+ * The spec a run actually walks (E-01). The warm-up is walked too, so a node that is already
+ * alive at `spec.fromMs` keeps the time it was first seen instead of counting as new there.
+ * Entries are still only taken from `spec.fromMs` on (see `simulateTimelineTrades`).
+ * shortcut: a node first seen more than `warmupMs` before the start (1D/1W nodes, whose life is
+ * 60+ days) still counts as new there; upgrade when the warm-up history gets longer (E-09).
+ */
+export function withWalkedWarmup(spec: BacktestRunSpec): BacktestRunSpec {
+  return { ...spec, fromMs: spec.fromMs - spec.warmupMs };
+}
+
 export function splitSegments(
   spec: BacktestRunSpec,
   count: number,
@@ -401,9 +412,10 @@ export function runBacktestSync(params: {
     collectTimelines,
   } = params;
   const startedAt = Date.now();
-  const segList = splitSegments(spec, segments);
+  const walkSpec = withWalkedWarmup(spec);
+  const segList = splitSegments(walkSpec, segments);
   const stepMs = spec.stepSec * 1000;
-  const totalSteps = Math.max(0, Math.ceil((spec.toMs - spec.fromMs) / stepMs));
+  const totalSteps = Math.max(0, Math.ceil((walkSpec.toMs - walkSpec.fromMs) / stepMs));
 
   const segTimelines: NodeTimeline[][] = [];
   let completedSegSteps = 0;
@@ -544,7 +556,8 @@ export async function runBacktestInWorkers(params: {
   }
 
   const startedAt = Date.now();
-  const segList = splitSegments(spec, workerCount);
+  const walkSpec = withWalkedWarmup(spec);
+  const segList = splitSegments(walkSpec, workerCount);
   if (segList.length === 0) {
     return {
       spec,
@@ -555,7 +568,7 @@ export async function runBacktestInWorkers(params: {
 
   onStage?.('walking');
   const stepMs = spec.stepSec * 1000;
-  const totalSteps = Math.max(0, Math.ceil((spec.toMs - spec.fromMs) / stepMs));
+  const totalSteps = Math.max(0, Math.ceil((walkSpec.toMs - walkSpec.fromMs) / stepMs));
 
   const perWorkerDone = new Array<number>(segList.length).fill(0);
   const activeWorkers: Worker[] = [];

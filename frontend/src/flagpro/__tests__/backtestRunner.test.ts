@@ -8,6 +8,7 @@ import {
   sliceCandlesForSegment,
   splitSegments,
   walkSegmentWithStats,
+  withWalkedWarmup,
   WorkerRequest,
   WorkerResponse,
 } from '../backtest/runner';
@@ -218,6 +219,33 @@ describe('backtestRunner walk-forward guarantees', () => {
     });
   });
 
+  it('E-01: a node already alive at fromMs keeps its real first-seen time (warm-up is walked)', () => {
+    // Trades of [A, end) must equal the trades of [A - x, end) whose entry is at or after A.
+    // Before the fix a 1m node that live had already given up on was still "new" at A and got a trade.
+    const s = buildOriginScenario({
+      prependWarmupBars: 480,
+      onlyOneNode: true,
+      pullbackBox1: 'after_reg',
+    });
+    const a = s.tB + 1050 * M1_MS;
+    const x = 600 * M1_MS;
+    const longer = runBacktestSync({
+      spec: makeSpecForScenario(s, { fromMs: a - x }),
+      m1: s.candles1m,
+    });
+    const expected = longer.trades.filter((t) => t.entryTimeMs >= a);
+    expect(expected.length).toBeGreaterThan(0);
+
+    for (const segments of [1, 4]) {
+      const short = runBacktestSync({
+        spec: makeSpecForScenario(s, { fromMs: a }),
+        m1: s.candles1m,
+        segments,
+      });
+      expect(short.trades).toEqual(expected);
+    }
+  }, 60_000);
+
   it('splitSegments covers the range exactly, on whole steps', () => {
     const fromMs = 1_700_000_000_000;
     const stepSec = 60 as const;
@@ -250,9 +278,11 @@ describe('backtestRunner walk-forward guarantees', () => {
     const spec = makeSpecForScenario(s, { fromMs, toMs, stepSec: 60 });
 
     const res = runBacktestSync({ spec, m1: gapped });
-    const calendarSteps = (toMs - fromMs) / M1_MS;
-    expect(res.stats.steps).toBeLessThan(calendarSteps);
-    expect(res.stats.steps).toBe(calendarSteps - 120);
+    // The warm-up is walked too, so the walk starts at the first candle: one step per closed candle,
+    // and none for the 120 removed minutes.
+    const closedBars = gapped.filter((c) => c.timestamp + M1_MS < toMs).length;
+    expect(closedBars).toBeLessThan((toMs - gapped[0].timestamp) / M1_MS);
+    expect(res.stats.steps).toBe(closedBars);
   });
 
   it('cancel stops the walk', () => {
@@ -338,7 +368,8 @@ describe('backtestRunner walk-forward guarantees', () => {
       warmupMs,
     });
 
-    const segs = splitSegments(spec, 4);
+    // The run walks from `fromMs - warmupMs`, so the manual segments must cover the same range.
+    const segs = splitSegments(withWalkedWarmup(spec), 4);
     expect(segs[3].fromMs - warmupMs).toBeGreaterThan(s.candles1m[0].timestamp);
 
     const ref = runBacktestSync({ spec, m1: s.candles1m, segments: 1 });
