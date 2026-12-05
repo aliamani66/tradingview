@@ -74,7 +74,7 @@ describe('buildCausalAtrSeries uses carried HTF seed bars (E-08)', () => {
 
 describe('insufficient ATR history is flagged, not silently substituted (E-08)', () => {
   it('trades carry atrInsufficient on a short window, and false once seed HTF is provided', () => {
-    const s = buildOriginScenario({ prependWarmupBars: 480, onlyOneNode: true, pullbackBox1: 'after_reg' });
+    const s = buildOriginScenario({ prependWarmupBars: 480, onlyOneNode: true, pullbackBox1: 'before_reg' });
     const spec: BacktestRunSpec = {
       id: 'run_atr_seed',
       symbol: 'XAUUSD',

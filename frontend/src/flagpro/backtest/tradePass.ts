@@ -228,6 +228,7 @@ export function simulateTimelineTrades(params: {
         pipSize,
         digits: spec.digits,
         searchStartTimeMs: interval.fromMs,
+        firstSightingMs: tl.intervals[0].fromMs, // E-04: deadlines count from the physical node's first sighting
         priorSameDirFromMs,
         searchEndTimeMs,
         spreadPriceOverride,

@@ -41,10 +41,11 @@ describe('backtestNodeCarry (K-02)', () => {
   it(
     'chunked [A, B) with carried node state equals one-shot [A-1d, B); the node born in chunk 1 keeps its first-seen and is not re-walked in chunk 2',
     async () => {
-      const s = buildOriginScenario({ prependWarmupBars: 480, onlyOneNode: true, pullbackBox1: 'after_reg' });
-      // In this scenario the node is first seen at tB+946m and enters at tB+1089m; the border sits
+      const s = buildOriginScenario({ prependWarmupBars: 480, onlyOneNode: true, pullbackBox1: 'before_reg' });
+      // In this scenario the node is first seen at tB+134m and enters at tB+203m; the border sits
       // between the two, so the node's birth must be carried from chunk 1 into chunk 2.
-      const a = s.tB + 1000 * M1_MS;
+      // (E-04: the `after_reg` variant's entry was a rename-revived expired order and no longer trades.)
+      const a = s.tB + 170 * M1_MS;
       const x = 1440 * M1_MS; // exactly 1 day -> chunkDays 1 splits [a-1d, tEnd) at a
       const spec = makeSpecForScenario(s, { fromMs: a - x, toMs: s.tEnd });
 
@@ -138,7 +139,7 @@ describe('backtestNodeCarry (K-02)', () => {
   it(
     'K-05: with the REAL executeChunk, a multi-node run with a long trade open across the chunk border equals the one-shot run',
     async () => {
-      const s = buildOriginScenario({ prependWarmupBars: 480, onlyOneNode: true, pullbackBox1: 'after_reg' });
+      const s = buildOriginScenario({ prependWarmupBars: 480, onlyOneNode: true, pullbackBox1: 'before_reg' });
 
       // Probe run to find a long-held trade, so the border can be placed inside its holding period.
       // A trade still open at the end of the series (exitTimeMs 0) effectively exits at `tEnd`.

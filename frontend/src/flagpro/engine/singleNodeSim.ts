@@ -354,6 +354,7 @@ export interface SingleNodeSimParams {
   pipSize: number;
   digits: number;
   searchStartTimeMs?: number; // entry scan starts at max(confirmation time, this); all waiting limits count from there
+  firstSightingMs?: number; // E-04: backtest only — deadlines also count from the physical node's first sighting, so a rename cannot revive an expired order
   priorSameDirFromMs?: number; // earliest start of contiguous same-direction timeline intervals for departure carry-over
   searchEndTimeMs?: number; // an entry at or after this time is not taken
   spreadPriceOverride?: number; // when set, used for every bar instead of candle spread / estimatedSpreadPips
@@ -389,6 +390,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
     pipSize,
     digits,
     searchStartTimeMs,
+    firstSightingMs,
     priorSameDirFromMs,
     searchEndTimeMs,
     spreadPriceOverride,
@@ -471,6 +473,12 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
   const waitAnchorMs =
     searchStartTimeMs !== undefined ? Math.max(confirmTimeMs, searchStartTimeMs) : confirmTimeMs;
 
+  // E-04: wait/limit deadlines anchor on the node's FIRST sighting (timeline interval 0), so a
+  // rename mid-life cannot restart an already-expired order. The entry scan itself stays
+  // interval-anchored (waitAnchorMs / scanAnchorMs).
+  const deadlineAnchorMs =
+    firstSightingMs !== undefined ? Math.max(confirmTimeMs, firstSightingMs) : waitAnchorMs;
+
   let scanStartIdx = confirmIdx;
   if (scanAnchorMs > confirmTimeMs) {
     scanStartIdx = findFirstBarAtOrAfter(entrySeries, scanAnchorMs);
@@ -489,7 +497,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
   let entrySpreadPips = hasSpreadOverride
     ? Number((fixedOverrideSpread / safePip).toFixed(2))
     : settings.estimatedSpreadPips;
-  const maxBoxTimeMs = waitAnchorMs + tfMs * 60;
+  const maxBoxTimeMs = deadlineAnchorMs + tfMs * 60;
 
   const boxBreakTs =
     box.isMitigated && box.mitigationTimeMs && box.mitigationTimeMs > 0
@@ -526,7 +534,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
 
       if (didDepart) {
         departedBar = k;
-      } else if (allowEntryOnBar && c.timestamp > waitAnchorMs + tfMs * 40) {
+      } else if (allowEntryOnBar && c.timestamp > deadlineAnchorMs + tfMs * 40) {
         break;
       }
     } else {
@@ -547,8 +555,12 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
       if (!isBuy && c.high > box.top) break;
 
       if (allowEntryOnBar) {
+        // E-04: when firstSightingMs is known (backtest), the limit deadline anchors on the
+        // first sighting, not on a possibly later re-departure after a rename.
         const departAnchorMs =
-          searchStartTimeMs !== undefined
+          firstSightingMs !== undefined
+            ? deadlineAnchorMs
+            : searchStartTimeMs !== undefined
             ? Math.max(entrySeries[departedBar].timestamp, waitAnchorMs)
             : entrySeries[departedBar].timestamp;
         const maxLimitMs = departAnchorMs + tfMs * Math.max(5, settings.limitExpirationBars);

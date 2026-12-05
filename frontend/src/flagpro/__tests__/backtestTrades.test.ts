@@ -287,6 +287,33 @@ describe('tradePass simulateTimelineTrades', () => {
     expect(trades[0].nodeTypeKey).toBe('M5 ▼ Swap1[Flag]');
   });
 
+  it('a rename does not revive an expired deadline (deadlines count from the first sighting)', () => {
+    const t0 = BASE_TS + 26 * M1_MS;
+    const tRen = BASE_TS + 400 * M1_MS;
+    const plain = makeBox();
+    const origin = makeBox({ isOInner: true, isOInnerBull: true, originSourceTfTag: 'H4' });
+    const tl: NodeTimeline = {
+      key: '5m|revive|1',
+      tf: '5m',
+      intervals: [makeInterval(plain, t0, tRen), makeInterval(origin, tRen, null)],
+    };
+    // Price stays inside the box during [t0, tRen): the 60-bar (5m) wait window from t0
+    // expires at t0 + 300min. At the rename price is already beyond the departure
+    // threshold and pulls back at i=410.
+    const m1 = makeSeries(430);
+    for (let i = 400; i < 430; i++) {
+      m1[i] = { ...m1[i], open: 2014, high: 2016, low: 2012, close: 2015 };
+    }
+    m1[410] = { ...m1[410], open: 2014, high: 2014, low: 2009.5, close: 2012 };
+
+    const trades = simulateTimelineTrades({
+      timelines: [tl],
+      m1,
+      spec: makeSpec({ toMs: BASE_TS + 430 * M1_MS }),
+    });
+    expect(trades).toHaveLength(0);
+  });
+
   it('one trade per node', () => {
     const t0 = BASE_TS + 26 * M1_MS;
     const tMid = BASE_TS + 45 * M1_MS;

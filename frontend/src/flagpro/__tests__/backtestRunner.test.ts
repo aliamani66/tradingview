@@ -73,7 +73,9 @@ describe('backtestRunner walk-forward guarantees', () => {
       expect(tr1A, 'trade on [1] in variant A').toBeDefined();
       expect(tr1A!.nodeTypeKey).toBe('M5 ▲ Flag');
 
-      // Variant B: price returns to [1] AFTER registration, before (3) -> 'M5 ▲ Origin(H4)'
+      // Variant B: price returns to [1] long AFTER registration. E-04: the limit deadline counts
+      // from the node's first sighting, so that late pullback lands after the order expired and
+      // the mid-life rename no longer revives it -> no trade on [1].
       const sB = buildOriginScenario({
         prependWarmupBars: 480,
         onlyOneNode: true,
@@ -84,8 +86,7 @@ describe('backtestRunner walk-forward guarantees', () => {
         m1: sB.candles1m,
       });
       const tr1B = findTradeNearBoxStart(resB.trades, sB.box1.t1);
-      expect(tr1B, 'trade on [1] in variant B').toBeDefined();
-      expect(tr1B!.nodeTypeKey).toBe('M5 ▲ Origin(H4)');
+      expect(tr1B, 'no revived trade on [1] in variant B (E-04)').toBeUndefined();
 
       // [2] entered BEFORE (3) -> 'M5 ▲ Flag'
       const sDpEarly = buildOriginScenario({
@@ -100,7 +101,9 @@ describe('backtestRunner walk-forward guarantees', () => {
       expect(tr2Early, 'trade on [2] before (3)').toBeDefined();
       expect(tr2Early!.nodeTypeKey).toBe('M5 ▲ Flag');
 
-      // [2] entered AFTER (3) -> 'M5 ▲ DP(H4)'
+      // [2] entered AFTER (3): the break renames the node to DP(H4) ~+1361m, and the late pullback
+      // lands ~+1654m. E-04: the limit deadline counts from the node's FIRST sighting (~+239m, so
+      // it expired ~+539m); the rename used to re-anchor it and revive the order — it no longer does.
       const sDpLate = buildOriginScenario({
         prependWarmupBars: 600,
         pullbackBox2: 'after_break',
@@ -110,10 +113,12 @@ describe('backtestRunner walk-forward guarantees', () => {
         m1: sDpLate.candles1m,
       });
       const tr2Late = findTradeNearBoxStart(resDpLate.trades, sDpLate.box2!.t1);
-      expect(tr2Late, 'trade on [2] after (3)').toBeDefined();
-      expect(tr2Late!.nodeTypeKey).toBe('M5 ▲ DP(H4)');
+      expect(tr2Late, 'no revived trade on [2] after (3) (E-04)').toBeUndefined();
 
-      // failBelowB WITH entry before failure: keeps type Origin and its real SL outcome
+      // failBelowB: the box1 pullback lands ~+1078m while the node's first sighting is ~+130m.
+      // E-04: the limit deadline counts from that first sighting (expired ~+430m); the old code
+      // re-anchored on the rename (+945m) and revived the order as an Origin trade — it no longer
+      // does, so no Origin trade on [1] even in the "entry before failure" variant.
       const sFailEntered = buildOriginScenario({
         prependWarmupBars: 600,
         failBelowB: true,
@@ -123,10 +128,7 @@ describe('backtestRunner walk-forward guarantees', () => {
         m1: sFailEntered.candles1m,
       });
       const trFailEntered = findTradeNearBoxStart(resFailEntered.trades, sFailEntered.box1.t1);
-      expect(trFailEntered, 'trade on [1] entered before B fails').toBeDefined();
-      expect(trFailEntered!.nodeTypeKey).toBe('M5 ▲ Origin(H4)');
-      expect(trFailEntered!.isClosed).toBe(true);
-      expect(trFailEntered!.realizedR).toBe(-1);
+      expect(trFailEntered, 'no revived Origin trade on [1] (E-04)').toBeUndefined();
 
       // failBelowB WITH failure after limit expires (no entry before failure): no Origin trade
       const sFailNoEntry = buildOriginScenario({
@@ -225,9 +227,11 @@ describe('backtestRunner walk-forward guarantees', () => {
     const s = buildOriginScenario({
       prependWarmupBars: 480,
       onlyOneNode: true,
-      pullbackBox1: 'after_reg',
+      pullbackBox1: 'before_reg',
     });
-    const a = s.tB + 1050 * M1_MS;
+    // Node is first seen at tB+134m and enters at tB+203m; the cut sits between the two so the
+    // node is already alive at `a` and its real first-seen (pre-cut) time must be kept.
+    const a = s.tB + 170 * M1_MS;
     const x = 600 * M1_MS;
     const longer = runBacktestSync({
       spec: makeSpecForScenario(s, { fromMs: a - x }),

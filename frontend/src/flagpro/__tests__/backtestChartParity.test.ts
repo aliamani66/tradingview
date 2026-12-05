@@ -88,19 +88,14 @@ function chartTradesForMode(
   return last.allEvaluatedTrades;
 }
 
-// P-05 candidate (known gap, do NOT fix in engine here): the backtest timeline path
-// forces `passesRoleFilter: true` (tradePass.ts) and never consults the chart trade
-// filters (tradeSimulator.ts gates on `box.passesRoleFilter || hasMouth || ...` and
-// `!rejectedByChartFilter`), so the backtest enters a box the chart filter rejects.
-// Exact residual tuple on this fixture (both slModes, comparison windowed to
-// entryTimeMs >= box1.confirm):
-//   M5 ▲ DP(H4)|1700380140000|B                       (backtest only)
-//   M15 ▲ Origin(H4)/DP(H4)|1700380140000|B           (backtest only)
-// The test asserts this residual EXACTLY, so a future engine fix flips it loudly.
-const KNOWN_BT_ONLY_KEYS = [
-  'M5 ▲ DP(H4)|1700380140000|B',
-  'M15 ▲ Origin(H4)/DP(H4)|1700380140000|B',
-];
+// The backtest timeline path forces `passesRoleFilter: true` (tradePass.ts) and never consults
+// the chart trade filters (tradeSimulator.ts gates on `box.passesRoleFilter || hasMouth || ...`
+// and `!rejectedByChartFilter`). The two backtest-only keys once listed here as a P-05 candidate
+// (`M5 ▲ DP(H4)|1700380140000|B`, `M15 ▲ Origin(H4)/DP(H4)|1700380140000|B`) turned out to be
+// rename-revived expired orders, not a filter gap: E-04 anchors all deadlines on the node's
+// first sighting, so a rename no longer revives them and parity on this fixture is exact.
+// The list is kept (empty) so a future residual flips the test loudly.
+const KNOWN_BT_ONLY_KEYS: string[] = [];
 
 describe('backtest == chart/replay parity (P-01)', () => {
   const s = buildOriginScenario({
@@ -142,13 +137,13 @@ describe('backtest == chart/replay parity (P-01)', () => {
       expect(onlyCh, `chart-only keys:\n${onlyCh.join(', ')}`).toEqual([]);
       expect(
         [...onlyBt].sort(),
-        `backtest-only keys (expected only the documented P-05 gap):\n${onlyBt.join(', ')}`,
+        `backtest-only keys (expected only documented residuals, currently none):\n${onlyBt.join(', ')}`,
       ).toEqual([...KNOWN_BT_ONLY_KEYS].sort());
 
       const diffs: string[] = [];
       for (const [key, b] of btByKey) {
         const c = chByKey.get(key);
-        if (!c) continue; // documented P-05 gap key: presence asserted above, no tuple to compare
+        if (!c) continue; // documented residual key: presence asserted above, no tuple to compare
         const cmp = (
           label: string,
           a: number,
