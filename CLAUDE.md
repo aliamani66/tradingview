@@ -108,7 +108,8 @@ fix the map as its message says (README, "Keeping it current") in the same commi
 - `docs/superpowers/plans/2026-12-03-flagpro-logic-review-fix-tasks.md` — **open fix tasks from the 2026-12-03 logic review** (S-xx simulator, D-xx dashboard, O-xx optimizer, C-01 chart label).
 - `docs/superpowers/specs/2026-12-03-flagpro-strategy-basket-sync-design.md` — strategy basket full-dashboard sync & per-rule indicator execution spec (approved by owner).
 - `docs/superpowers/plans/2026-12-03-flagpro-strategy-basket-sync.md` — 9-task TDD implementation plan for the strategy basket sync & indicator execution work.
-- `docs/NEXT_TASKS.md` — **official roadmap & future tasks** (`F-01`..`F-04` in priority order) + open/resolved `N-xx` items.
+- `docs/superpowers/plans/2026-12-05-flagpro-live-parity-review-and-reaction-table.md` — **open tasks from the 2026-12-05 backtest live-parity review** (E-xx trade engine, K-xx chunked engine, P-xx chart/replay parity) and the node reaction-probability table (W-xx); includes the "checked and correct, do not touch" list.
+- `docs/NEXT_TASKS.md` — **official roadmap & future tasks** (`F-01`..`F-06`) + open/resolved `N-xx` items.
 
 ### Owner Roadmap Priority (details in `docs/NEXT_TASKS.md`, synced with `../GEMINI.md`)
 - **Short-term (in order):** `F-01` ZigZag engine (all small & large nodes in both indicator & backtest) -> `F-02` comprehensive backtest engine & Replay live-market parity testing -> `F-03` chunked deep backtest (e.g. 6m/1y) & stitching runs together.
