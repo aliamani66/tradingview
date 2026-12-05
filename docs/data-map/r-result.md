@@ -6,7 +6,7 @@
 ## Flow
 
 FlagPro dashboard world:
-- `singleNodeSim.ts` simulates 3 tracks per SL mode (fixed, scale_out, be_only) and stores `scaleOutAvgR` (via `computeScaleOutAvgR`) and `standardR` (-1, 0 or +10) in `SingleSlModeOutcome`, inside `SimulatedTradeSetup.slModes`.
+- `singleNodeSim.ts` simulates 3 tracks per SL mode (fixed, scale_out, be_only) and stores `scaleOutAvgR` (via `computeScaleOutAvgR`) and `standardR` (fixed-track R: +10 at TP6, 0 otherwise, or the stop R — the stop price, or the bar open when a candle gaps through the stop, so it can be below -1) in `SingleSlModeOutcome`, inside `SimulatedTradeSetup.slModes`.
 - `analyticsEngine.resolveEffectiveRForExitModel` turns one setup + exit model + SL mode into `effectiveR`; `computePortfolioSimulation` stores it in `EvaluatedMoneyTrade.effectiveR` (0 when the trade is not closed); money = `effectiveR` x riskMoney - commission.
 - `classifyOutcome(netMoney, effectiveR)` decides win / loss / breakeven (R = 0 is breakeven); the tables sum `effectiveR` into `sumR` / `netR` / `avgR`.
 - `backtestAnalyzer.extractTopStrategies` re-implements the same R rules inline with typed arrays (4 SL modes x 18 exit models).
@@ -32,7 +32,7 @@ Manual-trading backtest world (Python, independent): `backend/backtest_service.p
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute, use | `buildNodeTypeTable`, `buildTimeframeSummary`, `exitSumR`, `avgR` | avgR = sumR / closed trades; exitSumR sums effectiveR of every exit model to find the best exit model per node type. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show, use | `NodeTypeTableView`, `formatAvgR`, `avgR` | Shows and sorts the Average R column and the timeframe sumR. |
 | `frontend/src/flagpro/engine/exitModelEvaluator.ts` | compute | `resolveEffectiveRForExitModel`, `evaluateTradeWithExitModel`, `effectiveR`, `scaleOutAvgR` | Shared R calculation per exit model and SL mode; turns fixed, scale-out, and BE tracks into `effectiveR` / `rResult`. |
-| `frontend/src/flagpro/engine/singleNodeSim.ts` | compute | `simulateSingleModeLifecycle`, `scaleOutAvgR`, `standardR` | Creates scaleOutAvgR (computeScaleOutAvgR of the scale_out track) and standardR (-1 on stop, +10 on TP6, else 0) per SL mode. |
+| `frontend/src/flagpro/engine/singleNodeSim.ts` | compute | `simulateSingleModeLifecycle`, `scaleOutAvgR`, `standardR` | Creates scaleOutAvgR (computeScaleOutAvgR of the scale_out track) and standardR (stop R of the fixed track — the bar open when a candle gaps through the stop, so it can be below -1; +10 on TP6, else 0) per SL mode. |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | carry, compute | `withFreshOutcome`, `applyTradeLedger`, `scaleOutAvgR` | Copies scaleOutAvgR and re-evaluated `rResult` onto recorded trades; snapshot stats come from `summarizeTradeStats`. |
 | `frontend/src/flagpro/engine/tradeStatsSummary.ts` | compute | `summarizeTradeStats`, `scaleOutAvgR`, `rResult` | netR = sum of closed trade `rResult ?? scaleOutAvgR`, 2 decimals; win above 0, loss below 0, 0 break-even. |
 | `frontend/src/flagpro/engine/tradeSimulator.ts` | carry, show | `advanceEnteredTrade`, `cloneTradeWithExecution`, `scaleOutAvgR`, `rResult` | Attaches evaluated `rResult` on cloned active trades while keeping raw `scaleOutAvgR` untouched, and writes R to CSV export. |

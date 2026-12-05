@@ -1,13 +1,13 @@
 # mae-mfe — MAE / MFE (بیشترین حرکت خلاف و موافق)
 
-- Meaning: MAE is the largest move against the entry while a trade is open; MFE is the largest move in favour. FlagPro stores both in R (multiples of the initial risk distance): MAE is capped at 1R, MFE is not capped. The manual paper backtest stores both in pips (price distance / pip size) over every bar of the open trade.
+- Meaning: MAE is the largest move against the entry while a trade is open; MFE is the largest move in favour. FlagPro stores both in R (multiples of the initial risk distance): MAE is capped at 1R, except on a candle that gaps through the stop (fill at the bar open), where it can exceed 1R; MFE is not capped. The manual paper backtest stores both in pips (price distance / pip size) over every bar of the open trade.
 - Detect: `mae|mfe`
 
 ## Flow
 
 Two independent worlds; they share names only.
 
-- FlagPro: `simulateSlTrack` (singleNodeSim.ts) scans bars after entry and keeps `maxAdverseR` (clamped 0..1, set to 1 on a stop) and `maxFavorableR` (`(high - entry) / risk`). Results go into per-stop-loss-mode outcomes (`maeR`, `mfeR`, `scaleOutMaeR`, `beOnlyMaeR`, `maeBeforeTp`) inside `SimulatedTradeSetup.slModes`; the trade ledger keeps the fresh `mfeR` for open trades.
+- FlagPro: `simulateSlTrack` (singleNodeSim.ts) scans bars after entry and keeps `maxAdverseR` (clamped 0..1; on a stop it is at least 1 — the real adverse R of the gap-open fill, which can exceed 1, when a candle gaps through the stop) and `maxFavorableR` (`(high - entry) / risk`). Results go into per-stop-loss-mode outcomes (`maeR`, `mfeR`, `scaleOutMaeR`, `beOnlyMaeR`, `maeBeforeTp`) inside `SimulatedTradeSetup.slModes`; the trade ledger keeps the fresh `mfeR` for open trades.
 - `resolveEffectiveRForExitModel` picks the MAE of the chosen exit model (at least 1R when that model lost). `computePortfolioSimulation` turns MAE R into money (`maeR * riskMoney`), sums it over open trades (`openMaeSum`) to build floating equity, and stores `tradeMaeMoney`/`tradeMaeR` per curve point.
 - FlagPro MFE aggregates: `buildPatternKingsLeaderboard` and `buildNodeTypeTable` compute `avgMfeR`/`maxMfeR` per group; shown in node/mouth breakdown tab, zone table, analyzer big-mover list, journal/loss tabs, and exported to the trades CSV as `MFE_R`.
 - Paper backtest: `simulatePaperBarTick` (replayEngine.ts) updates `mfe_pips`/`mae_pips` on every bar of an OPEN trade; the store creates them as 0; trades are posted to the backend, saved in the `backtest_trades` table, and `compute_and_export_backtest` averages them into `mfe_mae_diagnostics`.
@@ -28,7 +28,7 @@ Two independent worlds; they share names only.
 | `frontend/src/flagpro/dashboard/EquityCurveCanvas.tsx` | show | `tradeMaeR`, `tradeMaeMoney` | Hover tooltip shows the trade's MAE in money and R, coloured by 0.7R. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute | `buildNodeTypeTable`, `avgMfeR`, `maxMfeR`, `sumMfeR` | Per zone: mean and max of per-trade MFE in R over all trades (null when none), rounded to 2 decimals. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show, use | `avgMfeR`, `maxMfeR` | Sortable zone table columns for average and max MFE. |
-| `frontend/src/flagpro/engine/singleNodeSim.ts` | compute, define | `simulateSlTrack`, `simulateSingleModeLifecycle`, `maxAdverseR`, `maxFavorableR`, `maeBeforeTp`, `maeR`, `mfeR` | Bar scan after entry: adverse R clamped to 1 and only counted before first TP unless policy is fixed; favourable R uncapped until the stop is hit. |
+| `frontend/src/flagpro/engine/singleNodeSim.ts` | compute, define | `simulateSlTrack`, `simulateSingleModeLifecycle`, `maxAdverseR`, `maxFavorableR`, `maeBeforeTp`, `maeR`, `mfeR` | Bar scan after entry: adverse R clamped to 1 (the real gap-open fill R, which can exceed 1, when a candle gaps through the stop) and only counted before first TP unless policy is fixed; favourable R uncapped until the stop is hit. |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | carry | `withFreshOutcome`, `mfeR`, `mfeTimeMs` | For a still-open recorded trade the ledger refreshes MFE from the new simulation; closed trades keep their recorded value. |
 | `frontend/src/flagpro/engine/tradeSimulator.ts` | carry, show | `advanceEnteredTrade`, `buildFlagProTradesCsv`, `mfeR` | Copies active-outcome MFE onto the trade and exports it as the MFE_R CSV column. |
 | `frontend/src/flagpro/types.ts` | define | `SingleSlModeOutcome`, `SimulatedTradeSetup`, `maeR`, `mfeR`, `scaleOutMaeR`, `beOnlyMaeR`, `maeBeforeTp` | Types of per-mode MAE/MFE (R and timestamps) and the trade-level MFE. |

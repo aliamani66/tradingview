@@ -949,4 +949,115 @@ describe('singleNodeSim shared trade logic', () => {
     // Output must follow lockedTrade.appliedSlMode ('fixed_pips'), NOT UI settings.slMode ('atr_buffer')
     expect(advanced.slPrice).toBe(lockedTrade.slPrice);
   });
+
+  describe('E-02: a stop gapped through fills at the bar open (broker parity)', () => {
+    const baseTs = 1_700_000_000_000;
+    const step = 300_000;
+    const common = {
+      mode: 'atr_buffer' as const,
+      riskPips: 50,
+      exitStartIdx: 1,
+      pointSize: 0.01,
+      fallbackSpread: 0,
+    };
+
+    it('BUY: fixed-track stop fills at the gap open, realizedR < -1, maeR > 1', () => {
+      const exitSeries: Candle[] = [
+        { timestamp: baseTs, open: 2010, high: 2011, low: 2010, close: 2010, volume: 100 },
+        // opens far below the stop 2005: a broker fills at the open 1985, not at 2005
+        { timestamp: baseTs + step, open: 1985, high: 1986, low: 1980, close: 1983, volume: 100 },
+      ];
+      const { outcome } = simulateSingleModeLifecycle({
+        ...common,
+        isBuy: true,
+        entryPrice: 2010,
+        slPrice: 2005,
+        risk: 5,
+        exitSeries,
+        spreadPriceOverride: 0,
+      });
+      expect(outcome.stoppedOut).toBe(true);
+      expect(outcome.exitPrice).toBe(1985);
+      expect(outcome.standardR).toBeCloseTo(-5, 4);
+      expect(outcome.maeR).toBeCloseTo(5, 4);
+      expect(outcome.maeTimeMs).toBe(baseTs + step);
+    });
+
+    it('SELL: stop fills at gap open plus spread, realizedR < -1', () => {
+      const exitSeries: Candle[] = [
+        { timestamp: baseTs, open: 2010, high: 2010, low: 2009, close: 2010, volume: 100 },
+        // opens above the stop 2015: fill = open + spread = 2022.5
+        { timestamp: baseTs + step, open: 2022, high: 2023, low: 2020, close: 2021, volume: 100 },
+      ];
+      const { outcome } = simulateSingleModeLifecycle({
+        ...common,
+        isBuy: false,
+        entryPrice: 2010,
+        slPrice: 2015,
+        risk: 5,
+        exitSeries,
+        spreadPriceOverride: 0.5,
+      });
+      expect(outcome.stoppedOut).toBe(true);
+      expect(outcome.exitPrice).toBe(2022.5);
+      expect(outcome.standardR).toBeCloseTo(-2.5, 4);
+      expect(outcome.maeR).toBeCloseTo(2.5, 4);
+    });
+
+    it('BE/trailing stops fill at the gap open after TP1 (maeR > 0, not a synthetic 0R exit)', () => {
+      const exitSeries: Candle[] = [
+        { timestamp: baseTs, open: 100, high: 101, low: 100, close: 100, volume: 100 },
+        { timestamp: baseTs + step, open: 100, high: 105.5, low: 100.5, close: 105, volume: 100 }, // TP1 -> BE stop 100
+        { timestamp: baseTs + 2 * step, open: 98, high: 99, low: 97, close: 98, volume: 100 }, // gaps under the BE stop
+      ];
+      const { outcome } = simulateSingleModeLifecycle({
+        ...common,
+        isBuy: true,
+        entryPrice: 100,
+        slPrice: 95,
+        risk: 5,
+        exitSeries,
+        spreadPriceOverride: 0,
+      });
+      expect(outcome.beOnlyHitTP).toBe(1);
+      expect(outcome.beOnlyClosed).toBe(true);
+      expect(outcome.beOnlyMaeR).toBeCloseTo(0.4, 4);
+      expect(outcome.scaleOutHitTP).toBe(1);
+      expect(outcome.scaleOutClosed).toBe(true);
+      expect(outcome.scaleOutMaeR).toBeCloseTo(0.4, 4);
+    });
+
+    it('entry-candle stop hit through a gap realizes worse than -1R', () => {
+      const settings = { ...DEFAULT_FLAGPRO_SETTINGS, slMode: 'fixed_pips' as const, slFixedPips: 10 };
+      // Same box as makeSimpleBox / S-05: BUY entry 2010, SL 2004 (risk 6).
+      const series: Candle[] = [
+        { timestamp: baseTs, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+        { timestamp: baseTs + step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+        { timestamp: baseTs + 2 * step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+        { timestamp: baseTs + 3 * step, open: 2008, high: 2009.5, low: 2006, close: 2008, volume: 100 },
+        { timestamp: baseTs + 4 * step, open: 2010, high: 2016, low: 2009.5, close: 2015, volume: 100 }, // departs
+        // entry candle opens 1985, below the stop 2004: fill at the open 1985
+        { timestamp: baseTs + 5 * step, open: 1985, high: 2015, low: 1980, close: 2012, volume: 100 },
+      ];
+      const trade = simulateSingleNodeTrade({
+        box: makeSimpleBox(),
+        isBuy: true,
+        originAnchorPrice: 0,
+        entrySeries: series,
+        exitSeries: series,
+        atrSeries: series,
+        settings,
+        pointSize: 0.01,
+        pipSize: 0.1,
+        digits: 2,
+        spreadPriceOverride: 0,
+      });
+      expect(trade).not.toBeNull();
+      const out = trade!.slModes.fixed_pips;
+      expect(out.isClosed).toBe(true);
+      expect(out.exitPrice).toBe(1985);
+      expect(trade!.realizedR).toBeCloseTo(-25 / 6, 3);
+      expect(out.maeR).toBeCloseTo(25 / 6, 3);
+    });
+  });
 });

@@ -116,10 +116,19 @@ function simulateSlTrack(p: {
       closed = true;
       stoppedOut = true;
       exitTimeMs = bar.timestamp;
-      exitPrice = trailingSl;
-      // The fixed track never moves its stop, so any stop is a full 1R adverse move.
-      if ((hitTP === 0 || policy === 'fixed') && 1 > maxAdverseR) {
-        maxAdverseR = 1;
+      // Broker parity: a candle gapping through the stop fills at its open (+ spread for SELL).
+      exitPrice = isBuy
+        ? Math.min(trailingSl, bar.open)
+        : Math.max(trailingSl, bar.open + sp);
+      const exitAdverseR = Math.max(
+        0,
+        (isBuy ? entryPrice - exitPrice : exitPrice - entryPrice) / safeRisk
+      );
+      // A non-gapped stop is exactly 1R adverse; a gap fill can be worse and must show through.
+      const stopMaeR =
+        hitTP === 0 || policy === 'fixed' ? Math.max(1, exitAdverseR) : exitAdverseR;
+      if (stopMaeR > maxAdverseR) {
+        maxAdverseR = stopMaeR;
         maeTimeMs = bar.timestamp;
       }
       break;
@@ -171,7 +180,10 @@ function simulateSlTrack(p: {
         closed = true;
         stoppedOut = true;
         exitTimeMs = bar.timestamp;
-        exitPrice = trailingSl;
+        // Same broker-parity gap fill as the unmoved stop.
+        exitPrice = isBuy
+          ? Math.min(trailingSl, bar.open)
+          : Math.max(trailingSl, bar.open + sp);
         break;
       }
     }
@@ -277,8 +289,13 @@ export function simulateSingleModeLifecycle(params: {
   const beOnly = simulateSlTrack({ ...trackOpts, policy: 'be_only' });
 
   const scaleOutAvgR = computeScaleOutAvgR(scale.hitTP, scale.closed);
+  // A gap through the stop fills at the bar open, so a stopped trade can realize worse than -1R.
   const standardR = fixed.stoppedOut
-    ? -1
+    ? Number(
+        (
+          (isBuy ? fixed.exitPrice - entryPrice : entryPrice - fixed.exitPrice) / safeRisk
+        ).toFixed(4)
+      )
     : fixed.hitTP === TP_COUNT
     ? tpLevelToR(TP_COUNT)
     : 0;
@@ -606,6 +623,14 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
       ? fillBar.low <= mSl
       : fillBar.high + entryBarSpread >= mSl;
     if (entryBarHitSl) {
+      // Broker parity: the entry candle gapping through the stop fills at its open (+ spread for SELL).
+      const entryGapExit = isBuy
+        ? Math.min(mSl, fillBar.open)
+        : Math.max(mSl, fillBar.open + entryBarSpread);
+      const entryStopR = Number(
+        ((isBuy ? entryGapExit - entryPrice : entryPrice - entryGapExit) / mRisk).toFixed(4)
+      );
+      const entryMaeR = Number(Math.max(1, -entryStopR).toFixed(3));
       slModesMap[mode] = {
         mode,
         slPrice: mSl,
@@ -614,22 +639,22 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
         hitTP: 0,
         isClosed: true,
         exitTimeMs: entryTimeMs,
-        exitPrice: mSl,
-        standardR: -1,
+        exitPrice: entryGapExit,
+        standardR: entryStopR,
         scaleOutHitTP: 0,
-        scaleOutAvgR: -1,
+        scaleOutAvgR: entryStopR,
         outcomeLabel: 'Loss_SL',
-        maeR: 1,
+        maeR: entryMaeR,
         maeTimeMs: entryTimeMs,
         mfeR: 0,
         mfeTimeMs: entryTimeMs,
         scaleOutClosed: true,
         scaleOutExitTimeMs: entryTimeMs,
-        scaleOutMaeR: 1,
+        scaleOutMaeR: entryMaeR,
         beOnlyHitTP: 0,
         beOnlyClosed: true,
         beOnlyExitTimeMs: entryTimeMs,
-        beOnlyMaeR: 1,
+        beOnlyMaeR: entryMaeR,
         tpTimes: new Array(TP_COUNT).fill(0),
         maeBeforeTp: new Array(TP_COUNT).fill(0),
         stoppedOut: true,

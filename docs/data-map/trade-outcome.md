@@ -9,6 +9,7 @@
 `computePortfolioSimulation` calls it per trade to drive wins, losses, the break-even count and the streaks; the aggregators `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns`, `buildChainAnalytics` and `buildAntiSlFilterAudit` call it per grouped trade.
 `analyzeBacktestRun`, `searchStrategies`, `buildTimeframeSummary`, `buildNodeTypeTable` and `buildMouthDpTable` call it to count wins and losses for win rate and profit factor; the label itself is not stored, only the counts.
 Not covered by this rule (own R-sign rule via `summarizeTradeStats`, see win-rate): `runFlagProPipeline`, `applyTradeLedger`, `runToSnapshot`, and the Python backend.
+Since E-02 a stopped trade can realize below -1R (candle gapping through the stop fills at the bar open), but the label is unaffected: anything below 0 is still a loss.
 
 ## Files
 
