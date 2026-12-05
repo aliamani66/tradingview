@@ -512,11 +512,12 @@ describe('singleNodeSim shared trade logic', () => {
     expect(fullRes.tpTimes[4]).toBe(baseTs + step);
     expect(fullRes.tpTimes[5]).toBe(baseTs + 2 * step);
 
-    // Hit TP5 (2040) then pull back to TP4 (2030) where trailing SL is locked, without hitting original SL (2005)
+    // Hit TP5 (2040); the candle's low (2010.5) dips below the trailing SL locked at TP4 (2030),
+    // so the scale-out track exits on that same candle (E-06 pessimistic stop check)
     const tp5TrailSeries: Candle[] = [
       { timestamp: baseTs, open: 2010, high: 2012, low: 2009, close: 2011, volume: 100 },
-      { timestamp: baseTs + step, open: 2011, high: 2042, low: 2010.5, close: 2038, volume: 100 }, // hits TP1..TP5, trailing SL -> TP4 (2030)
-      { timestamp: baseTs + 2 * step, open: 2038, high: 2039, low: 2029, close: 2031, volume: 100 }, // stops trailing SL at TP4
+      { timestamp: baseTs + step, open: 2011, high: 2042, low: 2010.5, close: 2038, volume: 100 }, // hits TP1..TP5, trailing SL -> TP4 (2030), low 2010.5 pierces it -> exit
+      { timestamp: baseTs + 2 * step, open: 2038, high: 2039, low: 2029, close: 2031, volume: 100 }, // (only the fixed/open tracks would reach this bar)
     ];
 
     const trailRes = simulateSingleModeLifecycle({
@@ -537,10 +538,11 @@ describe('singleNodeSim shared trade logic', () => {
     expect(trailRes.outcome.scaleOutHitTP).toBe(5);
     expect(trailRes.outcome.scaleOutClosed).toBe(true);
     expect(trailRes.outcome.scaleOutAvgR).toBe(2.8);
-    expect(trailRes.outcome.scaleOutExitTimeMs).toBe(baseTs + 2 * step);
+    expect(trailRes.outcome.scaleOutExitTimeMs).toBe(baseTs + step); // E-06: pierced trailing stop on the TP5 candle itself
     expect(trailRes.outcome.mfeR).toBe(6.4);
 
-    // Zero-wick green breakout marubozu hitting TP1 & TP2 must NOT falsely stop at TP1 on the same candle
+    // Zero-wick green breakout marubozu hitting TP1 & TP2: the candle's low (2010) touches the
+    // trailing SL moved to TP1 (2015) on that same candle -> pessimistic stop exit (E-06).
     const marubozuSeries: Candle[] = [
       { timestamp: baseTs, open: 2010, high: 2010, low: 2010, close: 2010, volume: 100 },
       { timestamp: baseTs + step, open: 2010, high: 2021, low: 2010, close: 2021, volume: 100 },
@@ -559,8 +561,10 @@ describe('singleNodeSim shared trade logic', () => {
       fallbackSpread: 0,
       spreadPriceOverride: 0,
     });
-    expect(marubozuRes.outcome.scaleOutHitTP).toBe(6);
-    expect(marubozuRes.outcome.scaleOutAvgR).toBe(3.4);
+    expect(marubozuRes.outcome.scaleOutHitTP).toBe(2);
+    expect(marubozuRes.outcome.scaleOutClosed).toBe(true);
+    expect(marubozuRes.outcome.scaleOutExitTimeMs).toBe(baseTs + step);
+    expect(marubozuRes.outcome.scaleOutAvgR).toBe(1.25); // 0.25x1R + 0.25x2R + 0.5x trail(1R)
   });
 
   describe('S-06: fixed track maeR is 1 whenever the stop is hit', () => {
@@ -694,6 +698,31 @@ describe('singleNodeSim shared trade logic', () => {
       });
       expect(outcome.beOnlyHitTP).toBe(6);
       expect(outcome.scaleOutHitTP).toBe(6);
+    });
+
+    // E-06: the TP candle opens below the freshly moved stop (99.6 < entry 100) and closes back
+    // above it. The old optimistic gate (open/close plausibility) skipped the stop check entirely;
+    // pessimistic rule: the low (99) reaches the moved stop -> SL assumed filled before TP.
+    it('BUY: TP candle opening below the moved stop still exits at the stop (E-06)', () => {
+      const series = [
+        buySeries[0],
+        { ...buySeries[1], open: 99.6, close: 104 },
+        buySeries[2],
+      ];
+      const { outcome } = simulateSingleModeLifecycle({
+        ...common,
+        isBuy: true,
+        entryPrice: 100,
+        slPrice: 95,
+        risk: 5,
+        exitSeries: series,
+      });
+      expect(outcome.beOnlyHitTP).toBe(1);
+      expect(outcome.beOnlyClosed).toBe(true);
+      expect(outcome.beOnlyExitTimeMs).toBe(baseTs + step);
+      expect(outcome.scaleOutHitTP).toBe(1);
+      expect(outcome.scaleOutClosed).toBe(true);
+      expect(outcome.scaleOutExitTimeMs).toBe(baseTs + step);
     });
   });
 

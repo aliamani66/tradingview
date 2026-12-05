@@ -169,15 +169,13 @@ function simulateSlTrack(p: {
       }
     }
 
-    // A stop moved by a TP on this candle is checked when the candle opened past/at the
-    // new stop (ambiguous intra-bar order -> pessimistic) or closed back through it.
+    // A stop moved by a TP on this candle is always checked: when the candle's range
+    // reaches the fresh stop we assume SL filled before TP (pessimistic, like a live
+    // broker) — no open/close plausibility gate.
     if (hitTP < TP_COUNT && trailingSl !== slBeforeTps) {
-      const movedStopPlausible = isBuy
-        ? bar.open >= trailingSl || bar.close <= trailingSl
-        : bar.open <= trailingSl || bar.close + sp >= trailingSl;
-      const hitMovedStop =
-        movedStopPlausible &&
-        (isBuy ? bar.low <= trailingSl : bar.high + sp >= trailingSl);
+      const hitMovedStop = isBuy
+        ? bar.low <= trailingSl
+        : bar.high + sp >= trailingSl;
       if (hitMovedStop) {
         closed = true;
         stoppedOut = true;
