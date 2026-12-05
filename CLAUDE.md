@@ -68,7 +68,7 @@ Vitest hides `console.log`; to inspect values write them to a file or assert on 
    - `_heal_interior_gaps` (`backend/cache_service.py`) heals non-weekend gaps in `ohlcv_candles`.
    - Switching TF (`15m <-> 1m`) preserves visible viewport bounds in both live (`ChartContainer.tsx`) and replay (`reloadReplayForTimeframe` + `services/replayChartView.ts`).
    - `resolveOverlayCoordinates` (`overlays/index.ts`) linearly extrapolates out-of-range timestamps instead of clamping to first/last loaded bar.
-7. **Approved Node & Swap Naming Standard (implement only when user instructs):**
+7. **Approved Node & Swap Naming Standard (implemented 2026-12-02 in `nodeIdentity.ts` / `chainEngine.ts`; change only when the user instructs):**
    - Direction arrows `▲` / `▼` replace `BU` / `BE` at role start (e.g. `M5 ▲ Flag`, `M15 ▼ LS(H4)`).
    - Multi-role separator `/` (`M5 ▲ Origin(H4,H1)/Swap1[Flag]`), parenthesized TFs comma-separated.
    - Multi-gen swaps use `Swap1[...]`, `Swap2[...]`, `Swap3[...]` replacing `S-` / `S-Swap-G2` (`[H4 ▼] ⊃ M5 ▼ Flag ➔ M5 ▲ Origin(H4)/Swap1[Flag]`).
@@ -77,7 +77,7 @@ Vitest hides `console.log`; to inspect values write them to a file or assert on 
 
 - **Node / box**: price zone between two zigzag pivots on a timeframe (`M1, M5, M15, H1, H4, D1, W1`).
 - **Roles**: Origin, DP (last node before a break), Mouth, Swap, RS, LS, plain Flag. A node can hold several.
-  `nodeTypeKey` (e.g. `M5 Origin(H4) BU`) is the grouping key everywhere in the dashboard.
+  `nodeTypeKey` (e.g. `M5 ▲ Origin(H4)`) is the grouping key everywhere in the dashboard.
 - **Direction**: bullish node -> BUY only, bearish -> SELL only.
 - **Trade**: price must leave the box by 15% of its height (departure), then return to the edge (entry, limit order).
 - **SL modes**: `fixed_pips`, `atr_buffer`, `pure_atr`, `box_percent`; every trade carries all four in `slModes`.
@@ -105,16 +105,17 @@ fix the map as its message says (README, "Keeping it current") in the same commi
 - `docs/superpowers/specs/2026-12-01-flagpro-phase1-mouth-walkforward-design.md` — phase 1 design.
 - `docs/superpowers/specs/2026-12-02-flagpro-smart-optimizer-tp-design.md` — optimizer design.
 - `docs/superpowers/plans/` — plans 1-3, roadmap, audit bugfix plan.
-- `docs/superpowers/plans/2026-12-03-flagpro-logic-review-fix-tasks.md` — **open fix tasks from the 2026-12-03 logic review** (S-xx simulator, D-xx dashboard, O-xx optimizer, C-01 chart label).
+- `docs/superpowers/plans/2026-12-03-flagpro-logic-review-fix-tasks.md` — fix tasks from the 2026-12-03 logic review (S-xx simulator, D-xx dashboard, O-xx optimizer, C-01 chart label); all done on 2026-12-03, kept as the record of what changed and why.
 - `docs/superpowers/specs/2026-12-03-flagpro-strategy-basket-sync-design.md` — strategy basket full-dashboard sync & per-rule indicator execution spec (approved by owner).
 - `docs/superpowers/plans/2026-12-03-flagpro-strategy-basket-sync.md` — 9-task TDD implementation plan for the strategy basket sync & indicator execution work.
 - `docs/superpowers/plans/2026-12-05-flagpro-live-parity-review-and-reaction-table.md` — **open tasks from the 2026-12-05 backtest live-parity review** (E-xx trade engine, K-xx chunked engine, P-xx chart/replay parity) and the node reaction-probability table (W-xx); includes the "checked and correct, do not touch" list.
 - `docs/superpowers/specs/2026-12-05-flagpro-holdout-test-design.md` + `docs/superpowers/plans/2026-12-05-flagpro-holdout-test.md` — design and tasks (H-xx) for the dashboard "holdout test" section (one run, lock date, hidden trades revealed only in the new section); designed only, not built.
 - `docs/NEXT_TASKS.md` — **official roadmap & future tasks** (`F-01`..`F-07`) + open/resolved `N-xx` items.
 
-### Owner Roadmap Priority (details in `docs/NEXT_TASKS.md`, synced with `../GEMINI.md`)
-- **Short-term (in order):** `F-01` ZigZag engine (all small & large nodes in both indicator & backtest) -> `F-02` comprehensive backtest engine & Replay live-market parity testing -> `F-03` chunked deep backtest (e.g. 6m/1y) & stitching runs together.
-- **Long-term (final step, only after `F-01`..`F-03` pass):** `F-04` convert final FlagPro indicator & strategy into an MT5 Expert Advisor (`EA`).
+### Owner Roadmap Priority (details in `docs/NEXT_TASKS.md`, synced with `../GEMINI.md`; order set by the owner on 2026-12-05)
+- **Short-term (in order):** `K-01` urgent fix, open trades lost at chunk borders of the chunked deep backtest (pulled out of `F-05`) -> `F-02` + `F-05` backtest engine behaving exactly like the live market (`F-02` builds the tests, `F-05` fixes the defects E-xx / K-xx / P-xx) -> `F-06` node reaction-probability table (W-xx) -> `F-07` dashboard holdout test (H-xx). `F-03` (chunked deep backtest) is done; its K-xx part is reopened under `F-05`.
+- **Later (owner's decision on 2026-12-05):** `F-01` ZigZag engine (all small & large nodes in both indicator & backtest); no spec or task list written yet.
+- **Long-term (final step, only after `F-01`, `F-02` and `F-05` pass):** `F-04` convert final FlagPro indicator & strategy into an MT5 Expert Advisor (`EA`).
 
 ## Working rules
 

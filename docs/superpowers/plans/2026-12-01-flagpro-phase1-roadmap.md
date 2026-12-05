@@ -28,6 +28,8 @@ The user is a trader. The chart draws "nodes" (flag boxes) on seven timeframes a
 
 Order is fixed: 3 needs 2, 2 needs 1.
 
+**Update 2026-12-05:** all three plans are finished. The current to-do list is `docs/NEXT_TASKS.md`. Of the carried-forward points below: the chain text now prints the approved naming (`nodeIdentity.ts` / `chainEngine.ts`); higher-timeframe alignment and backtest spread are tracked as `P-04` and `E-03` under `F-05`; the zigzag tie question is still undecided (`F-01` is postponed by the owner).
+
 ## How to continue (for whoever picks this up)
 
 1. Read the design document, at least sections 1–3 and the part your plan implements.

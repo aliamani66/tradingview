@@ -116,7 +116,7 @@
 
 ---
 
-## ۱۴. استاندارد تاییدشدهٔ نام‌گذاری گره‌ها و زنجیرهٔ سواپ [ثبت‌شده به‌عنوان طرح مصوب — در انتظار دستور پیاده‌سازی]
+## ۱۴. استاندارد تاییدشدهٔ نام‌گذاری گره‌ها و زنجیرهٔ سواپ [پیاده‌سازی شد ✓ — ۲۰۲۶-۱۲-۰۲ در `nodeIdentity.ts` و `chainEngine.ts`]
 برای خوانایی کامل نام گره‌ها و زنجیره‌ها در [nodeIdentity.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/nodeIdentity.ts)، [chainEngine.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/chainEngine.ts) و جداول داشبورد، ساختار زیر توسط کاربر تایید شد:
 1. **جهت معامله با `▲ / ▼` (به‌جای `BU / BE`):**
    - `M15 ▲ Flag` (صعودی/خرید) و `M15 ▼ Flag` (نزولی/فروش).
@@ -355,3 +355,57 @@
   - **ذخیرهٔ تکه‌تکه در SQLite و ادامهٔ بدون افت (`flagpro_service.py`, `backtest_api.py`, `backtestApi.ts`, `chunkedRunner.ts`, `dataSource.ts`, `BacktestPanel.tsx`, `DashboardHeaderKpis.tsx`):** جدول `flagpro_backtest_chunks`، اندپوینت‌های `/runs/start`، `/runs/{id}/chunks`، `/runs/{id}/finalize` و `/runs/{id}/status`، حذف معاملات نیمه‌تمامِ مرز تکه (`boundaryTruncated`)، توقف موقت فوری (`Pause`)، ادامه (`Resume` حتی پس از ریلود یا کرش)، مشاهدهٔ `آمار تا اینجا` با محدودکردن دقیق بازه به `completedUntilMs` (حفظ دقت `۷۰/۳۰` بهینه‌ساز)، و `تکمیل با همین مقدار`.
 - **رفع باگ کرش جمع‌کردن پنل راست (`B-01`):** انتقال `useFlagProStore` به بالای `if (!watchlistVisible) return null;` در `RightWatchlist.tsx` همراه با تست رگرسیون (`RightWatchlistHooks.test.ts`).
 - **بهبود ریپلای (`N-01` و `N-04`):** دریافت تاریخچهٔ ۱۵۰۰ کندلی در پنجره‌های دوم و سوم چارت هنگام ریپلای (`SecondaryChartPane.tsx` و `replayChartView.ts`) و افزایش عمر کش چندتایم‌فریمی به ۱ ساعت در حالت ریپلای (`mtfDataManager.ts`).
+- **بازگشایی جزئی (۲۰۲۶-۱۲-۰۵):** بازبینی «شبیه بازار زنده» نشان داد اجرای تکه‌تکه با اجرای یک‌سره یکی نیست. ایرادهای `K-01` (بحرانی) تا `K-05` در `docs/NEXT_TASKS.md` زیر `F-05` ثبت شدند و هنوز بازند؛ تا رفع `K-01` عددهای اجرای تکه‌تکهٔ چندماهه مرجع نیستند.
+
+---
+
+## ۳۲. ثبت دیرهنگام: پنج فیچرِ انجام‌شده که در این فهرست بند نداشتند (ثبت در ۲۰۲۶-۱۲-۰۵)
+
+این پنج مورد در روزهای ذکرشده پیاده‌سازی شده‌اند و هر کدام تست خودش را دارد، ولی در این فهرست ثبت نشده بودند؛ بازبینی اسناد در ۲۰۲۶-۱۲-۰۵ آن‌ها را پیدا کرد. متن هر بند از روی پلن و کدِ همان روز نوشته شده و تست‌ها هنگام این ثبت دوباره اجرا نشده‌اند.
+
+### ۳۲.۱. حذف سقف پنهان ۶۰ پیپ روی ریسک دلاری و ارزش پیپ هوشمند هر نماد (۲۰۲۶-۱۲-۰۲، کامیت `00d90c0`)
+
+- **سقف حذف شد:** قبلاً ریسک پیپی هر معامله بی‌صدا از ۶۰ پیپ بیشتر حساب نمی‌شد. حالا پولِ ۱R چنین سقفی ندارد و فقط کف ۱٫۵ پیپ می‌ماند: `riskMoney = max(1.5, riskPips) × pipValuePerStdLot × lot` در [analyticsEngine.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/analyticsEngine.ts).
+- **ارزش پیپ به ازای هر نماد:** فیلد «ارزش پیپ ($)» در نوار تنظیمات سرمایهٔ داشبورد ([DashboardHeaderKpis.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx)). مقدار اولیه با `defaultPipValuePerStdLot(symbol)` خودکار پر می‌شود و با عوض شدن نماد دوباره پر می‌شود: `۱` برای نمادهایی که با `BTC`، `ETH`، `US30`، `NAS` یا `SPX` شروع می‌شوند، `۶٫۷` برای جفت‌های `*JPY` و `۱۰` برای `XAUUSD` و بقیه.
+- **تست:** `__tests__/dashboardAnalytics.test.ts`. **نقشهٔ داده:** `docs/data-map/money-config.md` و `risk-pips.md`.
+
+### ۳۲.۲. درصد برخورد `TP1%` تا `TP6%` و «بهترین خروج» در جدول نوع گره (۲۰۲۶-۱۲-۰۲، کامیت `00d90c0`)
+
+- **درصد برخورد هر تارگت:** در `buildNodeTypeTable` ([nodeTypeTable.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/nodeTypeTable.ts)) روی معامله‌های بستهٔ هر ردیف: سهم معامله‌هایی که به TP1 تا TP6 رسیده‌اند، از روی تعداد تارگتِ لمس‌شدهٔ ساختاری (`hitTP`) با نوع استاپ همان ردیف. این عدد مستقل از مدل خروجِ انتخاب‌شده است. ردیف بدون معاملهٔ بسته عدد `null` دارد.
+- **بهترین خروج:** از میان مدل‌های فعال (`EXIT_STRATEGY_MODELS`) مدلی که بیشترین جمع `R` معامله‌های بستهٔ همان ردیف را می‌دهد؛ فقط برای ردیف‌های با دست‌کم ۲ معامله، وگرنه «—».
+- **نمایش:** ستون‌های قابل مرتب‌سازی `TP1%` تا `TP6%` و «بهترین خروج» در [NodeTypeTableView.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/NodeTypeTableView.tsx)؛ درصد TP و «بهترین خروج» روی کارت هر ناحیه در «بررسی هوشمند» ([BacktestAnalyzerView.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx)).
+- **تفاوت با پلن اولیه:** پلن تا `TP4%` بود؛ کد امروز تا `TP6%` را می‌شمارد.
+- **تست:** `__tests__/dashboardNodeTypes.test.ts`. **نقشهٔ داده:** `docs/data-map/tp-levels.md` و `exit-model.md`.
+
+### ۳۲.۳. شش سشن استاندارد بازار با ساعت رسمی ایران (۲۰۲۶-۱۲-۰۲، کامیت `00d90c0`)
+
+- **شش سشن آماده** (`MARKET_SESSION_PRESETS` در [backtestAnalyzer.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/backtestAnalyzer.ts)) که با یک کلیک ساعت‌های ورود را انتخاب می‌کنند. ساعت‌ها در کد به UTC اند و برچسبشان به وقت ایران:
+
+| سشن | به وقت ایران | ساعت UTC |
+|---|---|---|
+| همه ۲۴ ساعت شبانه‌روز | کل شبانه‌روز | ۰ تا ۲۳ |
+| حذف شبانه و اسپرد رول‌اور | ۰۷:۳۰ تا ۰۱:۳۰ بامداد | ۴ تا ۲۱ |
+| روز اصلی: لندن تا پایان نیویورک | ۱۰:۳۰ تا ۰۰:۳۰ بامداد | ۷ تا ۲۰ |
+| سشن لندن + هم‌پوشانی | ۱۰:۳۰ تا ۱۹:۳۰ | ۷ تا ۱۵ |
+| هم‌پوشانی + سشن نیویورک | ۱۵:۳۰ تا ۰۰:۳۰ بامداد | ۱۲ تا ۲۰ |
+| اوج نقدینگی لندن-نیویورک | ۱۵:۳۰ تا ۱۹:۳۰ | ۱۲ تا ۱۵ |
+
+- **ساعت ایران (`utcHourToIranLabel`):** `UTC+03:30`؛ زیر تک‌تک دکمه‌های ساعت در نوار ساعت‌های «بررسی هوشمند» ([BacktestAnalyzerView.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx))، روی کارت قوانین قفل نواحی ([ZoneLockRulesCard.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/ui/ZoneLockRulesCard.tsx)) و در خلاصهٔ قفل ([zoneLockSummary.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/ui/zoneLockSummary.ts)).
+- همین شش سشن یکی از محورهای جست‌وجوی هوشمند هم هست.
+- **تست:** `__tests__/dashboardNodeTypes.test.ts` و `zoneLockSummary.test.ts`.
+
+### ۳۲.۴. لبه‌های راستِ پلکانی، شش نوع خط و شمارش واکنش گره‌ها (۲۰۲۶-۱۲-۰۳، کامیت `28ddd3d`)
+
+- **لبه‌های راستِ پلکانی:** `computeStaggeredLiveRightEdges` در [boxDrawExtent.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/overlay/boxDrawExtent.ts)، به‌کاررفته در [flagProCanvasLayer.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/overlay/flagProCanvasLayer.ts). باکس‌های نشکسته‌ای که به انتهای راست چارت می‌رسند پلکانی تمام می‌شوند: باکس بزرگ‌تر (ارتفاع قیمت بیشتر) چپ‌تر و هر باکس کوچک‌تر یک پله راست‌تر؛ با ارتفاع برابر، تایم‌فریم درشت‌تر و بعد باکس قدیمی‌تر چپ‌تر است. فاصلهٔ هر پله ۱۲ تا ۲۰ پیکسل است و روی حاشیهٔ تنگ فشرده می‌شود. باکس شکسته در این پلکان نیست. نتیجه: لبه‌های راست روی هم نمی‌نشینند و هر کدام جدا کلیک‌شدنی است.
+- **شش نوع خط:** `solid`، `long_dash`، `dashed`، `dash_dot`، `dash_dot_dot` و `dotted` (`FlagLineStyle` و `FLAG_LINE_STYLES_ORDER` در [types.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/types.ts)) با الگوی جدا در `getLineDashPattern`. خطِ هر تایم‌فریم از پنل سایدبار انتخاب می‌شود ([FlagProSidebarPanel.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/ui/FlagProSidebarPanel.tsx))؛ مقدار ناشناختهٔ ذخیره‌شده به خط پیش‌فرض همان تایم‌فریم برمی‌گردد (`normalizeLineStyle` در [useFlagProStore.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/store/useFlagProStore.ts)). شبیه‌سازی معامله و نام‌گذاری گره عوض نشد.
+- **شمارش واکنش:** روی هر باکس فهرست `BoxReactionEvent` (زمان، قیمت، برچسب پیوت و برگشت قیمت به پیپ) ثبت می‌شود. دو تشخیصِ یک برگشتِ واحد (واکنش پیوت مستقل و واکنش زیگزاگِ چارت، با فاصلهٔ حداکثر `max(60 ثانیه، یک کندل تایم باکس)`) یک بار شمرده می‌شود (`attachReactionToBox` در [reactionEngine.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/reactionEngine.ts)). فیلدهای واکنش قبل از هر بازمحاسبه پاک می‌شوند (`resetBoxReactionTelemetry` از [pipeline.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/engine/pipeline.ts)) تا شمارش جمع نشود، و دامنهٔ جست‌وجوی پیوت‌های تازه به ۶۰ پیوت رسیده است.
+- **نمایش:** در کارت هاور و نوار فوکوس ([useFlagProChartMount.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/overlay/useFlagProChartMount.tsx)) با سه حالت روشن: «بدون واکنش (۰ بار)»، «۱ بار واکنش» و «N بار واکنش»، به‌همراه جزئیات واکنش‌ها.
+- **تست:** `__tests__/boxDrawExtent.test.ts`، `lineStyles.test.ts` و `passportReactions.test.ts`.
+
+### ۳۲.۵. حذف ردیف‌های تکراری دسته‌های استراتژی و «یکپارچه‌سازی با بهترین SL/TP واحد» (۲۰۲۶-۱۲-۰۴، کامیت `5851b36`)
+
+- **مشکل:** چند ترکیب `(استاپ، خروج)` از یک ناحیه که دقیقاً همان معامله‌ها را می‌دادند، چند جا در فهرست هر دسته می‌نشستند و جای استراتژی‌های متفاوت را می‌گرفتند.
+- **تنوع در مرحلهٔ ۱** (`searchStrategies` با `diversifyStage1` در [backtestAnalyzer.ts](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/backtestAnalyzer.ts)): از هر مجموعهٔ پایه (جهت + نواحی + برش معامله، `baseSetKey`) در هر فهرست تک‌رتبه‌ای (امتیاز، سود، `PF`، وین‌ریت، زیان) حداکثر ۱ ردیف و در هر فهرست نوار ریسک حداکثر ۲ ردیف می‌ماند. فقط برای `extractStrategyCategories`؛ `extractTopStrategies` دست نخورده است.
+- **حذف تکراری در مرحلهٔ ۲** (`dedupeCategoryByTradeSet`): جدا برای هر دسته (کم‌ریسک، متوسط، پرریسک، پرسود) و بعد از دسته‌بندی ریسک، ردیف‌هایی با یک مجموعهٔ معامله به یک ردیف جمع می‌شوند. ترتیب برتری: اول ردیفی که حساب را صفر نمی‌کند، بعد سود خالص بیشتر، بعد پایداری در ۳۰٪ آخر، بعد نسبت بازده به افت، بعد `PF`. پس یک ناحیه با دو مدل مختلف می‌تواند در دو دسته بماند.
+- **دکمهٔ «یکپارچه‌سازی با بهترین SL/TP واحد»** (`unifyBasketWithBestModels`؛ دکمه در [BacktestAnalyzerView.tsx](file:///d:/work/tradingview/Pro-Charts/frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx) وقتی سبد بیش از یک قانون دارد): همهٔ قوانین سبد را در یک قانون ادغام می‌کند (اجتماع تایم‌فریم‌ها، ساعت‌ها و نواحی؛ جهت `ALL` اگر یکسان نباشند)، همهٔ جفت‌های `(استاپ، خروج)` مجاز را روی معامله‌های همین قانون یکی می‌آزماید و جفتِ پربازده‌ای را برمی‌گیرد که حساب را صفر نمی‌کند. قفل استاپ/خروج و سقف افت شناور را می‌گیرد (اگر هیچ جفتی زیر سقف نباشد، نتیجه با `withinDdCap: false` برمی‌گردد). اگر سبد خالی باشد یا معامله‌ای نداشته باشد چیزی عوض نمی‌شود.
+- **تست:** `__tests__/strategyCategories.test.ts` و `analyzerSelection.test.ts`. **نقشهٔ داده:** `docs/data-map/zone-lock.md`.
