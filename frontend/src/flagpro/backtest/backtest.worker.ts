@@ -59,14 +59,15 @@ ctx.onmessage = (ev: MessageEvent<WorkerRequest>) => {
     cancelled = false;
     try {
       const m1 = unpackCandlesFromFloat64(msg.m1);
-      const { trades, nodeCount } = finalizeSegmentsSync({
+      const { trades, nodeCount, timelines } = finalizeSegmentsSync({
         spec: msg.spec,
         m1,
         segTimelines: msg.segTimelines,
         segStartsMs: msg.segStartsMs,
         onlyNodeKeys: msg.onlyNodeKeys ? new Set(msg.onlyNodeKeys) : undefined,
+        skipNodeKeys: msg.skipNodeKeys ? new Set(msg.skipNodeKeys) : undefined,
       });
-      ctx.postMessage({ type: 'finalized', trades, nodeCount });
+      ctx.postMessage({ type: 'finalized', trades, nodeCount, timelines });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message === 'cancelled') {

@@ -19,6 +19,7 @@ import {
   BacktestProgress,
   BacktestRunResult,
   BacktestStage,
+  NodeCarry,
   OpenTradeExtension,
   runBacktestInWorkers,
 } from './runner';
@@ -206,6 +207,8 @@ export async function runChunkedBacktest(params: {
     workers?: number;
     seedHtf?: HtfSeedMap;
     seedLastClosed?: boolean;
+    /** Node state carried from previous chunks (K-02); undefined -> warm-up is re-walked (E-01). */
+    nodeCarry?: NodeCarry;
     onProgress?: (p: BacktestProgress) => void;
     onStage?: (stage: BacktestStage) => void;
     signal?: AbortSignal;
@@ -258,6 +261,11 @@ export async function runChunkedBacktest(params: {
   let savedTradesCount = isResume ? Math.max(0, resumeFromRun!.tradesCount ?? 0) : 0;
   let htfCarry: HtfSeedMap | undefined = isResume
     ? ((resumeFromRun!.meta?.htfCarry as HtfSeedMap | undefined) ?? undefined)
+    : undefined;
+  // K-02: node state (first-seen timelines + already-traded keys) rides along like `htfCarry`.
+  // An old saved run without it falls back to re-walking the warm-up (E-01) instead of crashing.
+  let nodeCarry: NodeCarry | undefined = isResume
+    ? ((resumeFromRun!.meta?.nodeCarry as NodeCarry | undefined) ?? undefined)
     : undefined;
 
   const pipSize =
@@ -361,6 +369,7 @@ export async function runChunkedBacktest(params: {
         workers: effectiveWorkers,
         seedHtf: preparedSeed.seedHtf,
         seedLastClosed: preparedSeed.seedLastClosed,
+        nodeCarry,
         signal,
         // K-01: a trade still open where this chunk's data ends is followed with later candles
         // until it closes instead of being dropped and re-traded by the next chunk.
@@ -434,6 +443,14 @@ export async function runChunkedBacktest(params: {
         preparedSeed.seedLastClosed,
       );
 
+      // K-02: carry the merged timelines and every node already traded into the next chunk.
+      // A legacy executeChunk that returns no `timelines` yields undefined -> next chunk falls
+      // back to the walked warm-up instead of losing node state.
+      const spentNodeKeys = [...(nodeCarry?.spentNodeKeys ?? []), ...res.trades.map((t) => t.nodeKey)];
+      const nextNodeCarry: NodeCarry | undefined = res.timelines
+        ? { timelines: res.timelines, spentNodeKeys: Array.from(new Set(spentNodeKeys)) }
+        : undefined;
+
       // Release large m1 array promptly before disk write and cooldown
       m1 = [];
 
@@ -455,6 +472,7 @@ export async function runChunkedBacktest(params: {
         trades: res.trades,
         metaPatch: {
           htfCarry: nextHtfCarry,
+          nodeCarry: nextNodeCarry,
           stats: {
             steps: totalSteps,
             nodes: res.stats.nodes,
@@ -468,6 +486,7 @@ export async function runChunkedBacktest(params: {
       });
 
       htfCarry = nextHtfCarry;
+      nodeCarry = nextNodeCarry;
       chunksDone = saved.chunksDone;
       completedUntilMs = saved.completedUntilMs;
       savedTradesCount = saved.tradesCount;

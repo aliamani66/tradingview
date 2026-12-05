@@ -21,6 +21,16 @@ export interface BacktestProgress {
 
 export type BacktestStage = 'walking' | 'finalizing';
 
+/**
+ * Node state carried from one chunk of a chunked backtest into the next (K-02): the merged node
+ * timelines so far (so first-seen times are not re-aged) and the node keys already traded
+ * (so they are not re-traded). A chunk without it falls back to re-walking the warm-up (E-01).
+ */
+export interface NodeCarry {
+  timelines: NodeTimeline[];
+  spentNodeKeys: string[];
+}
+
 export interface BacktestRunResult {
   spec: BacktestRunSpec;
   trades: BacktestTrade[];
@@ -35,6 +45,8 @@ export interface BacktestRunResult {
     /** Of those, the ones still open where the followed data ended. */
     boundaryStillOpenTrades?: number;
   };
+  /** Merged node timelines of this run (K-02): the state the next chunk must carry. */
+  timelines?: NodeTimeline[];
 }
 
 /**
@@ -51,7 +63,7 @@ export interface OpenTradeExtension {
   onProgress?: (p: { openTrades: number; loadedBars: number }) => void;
 }
 
-type FinalizeOutcome = { trades: BacktestTrade[]; nodeCount: number };
+type FinalizeOutcome = { trades: BacktestTrade[]; nodeCount: number; timelines?: NodeTimeline[] };
 type FinalizeFn = (
   m1: Candle[],
   onlyNodeKeys?: Set<string>,
@@ -75,21 +87,35 @@ export async function finalizeWithOpenTradeExtension(params: {
   m1: Candle[];
   segTimelines: NodeTimeline[][];
   segStartsMs: number[];
+  /** Node timelines carried from previous chunks (K-02); merged in before the trade pass. */
+  priorTimelines?: NodeTimeline[];
+  /** Node keys already traded in previous chunks (K-02); they feed the passport pool only. */
+  skipNodeKeys?: Set<string>;
   extend?: OpenTradeExtension;
   runFinalize?: FinalizeFn;
   shouldCancel?: () => boolean;
 }): Promise<FinalizeOutcome & { boundaryOpenTrades: number; boundaryStillOpenTrades: number }> {
-  const { spec, m1, segTimelines, segStartsMs, extend, runFinalize, shouldCancel } = params;
+  const { spec, m1, segTimelines, segStartsMs, priorTimelines, skipNodeKeys, extend, runFinalize, shouldCancel } = params;
+  const allSegTimelines = priorTimelines ? [priorTimelines, ...segTimelines] : segTimelines;
+  const allSegStartsMs = priorTimelines ? [spec.fromMs, ...segStartsMs] : segStartsMs;
   const finalize: FinalizeFn =
     runFinalize ??
     ((simM1, onlyNodeKeys) =>
-      finalizeSegmentsSync({ spec, m1: simM1, segTimelines, segStartsMs, onlyNodeKeys }));
+      finalizeSegmentsSync({
+        spec,
+        m1: simM1,
+        segTimelines: allSegTimelines,
+        segStartsMs: allSegStartsMs,
+        onlyNodeKeys,
+        skipNodeKeys,
+      }));
 
   const first = await finalize(m1);
   let trades = first.trades;
   const nodeCount = first.nodeCount;
+  let timelines = first.timelines;
   if (!extend) {
-    return { trades, nodeCount, boundaryOpenTrades: 0, boundaryStillOpenTrades: 0 };
+    return { trades, nodeCount, timelines, boundaryOpenTrades: 0, boundaryStillOpenTrades: 0 };
   }
 
   const openKeysOf = (list: BacktestTrade[]) =>
@@ -119,7 +145,7 @@ export async function finalizeWithOpenTradeExtension(params: {
     extend.onProgress?.({ openTrades: openKeys.size, loadedBars: extra.length });
   }
 
-  return { trades, nodeCount, boundaryOpenTrades, boundaryStillOpenTrades: openKeys.size };
+  return { trades, nodeCount, timelines, boundaryOpenTrades, boundaryStillOpenTrades: openKeys.size };
 }
 
 export type WorkerRequest =
@@ -139,13 +165,14 @@ export type WorkerRequest =
       segTimelines: NodeTimeline[][];
       segStartsMs: number[];
       onlyNodeKeys?: string[];
+      skipNodeKeys?: string[];
     }
   | { type: 'cancel' };
 
 export type WorkerResponse =
   | { type: 'progress'; doneSteps: number; totalSteps: number }
   | { type: 'done'; timelines: NodeTimeline[]; stepsRun: number }
-  | { type: 'finalized'; trades: BacktestTrade[]; nodeCount: number }
+  | { type: 'finalized'; trades: BacktestTrade[]; nodeCount: number; timelines?: NodeTimeline[] }
   | { type: 'error'; message: string }
   | { type: 'cancelled' };
 
@@ -383,11 +410,18 @@ export function finalizeSegmentsSync(params: {
   segTimelines: NodeTimeline[][];
   segStartsMs: number[];
   onlyNodeKeys?: Set<string>;
-}): { trades: BacktestTrade[]; nodeCount: number } {
-  const { spec, m1, segTimelines, segStartsMs, onlyNodeKeys } = params;
+  skipNodeKeys?: Set<string>;
+}): { trades: BacktestTrade[]; nodeCount: number; timelines: NodeTimeline[] } {
+  const { spec, m1, segTimelines, segStartsMs, onlyNodeKeys, skipNodeKeys } = params;
   const merged = mergeSegmentTimelines(segTimelines, segStartsMs);
-  const trades = simulateTimelineTrades({ timelines: merged, m1, spec, onlyNodeKeys });
-  return { trades, nodeCount: merged.length };
+  const trades = simulateTimelineTrades({
+    timelines: merged,
+    m1,
+    spec,
+    onlyNodeKeys,
+    skipNodeKeys,
+  });
+  return { trades, nodeCount: merged.length, timelines: merged };
 }
 
 export function runBacktestSync(params: {
@@ -396,6 +430,8 @@ export function runBacktestSync(params: {
   segments?: number;
   seedHtf?: HtfSeedMap;
   seedLastClosed?: boolean;
+  /** Node state carried from previous chunks (K-02); when absent the warm-up is walked (E-01). */
+  nodeCarry?: NodeCarry;
   onProgress?: (p: BacktestProgress) => void;
   shouldCancel?: () => boolean;
   /** Receives the walked timelines before the trade pass (used to continue still-open trades later). */
@@ -407,12 +443,16 @@ export function runBacktestSync(params: {
     segments = 1,
     seedHtf,
     seedLastClosed = false,
+    nodeCarry,
     onProgress,
     shouldCancel,
     collectTimelines,
   } = params;
   const startedAt = Date.now();
-  const walkSpec = withWalkedWarmup(spec);
+  // K-02: with carried timelines the warm-up walk is skipped — its only job was recording
+  // first-seen times, which the carry already has. The slice still starts at
+  // `fromMs - warmupMs` so the pipeline keeps the warm-up candle history for indicators/ATR.
+  const walkSpec = nodeCarry ? spec : withWalkedWarmup(spec);
   const segList = splitSegments(walkSpec, segments);
   const stepMs = spec.stepSec * 1000;
   const totalSteps = Math.max(0, Math.ceil((walkSpec.toMs - walkSpec.fromMs) / stepMs));
@@ -453,17 +493,23 @@ export function runBacktestSync(params: {
     spec.toMs + spec.runoffMs,
   );
   collectTimelines?.(segTimelines, segList.map((s) => s.fromMs));
-  const { trades, nodeCount } = finalizeSegmentsSync({
+  const allSegTimelines = nodeCarry ? [nodeCarry.timelines, ...segTimelines] : segTimelines;
+  const allSegStartsMs = nodeCarry
+    ? [spec.fromMs, ...segList.map((s) => s.fromMs)]
+    : segList.map((s) => s.fromMs);
+  const { trades, nodeCount, timelines } = finalizeSegmentsSync({
     spec,
     m1: simM1.length > 0 ? simM1 : m1,
-    segTimelines,
-    segStartsMs: segList.map((s) => s.fromMs),
+    segTimelines: allSegTimelines,
+    segStartsMs: allSegStartsMs,
+    skipNodeKeys: nodeCarry ? new Set(nodeCarry.spentNodeKeys) : undefined,
   });
   const openTrades = trades.filter((t) => t.isOpen).length;
 
   return {
     spec,
     trades,
+    timelines,
     stats: {
       steps: totalStepsRun,
       nodes: nodeCount,
@@ -480,6 +526,8 @@ export async function runBacktestInWorkers(params: {
   workers?: number;
   seedHtf?: HtfSeedMap;
   seedLastClosed?: boolean;
+  /** Node state carried from previous chunks (K-02); when absent the warm-up is walked (E-01). */
+  nodeCarry?: NodeCarry;
   onProgress?: (p: BacktestProgress) => void;
   onStage?: (stage: BacktestStage) => void;
   signal?: AbortSignal;
@@ -492,6 +540,7 @@ export async function runBacktestInWorkers(params: {
     workers,
     seedHtf,
     seedLastClosed = false,
+    nodeCarry,
     onProgress,
     onStage,
     signal,
@@ -521,6 +570,7 @@ export async function runBacktestInWorkers(params: {
       segments: workerCount,
       seedHtf,
       seedLastClosed,
+      nodeCarry,
       onProgress,
       shouldCancel,
       collectTimelines: (segTimelines: NodeTimeline[][], segStartsMs: number[]) => {
@@ -539,12 +589,15 @@ export async function runBacktestInWorkers(params: {
       m1: simSlice.length > 0 ? simSlice : m1,
       segTimelines: collected.segTimelines,
       segStartsMs: collected.segStartsMs,
+      priorTimelines: nodeCarry?.timelines,
+      skipNodeKeys: nodeCarry ? new Set(nodeCarry.spentNodeKeys) : undefined,
       extend,
       shouldCancel,
     });
     return {
       ...base,
       trades: fin.trades,
+      timelines: fin.timelines,
       stats: {
         ...base.stats,
         trades: fin.trades.length,
@@ -556,7 +609,7 @@ export async function runBacktestInWorkers(params: {
   }
 
   const startedAt = Date.now();
-  const walkSpec = withWalkedWarmup(spec);
+  const walkSpec = nodeCarry ? spec : withWalkedWarmup(spec);
   const segList = splitSegments(walkSpec, workerCount);
   if (segList.length === 0) {
     return {
@@ -737,28 +790,32 @@ export async function runBacktestInWorkers(params: {
       spec.toMs + spec.runoffMs,
     );
 
+    const allSegTimelines = nodeCarry ? [nodeCarry.timelines, ...segTimelines] : segTimelines;
+    const allSegStartsMs = nodeCarry ? [spec.fromMs, ...segStartsMs] : segStartsMs;
+
     const fin = await finalizeWithOpenTradeExtension({
       spec,
       m1: simSlice.length > 0 ? simSlice : m1,
-      segTimelines,
-      segStartsMs,
+      segTimelines: allSegTimelines,
+      segStartsMs: allSegStartsMs,
       extend,
       shouldCancel: () => Boolean(aborted || signal?.aborted),
       runFinalize: async (simM1, onlyNodeKeys) => {
         const simBuf = packCandlesToFloat64(simM1);
-        return runWorkerTask<{ trades: BacktestTrade[]; nodeCount: number }>(
+        return runWorkerTask<{ trades: BacktestTrade[]; nodeCount: number; timelines?: NodeTimeline[] }>(
           {
             type: 'finalize',
             spec,
             m1: simBuf,
-            segTimelines,
-            segStartsMs,
+            segTimelines: allSegTimelines,
+            segStartsMs: allSegStartsMs,
             onlyNodeKeys: onlyNodeKeys ? Array.from(onlyNodeKeys) : undefined,
+            skipNodeKeys: nodeCarry ? Array.from(new Set(nodeCarry.spentNodeKeys)) : undefined,
           },
           [simBuf.buffer],
           (msg, done) => {
             if (msg.type === 'finalized') {
-              done({ trades: msg.trades, nodeCount: msg.nodeCount });
+              done({ trades: msg.trades, nodeCount: msg.nodeCount, timelines: msg.timelines });
             }
           },
         );
@@ -772,6 +829,7 @@ export async function runBacktestInWorkers(params: {
     return {
       spec,
       trades: fin.trades,
+      timelines: fin.timelines,
       stats: {
         steps: totalStepsRun,
         nodes: fin.nodeCount,
