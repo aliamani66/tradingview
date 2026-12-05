@@ -12,6 +12,7 @@ import { bucketStartMs, buildHtfFromM1, HtfAlignment } from './htfBuilder';
 import { HtfSeedMap } from './asOfSlicer';
 import { cloneIdentityFast, NodeInterval, NodeTimeline } from './nodeTimeline';
 import { BacktestRunSpec } from './runSettings';
+import { backtestSpreadMultiplierFactory, weekOpenTimestamps } from './spreadModel';
 
 const M1_MS = 60_000;
 
@@ -164,6 +165,8 @@ export function simulateTimelineTrades(params: {
       ? safePoint * 10
       : safePoint;
   const spreadPriceOverride = Math.max(0, spec.spreadPips * pipSize);
+  // E-03: widen the fixed spread during nightly rollover and week open (real broker behavior).
+  const spreadMultiplier = backtestSpreadMultiplierFactory(weekOpenTimestamps(m1));
   const atrPeriod = spec.settings.slAtrPeriod || 14;
   const timelineIndex = buildTimelineIndex(timelines);
 
@@ -228,6 +231,7 @@ export function simulateTimelineTrades(params: {
         priorSameDirFromMs,
         searchEndTimeMs,
         spreadPriceOverride,
+        spreadMultiplier,
       });
 
       if (!sim) continue;

@@ -105,7 +105,14 @@ export function mapRunSummary(raw: Record<string, unknown>): StoredRunSummary {
     fromMs: Number(raw.from_ms ?? raw.fromMs ?? 0),
     toMs,
     stepSec: Number(raw.step_sec ?? raw.stepSec ?? 60),
-    spreadPips: Number(raw.spread_pips ?? raw.spreadPips ?? 0),
+    // E-03: a missing spread_pips must fail loudly — silently trading with 0 spread is wrong.
+    spreadPips: (() => {
+      const v = raw.spread_pips ?? raw.spreadPips;
+      if (v === undefined || v === null) {
+        throw new Error('backtest run is missing spread_pips: refusing to simulate with 0 spread');
+      }
+      return Number(v);
+    })(),
     htfAlignment: ((raw.htf_alignment ?? raw.htfAlignment) === 'epoch'
       ? 'epoch'
       : 'ny_close') as HtfAlignment,

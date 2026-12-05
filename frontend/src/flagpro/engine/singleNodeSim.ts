@@ -53,6 +53,7 @@ function simulateSlTrack(p: {
   fallbackSpread: number;
   hasSpreadOverride: boolean;
   fixedOverrideSpread: number;
+  spreadMultiplier?: (barTimestampMs: number) => number;
   initialAdverseR?: number;
   initialAdverseTimeMs?: number;
 }): {
@@ -81,6 +82,7 @@ function simulateSlTrack(p: {
     fallbackSpread,
     hasSpreadOverride,
     fixedOverrideSpread,
+    spreadMultiplier,
     initialAdverseR = 0,
     initialAdverseTimeMs = 0,
   } = p;
@@ -103,7 +105,7 @@ function simulateSlTrack(p: {
     const sp = isBuy
       ? 0
       : hasSpreadOverride
-      ? fixedOverrideSpread
+      ? fixedOverrideSpread * (spreadMultiplier?.(bar.timestamp) ?? 1)
       : bar.spread && bar.spread > 0
       ? bar.spread * pointSize
       : fallbackSpread;
@@ -223,6 +225,7 @@ export function simulateSingleModeLifecycle(params: {
   pointSize: number;
   fallbackSpread: number;
   spreadPriceOverride?: number;
+  spreadMultiplier?: (barTimestampMs: number) => number;
   entryBar?: Candle; // candle where the limit order filled; its adverse move counts toward MAE
   entryBarSpread?: number;
   entryTimeMs?: number;
@@ -242,6 +245,7 @@ export function simulateSingleModeLifecycle(params: {
     pointSize,
     fallbackSpread,
     spreadPriceOverride,
+    spreadMultiplier,
     entryBar,
     entryBarSpread = 0,
     entryTimeMs = 0,
@@ -282,6 +286,7 @@ export function simulateSingleModeLifecycle(params: {
     fallbackSpread,
     hasSpreadOverride,
     fixedOverrideSpread,
+    spreadMultiplier,
   };
 
   const fixed = simulateSlTrack({ ...trackOpts, policy: 'fixed' });
@@ -352,6 +357,7 @@ export interface SingleNodeSimParams {
   priorSameDirFromMs?: number; // earliest start of contiguous same-direction timeline intervals for departure carry-over
   searchEndTimeMs?: number; // an entry at or after this time is not taken
   spreadPriceOverride?: number; // when set, used for every bar instead of candle spread / estimatedSpreadPips
+  spreadMultiplier?: (barTimestampMs: number) => number; // E-03: multiplies the override spread on rollover / week-open bars
   colorIndex?: number; // optional index for uniqueTradeColors on live chart
 }
 
@@ -386,6 +392,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
     priorSameDirFromMs,
     searchEndTimeMs,
     spreadPriceOverride,
+    spreadMultiplier,
     colorIndex = 0,
   } = p;
 
@@ -498,7 +505,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
     if (departedBar < 0 && allowEntryOnBar && c.timestamp > maxBoxTimeMs) break;
 
     const barSpread = hasSpreadOverride
-      ? fixedOverrideSpread
+      ? fixedOverrideSpread * (spreadMultiplier?.(c.timestamp) ?? 1)
       : c.spread && c.spread > 0
       ? c.spread * pointSize
       : fallbackSpread;
@@ -581,7 +588,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
     ) {
       const fc = effectiveExitSeries[j];
       const fcSpread = hasSpreadOverride
-        ? fixedOverrideSpread
+        ? fixedOverrideSpread * (spreadMultiplier?.(fc.timestamp) ?? 1)
         : fc.spread && fc.spread > 0
         ? fc.spread * pointSize
         : fallbackSpread;
@@ -677,6 +684,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
       pointSize,
       fallbackSpread,
       spreadPriceOverride,
+      spreadMultiplier,
       entryBar: fillBar,
       entryBarSpread,
       entryTimeMs,
