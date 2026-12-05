@@ -6,6 +6,7 @@
 ## Flow
 
 - `tradeStopLoss.calculateSetupStopLoss` returns the SL price for a mode (`overrideMode` or `settings.slMode`), then applies `slMinPips` / `slMaxPips` clamps.
+- ATR (`tradeStopLoss.calculateHistoricalAtr`) is causal everywhere (P-02): only bars fully closed by `evalTimeMs` (`timestamp + tfMs <= evalTimeMs`) enter the mean-TR window, so the bar still forming at formation time is excluded on the chart too — matching the backtest reference `tradePass.buildCausalAtrSeries`. ATR = mean of TR over the last `slAtrPeriod` closed bars; with fewer than 2 closed bars it returns 0 and `atr_buffer` / `pure_atr` fall back to `slFixedPips`.
 - `singleNodeSim.simulateSingleNodeTrade` loops over `STOP_LOSS_MODES_ORDER`, calls `simulateSingleModeLifecycle` for each mode and stores the results in `SimulatedTradeSetup.slModes`; the top-level setup fields (hitTP, risk, scaleOutAvgR, ...) copy the mode chosen on the chart (`settings.slMode`).
 - `tradeSimulator.advanceEnteredTrade` and `tradeLedger.withFreshOutcome` carry / refresh `slModes` as candles arrive; `dataSource.normalizeStoredTrade` loads them from stored backtest runs.
 - Dashboard: `slModeOverride` (state in `FlagProDashboardApp`, picked in `DashboardHeaderKpis`) is passed in `DashboardMoneyConfig` to `computePortfolioSimulation`, which reads `setup.slModes[mode]`; `buildFourSlModeBattle` and `extractTopStrategies` evaluate all four modes side by side.
@@ -31,7 +32,7 @@
 | `frontend/src/flagpro/engine/singleNodeSim.ts` | compute | `simulateSingleNodeTrade`, `simulateSingleModeLifecycle`, `slModesMap` | Simulates every SL mode and builds the slModes map; the active mode feeds the top-level setup fields. |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | carry | `withFreshOutcome` | Replaces slModes of an unclosed recorded trade with the fresh ones. |
 | `frontend/src/flagpro/engine/tradeSimulator.ts` | carry, compute | `advanceEnteredTrade`, `slModes` | Re-simulates each stored mode from its saved SL price and rewrites slModes. |
-| `frontend/src/flagpro/engine/tradeStopLoss.ts` | compute | `calculateSetupStopLoss` | Implements the four stop placement formulas via the mode switch and overrideMode. |
+| `frontend/src/flagpro/engine/tradeStopLoss.ts` | compute | `calculateSetupStopLoss`, `calculateHistoricalAtr` | Implements the four stop placement formulas via the mode switch and overrideMode; `calculateHistoricalAtr` is the causal ATR over bars closed by evalTimeMs. |
 | `frontend/src/flagpro/engine/zoneLock.ts` | carry, use | `resolveTradeExecutionSpec`, `STOP_LOSS_MODES_ORDER`, `StopLossMode` | Validates per-rule `slMode` values and resolves which stop-loss mode applies per zone rule. |
 | `frontend/src/flagpro/overlay/inspectTrade.ts` | use, show | `buildInspectOverlay`, `inspectSlMode` | Draws SL, TP lines and exit of the chosen mode (default atr_buffer). |
 | `frontend/src/flagpro/sync/flagProSyncBus.ts` | carry | `FlagProBroadcastMessage`, `sendDashboardCommandToChart` | Optional slMode field in the inspect-trade command from dashboard to chart. |

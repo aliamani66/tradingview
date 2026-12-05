@@ -109,7 +109,7 @@ function lowerBoundM1(m1: Candle[], targetMs: number, maxExclusive: number): num
  * (`timestamp + 60_000 <= asOfMs`), bounded to a window generous enough for ATR lookback
  * so stop-loss calculation never peeks into future candles inside a forming HTF bucket.
  */
-function buildCausalAtrSeries(
+export function buildCausalAtrSeries(
   m1: Candle[],
   tf: FlagProTimeframe,
   alignment: HtfAlignment,

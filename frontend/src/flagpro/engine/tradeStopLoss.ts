@@ -32,9 +32,12 @@ export function calculateHistoricalAtr(
   const n = candles.length;
   if (n < 2) return 0;
   const p = Math.max(1, Math.round(period));
+  const tfMs = Math.max(1, candles[1].timestamp - candles[0].timestamp);
 
-  let endIdx = evalTimeMs > 0 ? findBarIndexMs(candles, evalTimeMs) : n - 1;
-  if (endIdx < 1) endIdx = Math.min(n - 1, p);
+  // Causal cut (P-02): only bars fully closed by evalTimeMs count, so chart and backtest
+  // agree; the bar still forming at eval time must never shift the stop by one candle.
+  const endIdx = evalTimeMs > 0 ? findBarIndexMs(candles, evalTimeMs - tfMs) : n - 1;
+  if (endIdx < 1) return 0;
 
   let sumTR = 0;
   let count = 0;
