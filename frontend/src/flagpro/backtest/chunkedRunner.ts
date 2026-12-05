@@ -26,6 +26,7 @@ import {
 import {
   BacktestRunSpec,
   buildBacktestSettings,
+  DEFAULT_HTF_HISTORY_MS,
   DEFAULT_RUNOFF_MS,
   DEFAULT_WARMUP_MS,
 } from './runSettings';
@@ -349,6 +350,17 @@ export async function runChunkedBacktest(params: {
       const m1ToMs = chunk.toMs + effectiveSpec.runoffMs;
       let m1 = await loadM1(effectiveSpec.symbol, m1FromMs, m1ToMs, undefined, signal);
       if (signal.aborted) return await handleAbort();
+
+      // E-09: on a fresh run, load a longer 1m history ONCE, only to seed the HTF
+      // candles (weekly/daily pivots) for the start — it is never walked step-by-step.
+      if (!htfCarry && m1.length > 0) {
+        const htfHistFromMs = m1FromMs - DEFAULT_HTF_HISTORY_MS;
+        const hist = await loadM1(effectiveSpec.symbol, htfHistFromMs, m1FromMs, undefined, signal);
+        if (signal.aborted) return await handleAbort();
+        if (hist.length > 0) {
+          htfCarry = buildSeedHtfFromM1(hist, m1FromMs, effectiveSpec.htfAlignment);
+        }
+      }
 
       const preparedSeed =
         htfCarry && m1.length > 0

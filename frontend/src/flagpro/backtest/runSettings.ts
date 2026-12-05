@@ -3,6 +3,9 @@ import type { HtfAlignment } from './htfBuilder';
 
 export const DEFAULT_WARMUP_MS = 8 * 7 * 86_400_000;
 export const DEFAULT_RUNOFF_MS = 5 * 86_400_000;
+// E-09: extra 1m history loaded once at run start, used ONLY to seed the HTF
+// candles (weekly/daily pivots at the very start) — never walked step-by-step.
+export const DEFAULT_HTF_HISTORY_MS = 365 * 86_400_000;
 
 export interface BacktestRunSpec {
   id: string;
