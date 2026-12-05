@@ -134,8 +134,10 @@ export function simulateTimelineTrades(params: {
   timelines: NodeTimeline[];
   m1: Candle[];
   spec: BacktestRunSpec;
+  /** When set, only these nodes are simulated; the others still feed the passport pool of the simulated ones. */
+  onlyNodeKeys?: Set<string>;
 }): BacktestTrade[] {
-  const { timelines, m1, spec } = params;
+  const { timelines, m1, spec, onlyNodeKeys } = params;
   if (m1.length === 0 || timelines.length === 0) return [];
 
   const safePoint = spec.pointSize > 0 ? spec.pointSize : 0.0001;
@@ -150,6 +152,7 @@ export function simulateTimelineTrades(params: {
   const out: BacktestTrade[] = [];
 
   for (const tl of timelines) {
+    if (onlyNodeKeys && !onlyNodeKeys.has(tl.key)) continue;
     let sameDirChainFromMs: number | undefined = undefined;
     let prevIsBuy: boolean | null = null;
     let prevEndMs: number | null = null;

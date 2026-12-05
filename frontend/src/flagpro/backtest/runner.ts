@@ -10,6 +10,9 @@ import { BacktestRunSpec } from './runSettings';
 import { BacktestTrade, simulateTimelineTrades } from './tradePass';
 
 const PROGRESS_CADENCE_STEPS = 500;
+const M1_MS = 60_000;
+/** Size of each extra fetch used to follow a still-open trade to its exit. */
+const DEFAULT_EXTENSION_BLOCK_MS = 30 * 86_400_000;
 
 export interface BacktestProgress {
   doneSteps: number;
@@ -27,7 +30,96 @@ export interface BacktestRunResult {
     trades: number;
     openTrades: number;
     elapsedMs: number;
+    /** Trades that were still open where this run's own data ended and were followed further. */
+    boundaryOpenTrades?: number;
+    /** Of those, the ones still open where the followed data ended. */
+    boundaryStillOpenTrades?: number;
   };
+}
+
+/**
+ * How a caller lets still-open trades be followed past the candles it already loaded.
+ * An exit only needs the candles after the entry, so they are fetched in blocks and only the
+ * still-open nodes are simulated again.
+ */
+export interface OpenTradeExtension {
+  /** Returns the 1m candles inside `[fromMs, toMs)`; an empty array means there is none in that block. */
+  loadMore: (fromMs: number, toMs: number) => Promise<Candle[]>;
+  /** Latest timestamp the exit walk may reach. */
+  untilMs: number;
+  blockMs?: number;
+  onProgress?: (p: { openTrades: number; loadedBars: number }) => void;
+}
+
+type FinalizeOutcome = { trades: BacktestTrade[]; nodeCount: number };
+type FinalizeFn = (
+  m1: Candle[],
+  onlyNodeKeys?: Set<string>,
+) => FinalizeOutcome | Promise<FinalizeOutcome>;
+
+function sortTrades(trades: BacktestTrade[]): BacktestTrade[] {
+  trades.sort((a, b) => {
+    if (a.entryTimeMs !== b.entryTimeMs) return a.entryTimeMs - b.entryTimeMs;
+    return a.nodeKey.localeCompare(b.nodeKey);
+  });
+  return trades;
+}
+
+/**
+ * Runs the trade pass, then (when `extend` is given) follows every trade that is still open with
+ * later candles until it closes, the allowed horizon is reached, or the data ends. A trade that
+ * never closes is kept as open; nothing is dropped.
+ */
+export async function finalizeWithOpenTradeExtension(params: {
+  spec: BacktestRunSpec;
+  m1: Candle[];
+  segTimelines: NodeTimeline[][];
+  segStartsMs: number[];
+  extend?: OpenTradeExtension;
+  runFinalize?: FinalizeFn;
+  shouldCancel?: () => boolean;
+}): Promise<FinalizeOutcome & { boundaryOpenTrades: number; boundaryStillOpenTrades: number }> {
+  const { spec, m1, segTimelines, segStartsMs, extend, runFinalize, shouldCancel } = params;
+  const finalize: FinalizeFn =
+    runFinalize ??
+    ((simM1, onlyNodeKeys) =>
+      finalizeSegmentsSync({ spec, m1: simM1, segTimelines, segStartsMs, onlyNodeKeys }));
+
+  const first = await finalize(m1);
+  let trades = first.trades;
+  const nodeCount = first.nodeCount;
+  if (!extend) {
+    return { trades, nodeCount, boundaryOpenTrades: 0, boundaryStillOpenTrades: 0 };
+  }
+
+  const openKeysOf = (list: BacktestTrade[]) =>
+    new Set(list.filter((t) => t.isOpen).map((t) => t.nodeKey));
+  let openKeys = openKeysOf(trades);
+  const boundaryOpenTrades = openKeys.size;
+
+  let simM1 = m1;
+  let lastTs = m1.length > 0 ? m1[m1.length - 1].timestamp : extend.untilMs - M1_MS;
+  let fetchFromMs = lastTs + M1_MS;
+  const blockMs = Math.max(M1_MS, extend.blockMs ?? DEFAULT_EXTENSION_BLOCK_MS);
+
+  while (openKeys.size > 0 && fetchFromMs < extend.untilMs) {
+    if (shouldCancel?.()) throw new Error('cancelled');
+    const fetchToMs = Math.min(extend.untilMs, fetchFromMs + blockMs);
+    const more = await extend.loadMore(fetchFromMs, fetchToMs);
+    fetchFromMs = fetchToMs;
+    const extra = more.filter((c) => c.timestamp > lastTs && c.timestamp < fetchToMs);
+    if (extra.length === 0) continue;
+
+    simM1 = [...simM1, ...extra];
+    lastTs = extra[extra.length - 1].timestamp;
+    const cont = await finalize(simM1, openKeys);
+    const contKeys = new Set(cont.trades.map((t) => t.nodeKey));
+    trades = sortTrades([...trades.filter((t) => !contKeys.has(t.nodeKey)), ...cont.trades]);
+    openKeys = openKeysOf(cont.trades);
+    extend.onProgress?.({ openTrades: openKeys.size, loadedBars: extra.length });
+  }
+
+  return { trades, nodeCount, boundaryOpenTrades, boundaryStillOpenTrades: openKeys.size };
 }
 
 export type WorkerRequest =
@@ -46,6 +138,7 @@ export type WorkerRequest =
       m1: Float64Array;
       segTimelines: NodeTimeline[][];
       segStartsMs: number[];
+      onlyNodeKeys?: string[];
     }
   | { type: 'cancel' };
 
@@ -278,10 +371,11 @@ export function finalizeSegmentsSync(params: {
   m1: Candle[];
   segTimelines: NodeTimeline[][];
   segStartsMs: number[];
+  onlyNodeKeys?: Set<string>;
 }): { trades: BacktestTrade[]; nodeCount: number } {
-  const { spec, m1, segTimelines, segStartsMs } = params;
+  const { spec, m1, segTimelines, segStartsMs, onlyNodeKeys } = params;
   const merged = mergeSegmentTimelines(segTimelines, segStartsMs);
-  const trades = simulateTimelineTrades({ timelines: merged, m1, spec });
+  const trades = simulateTimelineTrades({ timelines: merged, m1, spec, onlyNodeKeys });
   return { trades, nodeCount: merged.length };
 }
 
@@ -293,6 +387,8 @@ export function runBacktestSync(params: {
   seedLastClosed?: boolean;
   onProgress?: (p: BacktestProgress) => void;
   shouldCancel?: () => boolean;
+  /** Receives the walked timelines before the trade pass (used to continue still-open trades later). */
+  collectTimelines?: (segTimelines: NodeTimeline[][], segStartsMs: number[]) => void;
 }): BacktestRunResult {
   const {
     spec,
@@ -302,6 +398,7 @@ export function runBacktestSync(params: {
     seedLastClosed = false,
     onProgress,
     shouldCancel,
+    collectTimelines,
   } = params;
   const startedAt = Date.now();
   const segList = splitSegments(spec, segments);
@@ -343,6 +440,7 @@ export function runBacktestSync(params: {
     spec.fromMs - spec.warmupMs,
     spec.toMs + spec.runoffMs,
   );
+  collectTimelines?.(segTimelines, segList.map((s) => s.fromMs));
   const { trades, nodeCount } = finalizeSegmentsSync({
     spec,
     m1: simM1.length > 0 ? simM1 : m1,
@@ -373,6 +471,8 @@ export async function runBacktestInWorkers(params: {
   onProgress?: (p: BacktestProgress) => void;
   onStage?: (stage: BacktestStage) => void;
   signal?: AbortSignal;
+  /** Follow still-open trades past `m1` with more candles (a chunk of a longer run). */
+  extend?: OpenTradeExtension;
 }): Promise<BacktestRunResult> {
   const {
     spec,
@@ -383,6 +483,7 @@ export async function runBacktestInWorkers(params: {
     onProgress,
     onStage,
     signal,
+    extend,
   } = params;
 
   if (signal?.aborted) {
@@ -394,18 +495,52 @@ export async function runBacktestInWorkers(params: {
       ? navigator.hardwareConcurrency
       : 4;
   const workerCount = Math.max(1, workers ?? Math.min(8, Math.max(1, hw - 1)));
+  const shouldCancel = () => Boolean(signal?.aborted);
 
   if (typeof Worker === 'undefined') {
     onStage?.('walking');
-    return runBacktestSync({
+    const collected: { segTimelines: NodeTimeline[][] | null; segStartsMs: number[] } = {
+      segTimelines: null,
+      segStartsMs: [],
+    };
+    const base = runBacktestSync({
       spec,
       m1,
       segments: workerCount,
       seedHtf,
       seedLastClosed,
       onProgress,
-      shouldCancel: () => Boolean(signal?.aborted),
+      shouldCancel,
+      collectTimelines: (segTimelines: NodeTimeline[][], segStartsMs: number[]) => {
+        collected.segTimelines = segTimelines;
+        collected.segStartsMs = segStartsMs;
+      },
     });
+    if (!extend || !collected.segTimelines) return base;
+    const simSlice = sliceCandlesForSegment(
+      m1,
+      spec.fromMs - spec.warmupMs,
+      spec.toMs + spec.runoffMs,
+    );
+    const fin = await finalizeWithOpenTradeExtension({
+      spec,
+      m1: simSlice.length > 0 ? simSlice : m1,
+      segTimelines: collected.segTimelines,
+      segStartsMs: collected.segStartsMs,
+      extend,
+      shouldCancel,
+    });
+    return {
+      ...base,
+      trades: fin.trades,
+      stats: {
+        ...base.stats,
+        trades: fin.trades.length,
+        openTrades: fin.trades.filter((t) => t.isOpen).length,
+        boundaryOpenTrades: fin.boundaryOpenTrades,
+        boundaryStillOpenTrades: fin.boundaryStillOpenTrades,
+      },
+    };
   }
 
   const startedAt = Date.now();
@@ -588,39 +723,50 @@ export async function runBacktestInWorkers(params: {
       spec.fromMs - spec.warmupMs,
       spec.toMs + spec.runoffMs,
     );
-    const simBuf = packCandlesToFloat64(simSlice.length > 0 ? simSlice : m1);
 
-    const finalized = await runWorkerTask<{ trades: BacktestTrade[]; nodeCount: number }>(
-      {
-        type: 'finalize',
-        spec,
-        m1: simBuf,
-        segTimelines,
-        segStartsMs,
+    const fin = await finalizeWithOpenTradeExtension({
+      spec,
+      m1: simSlice.length > 0 ? simSlice : m1,
+      segTimelines,
+      segStartsMs,
+      extend,
+      shouldCancel: () => Boolean(aborted || signal?.aborted),
+      runFinalize: async (simM1, onlyNodeKeys) => {
+        const simBuf = packCandlesToFloat64(simM1);
+        return runWorkerTask<{ trades: BacktestTrade[]; nodeCount: number }>(
+          {
+            type: 'finalize',
+            spec,
+            m1: simBuf,
+            segTimelines,
+            segStartsMs,
+            onlyNodeKeys: onlyNodeKeys ? Array.from(onlyNodeKeys) : undefined,
+          },
+          [simBuf.buffer],
+          (msg, done) => {
+            if (msg.type === 'finalized') {
+              done({ trades: msg.trades, nodeCount: msg.nodeCount });
+            }
+          },
+        );
       },
-      [simBuf.buffer],
-      (msg, done) => {
-        if (msg.type === 'finalized') {
-          done({ trades: msg.trades, nodeCount: msg.nodeCount });
-        }
-      },
-    );
+    });
 
     if (aborted || signal?.aborted) {
       throw new Error('cancelled');
     }
 
-    const openTrades = finalized.trades.filter((t) => t.isOpen).length;
-
     return {
       spec,
-      trades: finalized.trades,
+      trades: fin.trades,
       stats: {
         steps: totalStepsRun,
-        nodes: finalized.nodeCount,
-        trades: finalized.trades.length,
-        openTrades,
+        nodes: fin.nodeCount,
+        trades: fin.trades.length,
+        openTrades: fin.trades.filter((t) => t.isOpen).length,
         elapsedMs: Math.max(0, Date.now() - startedAt),
+        boundaryOpenTrades: fin.boundaryOpenTrades,
+        boundaryStillOpenTrades: fin.boundaryStillOpenTrades,
       },
     };
   } finally {

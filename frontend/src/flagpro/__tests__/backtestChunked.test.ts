@@ -2,12 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Candle } from '../../types/chart';
 import { StoredRunSummary } from '../backtest/backtestApi';
 import {
-  markBoundaryTruncatedTrades,
+  OPEN_TRADE_EXTENSION_MAX_MS,
   runChunkedBacktest,
   splitDateChunks,
   stitchClientTrades,
 } from '../backtest/chunkedRunner';
 import { DEFAULT_ENGINE_SETTINGS } from '../backtest/engineSettings';
+import { OpenTradeExtension } from '../backtest/runner';
 import {
   BacktestRunSpec,
   buildBacktestSettings,
@@ -100,21 +101,126 @@ describe('chunkedRunner', () => {
     ]);
   });
 
-  it('markBoundaryTruncatedTrades tags only open trades on non-final chunks', () => {
-    const open = makeFakeTrade({ nodeKey: 'open1', isClosed: false, isOpen: true });
+  it('stitchClientTrades keeps the earliest entry of a node and leaves out only trades flagged by runs stored before K-01', () => {
+    const legacyOpen = makeFakeTrade({ nodeKey: 'legacy', isClosed: false, isOpen: true, boundaryTruncated: true });
     const closed = makeFakeTrade({ nodeKey: 'closed1', isClosed: true, isOpen: false });
+    const laterDuplicate = makeFakeTrade({ nodeKey: 'closed1', entryTimeMs: 9999 });
+    const keptOpen = makeFakeTrade({ nodeKey: 'still_open', isClosed: false, isOpen: true });
 
-    const mid = markBoundaryTruncatedTrades([open, closed], false);
-    expect(mid[0].boundaryTruncated).toBe(true);
-    expect(mid[1].boundaryTruncated).toBeUndefined();
+    const stitched = stitchClientTrades([[legacyOpen, closed], [laterDuplicate, keptOpen]]);
 
-    const last = markBoundaryTruncatedTrades([open, closed], true);
-    expect(last[0].boundaryTruncated).toBeUndefined();
-    expect(last[1].boundaryTruncated).toBeUndefined();
-
-    const stitched = stitchClientTrades([mid, [makeFakeTrade({ nodeKey: 'closed1', entryTimeMs: 9999 })]]);
-    expect(stitched.map((t) => t.nodeKey)).toEqual(['closed1']);
+    expect(stitched.map((t) => t.nodeKey)).toEqual(['closed1', 'still_open']);
     expect(stitched[0].entryTimeMs).toBe(3000);
+  });
+
+  it('K-01: a trade still open at a chunk border is kept and followed further; the last chunk fetches nothing more', async () => {
+    const fromMs = Date.UTC(2026, 0, 1);
+    const toMs = fromMs + 28 * DAY_MS;
+    const spec = makeSpec(fromMs, toMs);
+
+    const savedChunks: Array<{ chunkIdx: number; trades: BacktestTrade[] }> = [];
+    let storedMeta: Record<string, unknown> = {};
+    const extendCalls: Array<OpenTradeExtension | undefined> = [];
+
+    const summary = (): StoredRunSummary => ({
+      id: spec.id,
+      symbol: spec.symbol,
+      fromMs,
+      toMs,
+      stepSec: 60,
+      spreadPips: 0.8,
+      htfAlignment: 'ny_close',
+      tradesCount: 0,
+      createdAtMs: 1,
+      meta: storedMeta,
+      status: 'running',
+      completedUntilMs: fromMs,
+      chunkDays: 14,
+      chunksDone: 0,
+      chunksTotal: 2,
+      updatedAtMs: 1,
+    });
+
+    const apiMock = {
+      startRun: vi.fn(async (p: { id: string; meta: Record<string, unknown> }) => {
+        storedMeta = { ...p.meta };
+        return summary();
+      }),
+      saveRunChunk: vi.fn(
+        async (_runId: string, p: { chunkIdx: number; fromMs: number; toMs: number; trades: BacktestTrade[]; metaPatch?: Record<string, unknown> }) => {
+          savedChunks.push({ chunkIdx: p.chunkIdx, trades: p.trades });
+          if (p.metaPatch) storedMeta = { ...storedMeta, ...p.metaPatch };
+          return {
+            saved: true,
+            chunksDone: savedChunks.length,
+            completedUntilMs: p.toMs,
+            tradesCount: savedChunks.reduce((acc, c) => acc + c.trades.length, 0),
+          };
+        },
+      ),
+      setRunStatus: vi.fn(async () => summary()),
+      finalizeRun: vi.fn(async () => ({ finalized: true, tradesCount: 3, toMs })),
+    };
+
+    const loadM1Mock = vi.fn(async (_sym: string, f: number, t: number): Promise<Candle[]> => {
+      return [{ timestamp: f, open: 1.1, high: 1.11, low: 1.09, close: 1.1, volume: 10 }];
+    });
+
+    const executeChunkMock = vi.fn(
+      async ({ spec: cSpec, extend }: { spec: BacktestRunSpec; extend?: OpenTradeExtension }) => {
+        extendCalls.push(extend);
+        if (cSpec.fromMs === fromMs) {
+          // First chunk: one closed trade and one that is still open after being followed.
+          const more = await extend!.loadMore(
+            cSpec.toMs + DEFAULT_RUNOFF_MS,
+            cSpec.toMs + DEFAULT_RUNOFF_MS + DAY_MS,
+          );
+          expect(more).toHaveLength(1);
+          return {
+            spec: cSpec,
+            trades: [
+              makeFakeTrade({ nodeKey: 'n_closed', isClosed: true, isOpen: false }),
+              makeFakeTrade({ nodeKey: 'n_open', isClosed: false, isOpen: true }),
+            ],
+            stats: { steps: 100, nodes: 1, trades: 2, openTrades: 1, elapsedMs: 10, boundaryOpenTrades: 1, boundaryStillOpenTrades: 1 },
+          };
+        }
+        return {
+          spec: cSpec,
+          trades: [makeFakeTrade({ nodeKey: 'n_2', entryTimeMs: cSpec.fromMs + 60_000, isClosed: true, isOpen: false })],
+          stats: { steps: 50, nodes: 1, trades: 1, openTrades: 0, elapsedMs: 5 },
+        };
+      },
+    );
+
+    const res = await runChunkedBacktest({
+      spec,
+      engineSettings: { ...DEFAULT_ENGINE_SETTINGS, chunkDays: 14, interChunkCooldownMs: 0 },
+      signal: new AbortController().signal,
+      onProgress: () => {},
+      loadM1: loadM1Mock,
+      executeChunk: executeChunkMock,
+      api: apiMock,
+    });
+
+    // The open trade is saved with its chunk, not flagged for removal.
+    const openTrade = savedChunks[0].trades.find((t) => t.nodeKey === 'n_open')!;
+    expect(openTrade.isOpen).toBe(true);
+    expect(openTrade.boundaryTruncated).toBeUndefined();
+
+    // Only the non-final chunk is allowed to fetch later candles, up to the run's data end.
+    expect(extendCalls).toHaveLength(2);
+    expect(extendCalls[0]).toBeDefined();
+    expect(extendCalls[0]!.untilMs).toBe(toMs + DEFAULT_RUNOFF_MS);
+    expect(extendCalls[1]).toBeUndefined();
+
+    const stats = storedMeta.stats as Record<string, number>;
+    expect(stats.boundaryOpenTrades).toBe(1);
+    expect(stats.boundaryStillOpenTrades).toBe(1);
+    expect(res.boundaryTradesCount).toBe(1);
+    expect(res.boundaryStillOpenCount).toBe(1);
+    expect(res.status).toBe('completed');
+    expect(OPEN_TRADE_EXTENSION_MAX_MS).toBeGreaterThan(DEFAULT_RUNOFF_MS);
   });
 
   it('pausing during chunk 1 preserves chunk 0 in SQLite, sets paused status, and resumes seamlessly', async () => {

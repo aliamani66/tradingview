@@ -19,6 +19,7 @@ import {
   BacktestProgress,
   BacktestRunResult,
   BacktestStage,
+  OpenTradeExtension,
   runBacktestInWorkers,
 } from './runner';
 import {
@@ -53,6 +54,10 @@ export interface ChunkedBacktestResult {
   status: 'completed' | 'paused';
   tradesCount: number;
   completedUntilMs: number;
+  /** Trades that were open at a chunk border and were followed further (K-01). */
+  boundaryTradesCount: number;
+  /** Of those, the ones still open where the followed data ended. */
+  boundaryStillOpenCount: number;
 }
 
 export interface ChunkedApiAdapter {
@@ -85,14 +90,18 @@ export function splitDateChunks(
   return chunks;
 }
 
-export function markBoundaryTruncatedTrades(
-  trades: BacktestTrade[],
-  isLastChunk: boolean,
-): BacktestTrade[] {
-  if (isLastChunk) return trades;
-  return trades.map((t) => (t.isOpen ? { ...t, boundaryTruncated: true } : t));
-}
+/**
+ * How far past a chunk's own data the exit of a still-open trade is followed (K-01). It only
+ * bounds memory on very long runs: a trade that is still open this far after the border is kept
+ * as open, never dropped.
+ */
+export const OPEN_TRADE_EXTENSION_MAX_MS = 180 * DAY_MS;
 
+/**
+ * Joins the saved chunks of a run. Trades flagged `boundaryTruncated` come from runs stored before
+ * K-01, when a trade still open at a chunk border was dropped; they are still left out so those old
+ * runs read the same way. A node traded by two chunks keeps its earliest entry.
+ */
 export function stitchClientTrades(chunks: BacktestTrade[][]): BacktestTrade[] {
   const byKey = new Map<string, BacktestTrade>();
   const unkeyed: BacktestTrade[] = [];
@@ -200,6 +209,7 @@ export async function runChunkedBacktest(params: {
     onProgress?: (p: BacktestProgress) => void;
     onStage?: (stage: BacktestStage) => void;
     signal?: AbortSignal;
+    extend?: OpenTradeExtension;
   }) => Promise<BacktestRunResult>;
   api?: ChunkedApiAdapter;
 }): Promise<ChunkedBacktestResult> {
@@ -258,6 +268,8 @@ export async function runChunkedBacktest(params: {
   const prevMetaStats = (resumeFromRun?.meta?.stats ?? {}) as Record<string, number>;
   let totalSteps = Number(prevMetaStats.steps ?? 0);
   let totalElapsedMs = Number(prevMetaStats.elapsedMs ?? 0);
+  let totalBoundaryOpen = Number(prevMetaStats.boundaryOpenTrades ?? 0);
+  let totalBoundaryStillOpen = Number(prevMetaStats.boundaryStillOpenTrades ?? 0);
 
   if (!isResume) {
     await api.startRun({
@@ -297,6 +309,8 @@ export async function runChunkedBacktest(params: {
         status: 'paused',
         tradesCount: savedTradesCount,
         completedUntilMs,
+        boundaryTradesCount: totalBoundaryOpen,
+        boundaryStillOpenCount: totalBoundaryStillOpen,
       };
     }
     throw new Error('cancelled');
@@ -339,6 +353,8 @@ export async function runChunkedBacktest(params: {
         toMs: chunk.toMs,
       };
 
+      const isLastChunk = chunk.toMs >= effectiveSpec.toMs;
+
       const res = await executeChunk({
         spec: chunkSpec,
         m1,
@@ -346,6 +362,33 @@ export async function runChunkedBacktest(params: {
         seedHtf: preparedSeed.seedHtf,
         seedLastClosed: preparedSeed.seedLastClosed,
         signal,
+        // K-01: a trade still open where this chunk's data ends is followed with later candles
+        // until it closes instead of being dropped and re-traded by the next chunk.
+        extend: isLastChunk
+          ? undefined
+          : {
+              loadMore: (fromMs, toMs) =>
+                loadM1(effectiveSpec.symbol, fromMs, toMs, undefined, signal),
+              untilMs: Math.min(
+                effectiveSpec.toMs + effectiveSpec.runoffMs,
+                chunk.toMs + effectiveSpec.runoffMs + OPEN_TRADE_EXTENSION_MAX_MS,
+              ),
+              onProgress: (p) => {
+                onProgress({
+                  chunkIdx: chunk.chunkIdx,
+                  chunksDone,
+                  chunksTotal,
+                  overallPct: Math.min(
+                    99,
+                    Math.round(baseChunkPct + chunkWeightPct * 0.95),
+                  ),
+                  stage: 'finalizing',
+                  stageFa: `ادامهٔ ${p.openTrades} معاملهٔ بازِ تکه ${i + 1} از ${remainingSlices.length} تا بسته شدن...`,
+                  completedUntilMs,
+                  savedTradesCount,
+                });
+              },
+            },
         onStage: (st) => {
           onProgress({
             chunkIdx: chunk.chunkIdx,
@@ -378,8 +421,11 @@ export async function runChunkedBacktest(params: {
 
       if (signal.aborted) return await handleAbort();
 
-      const isLastChunk = chunk.toMs >= effectiveSpec.toMs;
-      const taggedTrades = markBoundaryTruncatedTrades(res.trades, isLastChunk);
+      totalSteps += res.stats.steps;
+      totalElapsedMs += res.stats.elapsedMs;
+      totalBoundaryOpen += res.stats.boundaryOpenTrades ?? 0;
+      totalBoundaryStillOpen += res.stats.boundaryStillOpenTrades ?? 0;
+
       const nextHtfCarry = buildSeedHtfFromM1(
         m1,
         chunk.toMs,
@@ -390,9 +436,6 @@ export async function runChunkedBacktest(params: {
 
       // Release large m1 array promptly before disk write and cooldown
       m1 = [];
-
-      totalSteps += res.stats.steps;
-      totalElapsedMs += res.stats.elapsedMs;
 
       onProgress({
         chunkIdx: chunk.chunkIdx,
@@ -409,7 +452,7 @@ export async function runChunkedBacktest(params: {
         chunkIdx: chunk.chunkIdx,
         fromMs: chunk.fromMs,
         toMs: chunk.toMs,
-        trades: taggedTrades,
+        trades: res.trades,
         metaPatch: {
           htfCarry: nextHtfCarry,
           stats: {
@@ -418,6 +461,8 @@ export async function runChunkedBacktest(params: {
             trades: savedTradesCount,
             openTrades: res.stats.openTrades,
             elapsedMs: totalElapsedMs,
+            boundaryOpenTrades: totalBoundaryOpen,
+            boundaryStillOpenTrades: totalBoundaryStillOpen,
           },
         },
       });
@@ -452,6 +497,8 @@ export async function runChunkedBacktest(params: {
           trades: savedTradesCount,
           openTrades: 0,
           elapsedMs: totalElapsedMs,
+          boundaryOpenTrades: totalBoundaryOpen,
+          boundaryStillOpenTrades: totalBoundaryStillOpen,
         },
       },
     });
@@ -472,6 +519,8 @@ export async function runChunkedBacktest(params: {
       status: 'completed',
       tradesCount: fin.tradesCount,
       completedUntilMs: effectiveSpec.toMs,
+      boundaryTradesCount: totalBoundaryOpen,
+      boundaryStillOpenCount: totalBoundaryStillOpen,
     };
   } catch (err) {
     if (isAbortErr(err, signal)) {

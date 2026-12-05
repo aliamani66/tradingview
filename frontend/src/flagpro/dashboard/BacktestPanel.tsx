@@ -460,8 +460,17 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
         );
       } else {
         await onRunsChanged(engineSettings.autoOpenOnComplete ? result.runId : undefined);
+        // K-01: trades that were open at a chunk border are followed, not dropped; say how many.
+        const followed =
+          result.boundaryTradesCount > 0
+            ? ` · ${result.boundaryTradesCount.toLocaleString('en-US')} معاملهٔ بازِ مرز تکه تا بسته شدن دنبال شد`
+            : '';
+        const stillOpen =
+          result.boundaryStillOpenCount > 0
+            ? ` · ${result.boundaryStillOpenCount.toLocaleString('en-US')} معامله هنوز باز است`
+            : '';
         onNotify(
-          `بک‌تست کامل و ذخیره شد (${result.tradesCount.toLocaleString('en-US')} معامله).`,
+          `بک‌تست کامل و ذخیره شد (${result.tradesCount.toLocaleString('en-US')} معامله${followed}${stillOpen}).`,
         );
       }
     } catch (err) {
