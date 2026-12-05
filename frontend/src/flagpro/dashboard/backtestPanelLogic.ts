@@ -179,6 +179,11 @@ export function isRunResumable(
   return true;
 }
 
+export function stepAccuracyWarning(stepSec: number): string | null {
+  if (stepSec !== 300) return null;
+  return '⚠ با گام ۵ دقیقه، حذف یا تغییر اسم یک گره تا ۴ دقیقه دیر دیده می‌شود و معامله‌ها با بازار زنده یکی نیست؛ فقط برای تست سریع است. برای نتیجهٔ رسمی گام ۱ دقیقه را انتخاب کنید.';
+}
+
 export function formatRunProgressBadge(run: StoredRunSummary): string {
   if (!run.status || run.status === 'completed') return 'کامل';
   const span = Math.max(1, run.toMs - run.fromMs);

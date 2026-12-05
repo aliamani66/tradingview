@@ -43,6 +43,7 @@ import {
   isRunResumable,
   presetRunRange,
   resetEngineSettingsToRecommended,
+  stepAccuracyWarning,
   RUN_RANGE_PRESETS,
 } from './backtestPanelLogic';
 import { describeRun } from './dataSource';
@@ -1077,8 +1078,13 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
               className="fp-select w-full px-2.5 py-1.5 font-semibold"
             >
               <option value={60}>۱ دقیقه (دقیق)</option>
-              <option value={300}>۵ دقیقه (سریع)</option>
+              <option value={300}>۵ دقیقه (سریع — دقیق نیست)</option>
             </select>
+            {stepSec === 300 && (
+              <span className="block text-[10px] fp-warn opacity-90">
+                {stepAccuracyWarning(stepSec)}
+              </span>
+            )}
           </label>
 
           <label className="space-y-1">
@@ -1312,7 +1318,12 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
                       key={r.id}
                       style={isSel ? { backgroundColor: 'var(--fp-table-selected)' } : undefined}
                     >
-                      <td className="font-bold fp-text">{describeRun(r)}</td>
+                      <td className="font-bold fp-text">
+                        {describeRun(r)}
+                        {r.stepSec === 300 && (
+                          <span className="fp-badge fp-badge-warn mr-1.5">گام ۵ دقیقه — دقیق نیست</span>
+                        )}
+                      </td>
                       <td className="text-center">
                         <span
                           className={`fp-badge fp-num ${

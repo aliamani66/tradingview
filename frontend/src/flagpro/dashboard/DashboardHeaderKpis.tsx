@@ -217,6 +217,7 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
               {storedRuns.map((r) => (
                 <option key={r.id} value={`run:${r.id}`}>
                   {describeRun(r)}
+                  {r.stepSec === 300 ? ' — گام ۵ دقیقه (دقیق نیست)' : ''}
                 </option>
               ))}
             </select>

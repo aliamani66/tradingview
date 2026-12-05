@@ -11,6 +11,7 @@ import {
   isRunResumable,
   presetRunRange,
   resetEngineSettingsToRecommended,
+  stepAccuracyWarning,
 } from '../dashboard/backtestPanelLogic';
 import { loadInitialSettings, loadStoredSettings } from '../store/useFlagProStore';
 import { DEFAULT_FLAGPRO_SETTINGS } from '../types';
@@ -63,6 +64,11 @@ describe('backtestPanelLogic', () => {
     const tooShortLastMs = firstMs + DEFAULT_WARMUP_MS + 5 * DAY_MS + DEFAULT_RUNOFF_MS;
     const cov = makeEvenCoverage(firstMs, tooShortLastMs);
     expect(defaultRunRange(cov, Date.now())).toBeNull();
+  });
+
+  it('stepAccuracyWarning: warns only for 5-minute step', () => {
+    expect(stepAccuracyWarning(300)).toContain('⚠');
+    expect(stepAccuracyWarning(60)).toBeNull();
   });
 
   it('presetRunRange computes 1y/2y/3y/all cleanly within warmup & runoff bounds', () => {
