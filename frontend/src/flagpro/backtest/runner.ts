@@ -364,6 +364,9 @@ function walkSegmentInternal(params: {
       pointSize: spec.pointSize,
       digits: spec.digits,
       mode: 'labels_only',
+      // The last 1m bar at T is closed (slicer guarantee); without this every pivot that
+      // confirms exactly at T registers one step late vs replay/live (E-05).
+      replayTimeMs: T,
     });
 
     recorder.observe(T, snap.boxes, snap.allIndepPivots ?? []);
