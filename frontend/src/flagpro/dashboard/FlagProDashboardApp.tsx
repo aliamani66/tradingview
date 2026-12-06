@@ -75,6 +75,9 @@ import {
 import { describeHoursFa, extractZoneLockRules } from '../ui/zoneLockSummary';
 import { BacktestPanel, BacktestRunLiveStatus } from './BacktestPanel';
 import { DashboardChainsTab } from './DashboardChainsTab';
+import { DashboardReactionTab } from './DashboardReactionTab';
+import { DashboardValidationTab } from './DashboardValidationTab';
+import { buildReactionTable } from './reactionTable';
 import { DashboardEquityTab } from './DashboardEquityTab';
 import { DashboardHeaderKpis } from './DashboardHeaderKpis';
 import { DashboardKingsTab } from './DashboardKingsTab';
@@ -713,6 +716,8 @@ export const FlagProDashboardApp: React.FC = () => {
   const [lotSize, setLotSize] = useState<number>(DEFAULT_LOT_SIZE);
   const [pipValuePerStdLot, setPipValuePerStdLot] = useState<number>(10);
   const [commissionPerLot, setCommissionPerLot] = useState<number>(6);
+  const [swapBuyPerLotPerNight, setSwapBuyPerLotPerNight] = useState<number>(0);
+  const [swapSellPerLotPerNight, setSwapSellPerLotPerNight] = useState<number>(0);
   const [exitModel, setExitModel] = useState<ExitStrategyModel>('scale_out_be');
   const [slModeOverride, setSlModeOverride] = useState<StopLossMode>('atr_buffer');
   const [minStopPips, setMinStopPips] = useState<number>(() => loadAnalyzerRules().minStopPips);
@@ -880,11 +885,13 @@ export const FlagProDashboardApp: React.FC = () => {
       lotSize,
       pipValuePerStdLot,
       commissionPerLot,
+      swapBuyPerLotPerNight,
+      swapSellPerLotPerNight,
       exitModel,
       slModeOverride,
       minStopPips,
     }),
-    [startingBalance, lotSize, pipValuePerStdLot, commissionPerLot, exitModel, slModeOverride, minStopPips]
+    [startingBalance, lotSize, pipValuePerStdLot, commissionPerLot, swapBuyPerLotPerNight, swapSellPerLotPerNight, exitModel, slModeOverride, minStopPips]
   );
 
   const handleMinStopPipsChange = useCallback((nextVal: number) => {
@@ -950,6 +957,14 @@ export const FlagProDashboardApp: React.FC = () => {
         )
       : rawPool;
   }, [rawPool, enabledAntiSlFilters, moneyCfg.slModeOverride]);
+
+  // Pool for the validation lab: same anti-sl filter, plus the owner's excludeH4Plus rule.
+  const baseValidationPool = useMemo(() => {
+    const freshRules = loadAnalyzerRules();
+    return freshRules.excludeH4Plus
+      ? rawAntiSlPool.filter((t) => !['H4', 'D1', 'W1'].includes(t.tfTag ?? ''))
+      : rawAntiSlPool;
+  }, [rawAntiSlPool]);
 
   const rawLeaderboardSim = useMemo(
     () => computePortfolioSimulation(rawAntiSlPool, moneyCfg),
@@ -1117,6 +1132,16 @@ export const FlagProDashboardApp: React.FC = () => {
   const kingsRows = useMemo(
     () => buildPatternKingsLeaderboard(tablePoolTrades),
     [tablePoolTrades]
+  );
+
+  const [reactionSlMode, setReactionSlMode] = useState<StopLossMode>('fixed_pips');
+  const reactionTable = useMemo(
+    () =>
+      buildReactionTable(
+        tablePoolTrades.map((t) => t.setup),
+        reactionSlMode
+      ),
+    [tablePoolTrades, reactionSlMode]
   );
 
   // Read once, then kept in step with the limits saved in BacktestAnalyzerView (onRiskThresholdsChange).
@@ -1398,6 +1423,10 @@ export const FlagProDashboardApp: React.FC = () => {
           onChangeLotSize={setLotSize}
           commissionPerLot={commissionPerLot}
           onChangeCommissionPerLot={setCommissionPerLot}
+          swapBuyPerLotPerNight={swapBuyPerLotPerNight}
+          onChangeSwapBuyPerLotPerNight={setSwapBuyPerLotPerNight}
+          swapSellPerLotPerNight={swapSellPerLotPerNight}
+          onChangeSwapSellPerLotPerNight={setSwapSellPerLotPerNight}
           pipValuePerStdLot={pipValuePerStdLot}
           onChangePipValuePerStdLot={setPipValuePerStdLot}
           minStopPips={minStopPips}
@@ -1584,6 +1613,41 @@ export const FlagProDashboardApp: React.FC = () => {
         )}
 
         {activeTab === 'chains' && <DashboardChainsTab chainAnalytics={chainAnalytics} />}
+
+        {activeTab === 'validation' && (
+          <DashboardValidationTab
+            pool={baseValidationPool}
+            minTimeMs={snapshot?.minTimeMs}
+            maxTimeMs={snapshot?.maxTimeMs}
+            moneyCfg={moneyCfg}
+            excludeH4Plus={loadAnalyzerRules().excludeH4Plus}
+            riskThresholds={riskThresholds}
+            themeId={themeId}
+            onApplyStableBasket={(rule) => {
+              basketSourceRef.current = 'manual';
+              setBasketRulesState([rule]);
+              setBasketOverrideModeState('per_rule');
+              const nextSources: Record<string, ZoneSourceTag[]> = {};
+              const srcTag: ZoneSourceTag = {
+                label: rule.label ?? 'نواحی پایدار آزمون اعتبارسنجی',
+                hoursIran: describeHoursFa(rule.allowedHours),
+              };
+              for (const zk of rule.selectedZoneKeys) nextSources[zk] = [srcTag];
+              setZoneSourcesState(nextSources);
+              setAnalyzerFilter(filterFromBasketRules([rule]));
+              setTablesUseActiveFilter(true);
+              notify(`سبد از ${rule.selectedZoneKeys.length} ناحیهٔ پایدار آزمون اعتبارسنجی ساخته و اعمال شد.`);
+            }}
+          />
+        )}
+
+        {activeTab === 'reaction' && (
+          <DashboardReactionTab
+            result={reactionTable}
+            slMode={reactionSlMode}
+            onChangeSlMode={setReactionSlMode}
+          />
+        )}
 
         {activeTab === 'kings' && (
           <DashboardKingsTab

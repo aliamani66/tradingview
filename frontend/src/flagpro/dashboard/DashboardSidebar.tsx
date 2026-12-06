@@ -5,6 +5,7 @@ import {
   Calendar,
   Clock,
   FileText,
+  Crosshair,
   GitBranch,
   History,
   Layers,
@@ -12,6 +13,7 @@ import {
   PanelRightOpen,
   Shield,
   Sparkles,
+  ShieldCheck,
   Swords,
   TrendingUp,
 } from 'lucide-react';
@@ -32,6 +34,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'backtest', label: 'بک‌تست عمیق', icon: <History className="w-4 h-4 fp-accent shrink-0" /> },
       { id: 'analyzer', label: 'تحلیلگر هوشمند نواحی', icon: <Sparkles className="w-4 h-4 fp-warn shrink-0" /> },
+      { id: 'validation', label: 'آزمون اعتبارسنجی', icon: <ShieldCheck className="w-4 h-4 fp-cyan shrink-0" /> },
     ],
   },
   {
@@ -40,6 +43,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'equity', label: 'نمودار رشد و اکوئیتی', icon: <TrendingUp className="w-4 h-4 fp-profit shrink-0" /> },
       { id: 'chains', label: 'زنجیره‌ها و شناسنامه گره‌ها', icon: <GitBranch className="w-4 h-4 fp-cyan shrink-0" /> },
       { id: 'kings', label: 'تحلیل گره‌ها و دهانه', icon: <Layers className="w-4 h-4 fp-warn shrink-0" /> },
+      { id: 'reaction', label: 'احتمال واکنش گره‌ها', icon: <Crosshair className="w-4 h-4 fp-profit shrink-0" /> },
     ],
   },
   {

@@ -3,9 +3,11 @@ import { StopLossMode } from '../types';
 export type DashboardTabId =
   | 'backtest'
   | 'analyzer'
+  | 'validation'
   | 'equity'
   | 'chains'
   | 'kings'
+  | 'reaction'
   | 'scaleout'
   | 'sl_battle'
   | 'timeframes'
