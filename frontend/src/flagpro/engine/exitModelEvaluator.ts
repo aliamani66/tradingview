@@ -97,6 +97,45 @@ export const EXIT_STRATEGY_MODELS: ExitStrategyMeta[] = [
   },
 ];
 
+/** Broker volume step (MT5 minimum lot increment). */
+export const DEFAULT_VOLUME_STEP = 0.01;
+
+/** Floor a volume to the broker lot step, in integer hundredths (no float drift). */
+export function floorToVolumeStep(vol: number, step: number = DEFAULT_VOLUME_STEP): number {
+  const stepH = Math.max(1, Math.round(step * 100));
+  const volH = Math.floor(vol * 100 + 1e-6);
+  return Math.max(0, Math.floor(volH / stepH) * stepH) / 100;
+}
+
+export interface SteppedVolumeSplit {
+  tp1Vol: number;
+  runnerVol: number;
+  remainderVol: number;
+  flagged: boolean;
+}
+
+/**
+ * Split the lot into stepped volumes for a partial scale-out model. `flagged` means a fraction
+ * with volume > 0 rounds to 0 steps, i.e. MT5 cannot actually close that fraction at this lot.
+ * shortcut: the un-closable remainder is treated as closed together with the final fraction's
+ * exit price; upgrade to a per-level remainder model if the owner wants exact partial fills.
+ */
+export function resolveSteppedVolumes(
+  cfg: PartialExitConfig,
+  lot: number,
+  step: number = DEFAULT_VOLUME_STEP
+): SteppedVolumeSplit {
+  const tp1Vol = floorToVolumeStep(cfg.tp1Frac * lot, step);
+  const runnerVol = floorToVolumeStep((1 - cfg.tp1Frac) * lot, step);
+  const remainderVol = Math.max(0, Math.round((lot - tp1Vol - runnerVol) * 100) / 100);
+  return {
+    tp1Vol,
+    runnerVol,
+    remainderVol,
+    flagged: (cfg.tp1Frac > 0 && tp1Vol === 0) || (1 - cfg.tp1Frac > 0 && runnerVol === 0),
+  };
+}
+
 export type TradeOutcome = 'win' | 'loss' | 'breakeven';
 
 /**

@@ -33,11 +33,12 @@ function makeSpec(candles: Candle[]): BacktestRunSpec {
   };
 }
 
-/** Replay/live path: forward 5m cuts through the full pipeline, trades kept in a ledger. */
+/** Replay/live path: forward asOf cuts (cutMs apart) through the full pipeline, trades kept in a ledger. */
 function chartTradesForMode(
   candles: Candle[],
   spec: BacktestRunSpec,
   slMode: StopLossMode,
+  cutMs: number = CUT_MS,
 ): SimulatedTradeSetup[] {
   const settings: FlagProSettings = { ...structuredClone(spec.settings), slMode };
   const scopeKey = tradeLedgerScopeKey(spec.symbol, '1m', settings, true);
@@ -61,7 +62,7 @@ function chartTradesForMode(
     pointSize: spec.pointSize,
     pipSize: 0.1,
   });
-  for (let T = spec.fromMs; T <= spec.toMs; T += CUT_MS) {
+  for (let T = spec.fromMs; T <= spec.toMs; T += cutMs) {
     const view = slicer.advanceTo(T);
     const m1 = view.mtfCandles['1m'] ?? [];
     const snap = runFlagProPipeline({
@@ -97,6 +98,43 @@ function chartTradesForMode(
 // The list is kept (empty) so a future residual flips the test loudly.
 const KNOWN_BT_ONLY_KEYS: string[] = [];
 
+/** Shared tuple comparison: same keys on both sides, identical prices/times. */
+function expectTradeParity(backtestTrades: BacktestTrade[], chartTrades: SimulatedTradeSetup[]) {
+  expect(backtestTrades.length, 'scenario yields backtest trades').toBeGreaterThan(0);
+  expect(chartTrades.length, 'scenario yields chart trades').toBeGreaterThan(0);
+
+  const btByKey = new Map(backtestTrades.map((t) => [tradeKey(t), t]));
+  const chByKey = new Map(chartTrades.map((t) => [tradeKey(t), t]));
+
+  const onlyBt = [...btByKey.keys()].filter((k) => !chByKey.has(k));
+  const onlyCh = [...chByKey.keys()].filter((k) => !btByKey.has(k));
+  expect(onlyCh, `chart-only keys:\n${onlyCh.join(', ')}`).toEqual([]);
+  expect(
+    [...onlyBt].sort(),
+    `backtest-only keys (expected only documented residuals, currently none):\n${onlyBt.join(', ')}`,
+  ).toEqual([...KNOWN_BT_ONLY_KEYS].sort());
+
+  const diffs: string[] = [];
+  for (const [key, b] of btByKey) {
+    const c = chByKey.get(key);
+    if (!c) continue; // documented residual key: presence asserted above, no tuple to compare
+    const cmp = (label: string, a: number, v: number, digits: number, exact = false) => {
+      const ok = exact ? a === v : Math.abs(a - v) < Math.pow(10, -digits);
+      if (!ok) diffs.push(`${key} ${label}: backtest ${a} vs chart ${v}`);
+    };
+    cmp('entryPrice', b.entryPrice, c.entryPrice, 8);
+    cmp('slPrice', b.slPrice, c.slPrice, 8);
+    for (let i = 1; i <= 6; i++) {
+      const bt = b[`tp${i}` as keyof BacktestTrade] as number | undefined;
+      const ct = c[`tp${i}` as keyof SimulatedTradeSetup] as number | undefined;
+      if (bt !== undefined || ct !== undefined) cmp(`tp${i}`, bt ?? NaN, ct ?? NaN, 8);
+    }
+    cmp('exitTimeMs', b.exitTimeMs, c.exitTimeMs, 0, true);
+    cmp('realizedR', b.realizedR, c.realizedR, 6);
+  }
+  expect(diffs, `tuple mismatches:\n${diffs.join('\n')}`).toEqual([]);
+}
+
 describe('backtest == chart/replay parity (P-01)', () => {
   const s = buildOriginScenario({
     prependWarmupBars: 480,
@@ -125,47 +163,21 @@ describe('backtest == chart/replay parity (P-01)', () => {
       const inWindow = (t: { entryTimeMs: number }) => t.entryTimeMs >= s.box1.confirm;
       const backtestTrades: BacktestTrade[] = bt.trades.filter(inWindow);
       const chartTrades = chartTradesForMode(candles, spec, slMode).filter(inWindow);
-
-      expect(backtestTrades.length, 'scenario yields backtest trades').toBeGreaterThan(0);
-      expect(chartTrades.length, 'scenario yields chart trades').toBeGreaterThan(0);
-
-      const btByKey = new Map(backtestTrades.map((t) => [tradeKey(t), t]));
-      const chByKey = new Map(chartTrades.map((t) => [tradeKey(t), t]));
-
-      const onlyBt = [...btByKey.keys()].filter((k) => !chByKey.has(k));
-      const onlyCh = [...chByKey.keys()].filter((k) => !btByKey.has(k));
-      expect(onlyCh, `chart-only keys:\n${onlyCh.join(', ')}`).toEqual([]);
-      expect(
-        [...onlyBt].sort(),
-        `backtest-only keys (expected only documented residuals, currently none):\n${onlyBt.join(', ')}`,
-      ).toEqual([...KNOWN_BT_ONLY_KEYS].sort());
-
-      const diffs: string[] = [];
-      for (const [key, b] of btByKey) {
-        const c = chByKey.get(key);
-        if (!c) continue; // documented residual key: presence asserted above, no tuple to compare
-        const cmp = (
-          label: string,
-          a: number,
-          v: number,
-          digits: number,
-          exact = false,
-        ) => {
-          const ok = exact ? a === v : Math.abs(a - v) < Math.pow(10, -digits);
-          if (!ok) diffs.push(`${key} ${label}: backtest ${a} vs chart ${v}`);
-        };
-        cmp('entryPrice', b.entryPrice, c.entryPrice, 8);
-        cmp('slPrice', b.slPrice, c.slPrice, 8);
-        for (let i = 1; i <= 6; i++) {
-          const bt = b[`tp${i}` as keyof BacktestTrade] as number | undefined;
-          const ct = c[`tp${i}` as keyof SimulatedTradeSetup] as number | undefined;
-          if (bt !== undefined || ct !== undefined) cmp(`tp${i}`, bt ?? NaN, ct ?? NaN, 8);
-        }
-        cmp('exitTimeMs', b.exitTimeMs, c.exitTimeMs, 0, true);
-        cmp('realizedR', b.realizedR, c.realizedR, 6);
-      }
-      expect(diffs, `tuple mismatches:\n${diffs.join('\n')}`).toEqual([]);
+      expectTradeParity(backtestTrades, chartTrades);
     },
     240_000,
+  );
+
+  // F-02 item 1: the same parity at 1m replay granularity (cut every candle).
+  it.each<StopLossMode>(['atr_buffer', 'fixed_pips'])(
+    'produces identical closed trades in %s mode with 1m replay cuts',
+    (slMode) => {
+      const btSettings: FlagProSettings = { ...structuredClone(spec.settings), slMode };
+      const bt = runBacktestSync({ spec: { ...spec, settings: btSettings }, m1: candles });
+      const inWindow = (t: { entryTimeMs: number }) => t.entryTimeMs >= s.box1.confirm;
+      const chartTrades = chartTradesForMode(candles, spec, slMode, M1_MS).filter(inWindow);
+      expectTradeParity(bt.trades.filter(inWindow), chartTrades);
+    },
+    900_000,
   );
 });

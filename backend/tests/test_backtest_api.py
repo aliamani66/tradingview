@@ -289,6 +289,40 @@ def test_early_finalize_clamps_to_ms_and_pause_resume_status(env):
     assert listing_after[0]["chunks_total"] == 1
 
 
+def test_stitch_tie_order_is_codepoint_by_node_key(env):
+    # K-04: equal entryTimeMs -> plain string < order ("B" < "a"), matching the TS fix
+    client, _, _ = env
+    client.post(
+        "/api/backtest/runs/start",
+        json={
+            "id": "tie_r1",
+            "symbol": "EURUSD",
+            "from_ms": 0,
+            "to_ms": 1000,
+            "step_sec": 60,
+            "spread_pips": 0.8,
+            "htf_alignment": "ny_close",
+            "chunk_days": 14,
+            "chunks_total": 1,
+            "meta": {"settings": {"enabled": True}, "pointSize": 0.0001, "digits": 5},
+        },
+    )
+    client.post(
+        "/api/backtest/runs/tie_r1/chunks",
+        json={
+            "chunk_idx": 0,
+            "from_ms": 0,
+            "to_ms": 1000,
+            "trades": [
+                {"nodeKey": "node_a", "entryTimeMs": 500, "isOpen": True},
+                {"nodeKey": "node_B", "entryTimeMs": 500, "isOpen": True},
+            ],
+        },
+    )
+    partial = client.get("/api/backtest/runs/tie_r1").json()
+    assert [t["nodeKey"] for t in partial["trades"]] == ["node_B", "node_a"]
+
+
 def test_delete_chunked_run_removes_chunks_too(env):
     client, _, _ = env
     client.post(

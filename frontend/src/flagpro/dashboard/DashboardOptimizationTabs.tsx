@@ -17,6 +17,7 @@ export interface ScaleOutRow {
   model: ExitStrategyModel;
   title: string;
   shortDesc: string;
+  infeasible?: boolean;
   kpis: PortfolioKpis;
 }
 
@@ -149,6 +150,11 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
                   >
                     <td>
                       <div className="font-bold fp-text">{row.title}</div>
+                      {row.infeasible && (
+                        <div className="text-[11px] fp-loss font-bold mt-0.5">
+                          ⚠ با <span dir="ltr" className="fp-num">{lotSize}</span> لات، پلهٔ حجم بسته‌شدنی نیست — گردشدن به پلهٔ ۰٫۰۱ لات
+                        </div>
+                      )}
                       <div className="text-[11px] fp-muted mt-0.5">{row.shortDesc}</div>
                     </td>
                     <td dir="ltr" className="text-center fp-num fp-text">

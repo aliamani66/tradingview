@@ -330,6 +330,19 @@ export function simulateFlagProTrades(params: {
         ? mtfCandles[box.tf]!
         : refCandles;
 
+    // P-03: entry detection also runs on the loaded 1m candles (like the backtest, entrySeries: m1)
+    // so an HTF candle that departs AND returns to the edge is still traded. Boxes older than the
+    // loaded 1m window keep today's behaviour and fall back to `refCandles`.
+    const m1CoversBox =
+      m1List &&
+      m1List.length > 2 &&
+      m1List[0].timestamp <= box.t1Ms &&
+      m1List[m1List.length - 1].timestamp >= box.t2Ms;
+    const entrySeries =
+      m1CoversBox && refCandles !== m1List
+        ? m1List
+        : refCandles;
+
     const exitSeries =
       m1List && m1List.length > 2 ? m1List : refCandles;
 
@@ -337,7 +350,7 @@ export function simulateFlagProTrades(params: {
       box,
       isBuy,
       originAnchorPrice: oInnerPivotPrice,
-      entrySeries: refCandles,
+      entrySeries,
       exitSeries,
       atrSeries,
       settings,

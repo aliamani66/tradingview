@@ -71,6 +71,10 @@ export interface DashboardHeaderKpisProps {
   onChangeLotSize: (v: number) => void;
   commissionPerLot: number;
   onChangeCommissionPerLot: (v: number) => void;
+  swapBuyPerLotPerNight: number;
+  onChangeSwapBuyPerLotPerNight: (v: number) => void;
+  swapSellPerLotPerNight: number;
+  onChangeSwapSellPerLotPerNight: (v: number) => void;
   pipValuePerStdLot: number;
   onChangePipValuePerStdLot: (v: number) => void;
   minStopPips: number;
@@ -121,6 +125,10 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
   onChangeLotSize,
   commissionPerLot,
   onChangeCommissionPerLot,
+  swapBuyPerLotPerNight,
+  onChangeSwapBuyPerLotPerNight,
+  swapSellPerLotPerNight,
+  onChangeSwapSellPerLotPerNight,
   pipValuePerStdLot,
   onChangePipValuePerStdLot,
   minStopPips,
@@ -452,6 +460,28 @@ export const DashboardHeaderKpis: React.FC<DashboardHeaderKpisProps> = ({
               onChange={(raw) => onChangeCommissionPerLot(Math.max(0, Number(raw) || 0))}
               widthClass="w-[60px]"
               ariaLabel="کمیسیون"
+            />
+          </label>
+          <label className="flex items-center gap-1">
+            <span className="fp-muted font-medium">سواپ خرید ($/لات/شب):</span>
+            <FpNumberField
+              min={0}
+              step={0.5}
+              value={swapBuyPerLotPerNight}
+              onChange={(raw) => onChangeSwapBuyPerLotPerNight(Math.max(0, Number(raw) || 0))}
+              widthClass="w-[60px]"
+              ariaLabel="سواپ خرید شبانه"
+            />
+          </label>
+          <label className="flex items-center gap-1">
+            <span className="fp-muted font-medium">سواپ فروش ($/لات/شب):</span>
+            <FpNumberField
+              min={0}
+              step={0.5}
+              value={swapSellPerLotPerNight}
+              onChange={(raw) => onChangeSwapSellPerLotPerNight(Math.max(0, Number(raw) || 0))}
+              widthClass="w-[60px]"
+              ariaLabel="سواپ فروش شبانه"
             />
           </label>
           <label className="flex items-center gap-1">

@@ -159,7 +159,7 @@ export function runFlagProPipeline(params: {
     chartSec <= 3600;
 
   // Mouth: with a mouth parent every lower timeframe down to 1m is computed in the background
-  const mouthCandidateTfs = new Set<FlagProTimeframe>(getMouthCandidateTimeframes(settings, chartTf));
+  const mouthCandidateTfs = new Set<FlagProTimeframe>(getMouthCandidateTimeframes(settings));
 
   // 1. Strict Top-Down MTF Cascade: 1W -> 1D -> 4h -> 1h -> 15m -> 5m -> 1m
   for (const tf of TF_TOP_DOWN_ORDER) {
@@ -373,7 +373,6 @@ export function runFlagProPipeline(params: {
     events: edgeBreakEvents,
     boxes: edgeBreakBoxes,
     settings,
-    chartTf,
   });
 
   // 5.5. Structural Independent-Pivot Source Node Resolution (`پیوت مستقل ➔ گره واکنش تا 1m`)

@@ -10,6 +10,7 @@ import duckdb
 
 from models import DrawingModel, PriceAlertModel
 from mt5_service import mt5_service, normalize_tf_code, parse_tf_seconds
+from htf_boundary import ny_bucket_start_ms
 from tv_oanda_service import fetch_tv_candles_sync, resolve_tv_symbol
 
 logger = logging.getLogger("cache_service")
@@ -282,6 +283,62 @@ class CacheService:
             ).fetchone()
             return row is not None
 
+    @staticmethod
+    def _aggregate_ny_close_rows(
+        rows: List[Any], t_tf: str, t_sec: int
+    ) -> List[Dict[str, Any]]:
+        """Aggregate (timestamp, o, h, l, c, v, s) rows into NY-close target buckets (>= 4h)."""
+        buckets: Dict[int, List[Any]] = {}
+        for r in rows:
+            bts = ny_bucket_start_ms(int(r[0]), int(t_sec))
+            b = buckets.get(bts)
+            if b is None:
+                buckets[bts] = [int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]), int(r[6])]
+            else:
+                if float(r[2]) > b[2]:
+                    b[2] = float(r[2])
+                if float(r[3]) < b[3]:
+                    b[3] = float(r[3])
+                b[4] = float(r[4])
+                b[5] = float(b[5]) + float(r[5])
+                b[6] = int(r[6])
+        return [
+            {
+                "timestamp": k,
+                "open": v[1],
+                "high": v[2],
+                "low": v[3],
+                "close": v[4],
+                "volume": round(v[5], 2),
+                "spread": int(v[6]),
+            }
+            for k, v in sorted(buckets.items())
+        ]
+
+    def _insert_bucket_rows(self, symbol: str, t_tf: str, rows: List[Dict[str, Any]]) -> None:
+        # callers must already hold self._lock
+        self.conn.executemany(
+                """
+                INSERT OR REPLACE INTO ohlcv_candles
+                    (symbol, timeframe, timestamp, open, high, low, close, volume, spread)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        symbol,
+                        t_tf,
+                        int(r["timestamp"]),
+                        float(r["open"]),
+                        float(r["high"]),
+                        float(r["low"]),
+                        float(r["close"]),
+                        float(r["volume"]),
+                        int(r["spread"]),
+                    )
+                    for r in rows
+                ],
+            )
+
     def resample_between_tfs(self, symbol: str, src_tf: str, target_tf: str) -> int:
         s_tf = normalize_tf_code(src_tf) or src_tf
         t_tf = normalize_tf_code(target_tf) or target_tf
@@ -289,6 +346,29 @@ class CacheService:
         t_sec = parse_tf_seconds(t_tf)
         if not s_sec or not t_sec or t_sec <= s_sec:
             return 0
+        if t_sec >= 14400:
+            # H4/D1/W1 follow the NY-close session rule (17:00 New York, US DST aware)
+            with self._lock:
+                rows = self.conn.execute(
+                    """
+                    SELECT timestamp, open, high, low, close, volume, spread
+                    FROM ohlcv_candles
+                    WHERE symbol = ? AND timeframe = ?
+                    ORDER BY timestamp
+                    """,
+                    (symbol, s_tf),
+                ).fetchall()
+                aggregated = self._aggregate_ny_close_rows(rows, t_tf, t_sec)
+                self.conn.execute(
+                    "DELETE FROM ohlcv_candles WHERE symbol = ? AND timeframe = ?",
+                    (symbol, t_tf),
+                )
+                self._insert_bucket_rows(symbol, t_tf, aggregated)
+                cnt_row = self.conn.execute(
+                    "SELECT COUNT(*) FROM ohlcv_candles WHERE symbol = ? AND timeframe = ?",
+                    (symbol, t_tf),
+                ).fetchone()
+                return int(cnt_row[0]) if cnt_row else 0
         bucket_ms = int(t_sec) * 1000
         with self._lock:
             self.conn.execute(
@@ -930,6 +1010,32 @@ class CacheService:
         if target_sec <= 60 or end_ms < start_ms:
             return 0
         bucket_ms = int(target_sec) * 1000
+        if target_sec >= 14400:
+            # H4/D1/W1 follow the NY-close session rule (17:00 New York, US DST aware)
+            ladder = [("1m", 60), ("5m", 300), ("15m", 900), ("30m", 1800), ("1h", 3600), ("4h", 14400)]
+            inserted = 0
+            for f_tf, f_sec in ladder:
+                if f_sec >= target_sec:
+                    break
+                with self._lock:
+                    rows = self.conn.execute(
+                        """
+                        SELECT timestamp, open, high, low, close, volume, spread
+                        FROM ohlcv_candles
+                        WHERE symbol = ? AND timeframe = ? AND timestamp >= ? AND timestamp <= ?
+                        ORDER BY timestamp
+                        """,
+                        (symbol, f_tf, start_ms, end_ms + bucket_ms - 1),
+                    ).fetchall()
+                aggregated = [
+                    r
+                    for r in self._aggregate_ny_close_rows(rows, target_tf, target_sec)
+                    if start_ms <= r["timestamp"] <= end_ms
+                ]
+                if aggregated:
+                    self._insert_bucket_rows(symbol, target_tf, aggregated)
+                    inserted += len(aggregated)
+            return inserted
         ladder = [("1m", 60), ("5m", 300), ("15m", 900), ("30m", 1800), ("1h", 3600), ("4h", 14400)]
         for f_tf, f_sec in ladder:
             if f_sec >= target_sec:

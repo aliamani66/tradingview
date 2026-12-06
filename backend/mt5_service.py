@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from models import ModifyPositionRequest, PlaceOrderRequest
+from htf_boundary import ny_bucket_start_ms, broker_time_to_utc_ms
 
 try:
     import MetaTrader5 as mt5
@@ -298,13 +299,12 @@ def _select_base_tf_for_resampling(target_sec: int) -> Tuple[str, int]:
 def _resample_candles(
     base_candles: List[Dict[str, Any]], target_sec: int, digits: int
 ) -> List[Dict[str, Any]]:
-    """Aggregate base OHLCV candles into exact target_sec time buckets."""
+    """Aggregate base OHLCV candles into target_sec buckets (NY-close for >= 4h)."""
     if not base_candles:
         return []
-    bucket_ms = target_sec * 1000
     buckets: Dict[int, Dict[str, Any]] = {}
     for c in sorted(base_candles, key=lambda x: x["timestamp"]):
-        bts = (int(c["timestamp"]) // bucket_ms) * bucket_ms
+        bts = ny_bucket_start_ms(int(c["timestamp"]), target_sec)
         existing = buckets.get(bts)
         if existing is None:
             buckets[bts] = {
@@ -952,9 +952,12 @@ class MT5Service:
         if rates is None or len(rates) == 0:
             return []
         offset_ms = self._get_broker_utc_offset_sec() * 1000
+        now_ms = int(time.time() * 1000)
         candles: List[Dict[str, Any]] = []
         for r in rates:
-            ts_ms = int(r["time"]) * 1000 - offset_ms
+            # NY-close DST correction: the fixed offset is probed "now"; broker server
+            # clocks that follow the NY session drift 1h across the US DST switch.
+            ts_ms = broker_time_to_utc_ms(int(r["time"]) * 1000, offset_ms, now_ms)
             vol = float(r["tick_volume"]) if "tick_volume" in r.dtype.names else 0.0
             spr = int(r["spread"]) if "spread" in r.dtype.names else 0
             candles.append(

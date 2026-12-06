@@ -1,4 +1,3 @@
-import { getTimeframeSeconds } from '../../types/chart';
 import {
   EdgeBreakLink,
   FLAGPRO_TF_SECONDS,
@@ -13,19 +12,18 @@ import { buildNodeIdentity, formatNodeName, resolveTradeDirection } from './node
 
 /**
  * Timeframes whose node-edge breaks can have a mouth (spec 6.4): both ticks on (`useAsIndepPivot` and
- * `showMouth`) and the chart timeframe not above them.
+ * `showMouth`). Independent of the chart timeframe so chart and backtest name nodes identically (P-07).
  */
-export function mouthParentTimeframes(settings: FlagProSettings, chartTf: string): FlagProTimeframe[] {
-  const chartSec = getTimeframeSeconds(chartTf);
+export function mouthParentTimeframes(settings: FlagProSettings): FlagProTimeframe[] {
   return TF_TOP_DOWN_ORDER.filter((tf) => {
     const cfg = settings.timeframes[tf];
-    return Boolean(cfg?.useAsIndepPivot && cfg.showMouth) && chartSec <= FLAGPRO_TF_SECONDS[tf];
+    return Boolean(cfg?.useAsIndepPivot && cfg.showMouth);
   });
 }
 
 /** Timeframes below the highest mouth parent, down to `1m` (empty when no timeframe has both mouth ticks). */
-export function getMouthCandidateTimeframes(settings: FlagProSettings, chartTf: string): FlagProTimeframe[] {
-  const parents = mouthParentTimeframes(settings, chartTf);
+export function getMouthCandidateTimeframes(settings: FlagProSettings): FlagProTimeframe[] {
+  const parents = mouthParentTimeframes(settings);
   if (parents.length === 0) return [];
   const maxSec = Math.max(...parents.map((tf) => FLAGPRO_TF_SECONDS[tf]));
   return TF_TOP_DOWN_ORDER.filter((tf) => FLAGPRO_TF_SECONDS[tf] < maxSec);
@@ -41,13 +39,12 @@ export function assignMouthLinks(params: {
   events: EdgeBreakEvent[];
   boxes: FlagBoxItem[];
   settings: FlagProSettings;
-  chartTf: string;
 }): FlagBoxItem[] {
-  const { events, boxes, settings, chartTf } = params;
+  const { events, boxes, settings } = params;
 
   for (const b of boxes) b.mouthLinks = undefined;
 
-  const parents = new Set(mouthParentTimeframes(settings, chartTf));
+  const parents = new Set(mouthParentTimeframes(settings));
   if (parents.size === 0 || events.length === 0) return [];
 
   const mouths: FlagBoxItem[] = [];

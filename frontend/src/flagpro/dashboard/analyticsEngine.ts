@@ -25,6 +25,8 @@ import {
   PartialExitConfig,
   resolveEffectiveRForExitModel,
   resolveExitPriceAndReason,
+  resolveSteppedVolumes,
+  SteppedVolumeSplit,
   TradeOutcome,
 } from '../engine/exitModelEvaluator';
 import { resolveTradeExecutionSpec, TradeExecutionSpec } from '../engine/zoneLock';
@@ -196,11 +198,30 @@ export function defaultPipValuePerStdLot(symbol: string): number {
 export const DEFAULT_STARTING_BALANCE = 200;
 export const DEFAULT_LOT_SIZE = 0.01;
 
+// Rollover nights between entry and exit: UTC-midnight crossings, weekend nights (Sat/Sun)
+// charge nothing, Wednesday→Thursday charges ×3. shortcut: broker-local rollover approximated
+// by UTC midnight (DST ignored); fine for XAUUSD night counting, upgrade if exact server time matters.
+const countSwapNights = (entryMs: number, exitMs: number): number => {
+  if (!(exitMs > entryMs)) return 0;
+  const dayMs = 86_400_000;
+  let midnight = entryMs - (entryMs % dayMs) + dayMs;
+  let nights = 0;
+  for (; midnight <= exitMs; midnight += dayMs) {
+    const dow = (Math.floor(midnight / dayMs) + 4) % 7; // 1970-01-01 = Thursday, 0 = Sunday
+    if (dow === 6 || dow === 0) continue;
+    nights += dow === 4 ? 3 : 1;
+  }
+  return nights;
+};
+
 export interface DashboardMoneyConfig {
   startingBalance: number; // default $200
   lotSize: number;         // default 0.01 lot
   pipValuePerStdLot: number; // default $10 per pip per 1.00 lot
   commissionPerLot: number;  // default $6 per 1.00 lot
+  /** Overnight swap charged per lot per rollover night; default 0 = off. Wednesday night ×3. */
+  swapBuyPerLotPerNight?: number;
+  swapSellPerLotPerNight?: number;
   exitModel: ExitStrategyModel;
   slModeOverride?: StopLossMode;
   minStopPips?: number;    // optional minimum allowed stop distance in pips (0/undefined = off)
@@ -505,6 +526,17 @@ export function computePortfolioSimulation(
   };
 
   const minStop = Math.max(0, cfg.minStopPips ?? 0);
+  // Volume-step split per partial exit model is (model, lot)-dependent only — cache outside the loop.
+  const steppedSplitsByModel = new Map<string, SteppedVolumeSplit | undefined>();
+  const steppedSplitFor = (model: string) => {
+    let split = steppedSplitsByModel.get(model);
+    if (!split) {
+      const pc = PARTIAL_EXIT_CONFIGS[model as ExitStrategyModel];
+      split = pc ? resolveSteppedVolumes(pc, lot) : undefined;
+      steppedSplitsByModel.set(model, split);
+    }
+    return split;
+  };
   const n = sorted.length;
   for (let i = 0; i < n; i++) {
     const s = sorted[i];
@@ -543,9 +575,34 @@ export function computePortfolioSimulation(
     );
     const riskMoney = safeRiskPips * pipVal * lot;
     const isTradeClosed = resolved.effectiveIsClosed;
-    const grossMoney = isTradeClosed ? resolved.effectiveR * riskMoney : 0;
+    // Volume-step rounding: per-fraction volume floors to the broker lot step; the remainder
+    // closes with the final fraction's exit price (see resolveSteppedVolumes).
+    const partialCfg = PARTIAL_EXIT_CONFIGS[activeExitModel];
+    let effR = resolved.effectiveR;
+    if (partialCfg && isTradeClosed && effR > 0) {
+      const split = steppedSplitFor(activeExitModel)!;
+      if (resolved.outcomeLabel.startsWith('Win_1:')) {
+        effR =
+          (split.tp1Vol * 1 + (split.runnerVol + split.remainderVol) * partialCfg.runnerR) / lot;
+      } else if (resolved.outcomeLabel === 'Win_Partial_BE') {
+        effR = split.tp1Vol / lot;
+      }
+    }
+    const grossMoney = isTradeClosed ? effR * riskMoney : 0;
     const tradeComm = isTradeClosed ? commPerTrade : 0;
-    const netMoney = isTradeClosed ? r2(grossMoney - tradeComm) : 0;
+    const effectiveExitTs =
+      isTradeClosed && resolved.effectiveExitTimeMs > 0 && resolved.effectiveExitTimeMs >= s.entryTimeMs
+        ? resolved.effectiveExitTimeMs
+        : isTradeClosed && s.exitTimeMs > 0 && s.exitTimeMs >= s.entryTimeMs
+        ? s.exitTimeMs
+        : 0;
+    const swapPerLotPerNight = (s.isBuy ? cfg.swapBuyPerLotPerNight : cfg.swapSellPerLotPerNight) || 0;
+    const tradeSwap =
+      isTradeClosed && swapPerLotPerNight > 0
+        ? countSwapNights(s.entryTimeMs, effectiveExitTs > 0 ? effectiveExitTs : s.entryTimeMs + 1) *
+          swapPerLotPerNight * lot
+        : 0;
+    const netMoney = isTradeClosed ? r2(grossMoney - tradeComm - tradeSwap) : 0;
     const curMaeMoney = Math.max(0, r2(resolved.maeR * riskMoney));
 
     openMaeSum += curMaeMoney;
@@ -555,19 +612,12 @@ export function computePortfolioSimulation(
     if (eDd > maxEquityDdMoney) maxEquityDdMoney = eDd;
     if (ePct > maxEquityDdPct) maxEquityDdPct = ePct;
 
-    const effectiveExitTs =
-      isTradeClosed && resolved.effectiveExitTimeMs > 0 && resolved.effectiveExitTimeMs >= s.entryTimeMs
-        ? resolved.effectiveExitTimeMs
-        : isTradeClosed && s.exitTimeMs > 0 && s.exitTimeMs >= s.entryTimeMs
-        ? s.exitTimeMs
-        : 0;
-
     if (isTradeClosed) {
       const exitTs = effectiveExitTs > 0 ? effectiveExitTs : s.entryTimeMs + 1;
       closeEvHeap.push(exitTs, netMoney, curMaeMoney, i);
     }
 
-    const outcome = classifyOutcome(netMoney, resolved.effectiveR);
+    const outcome = classifyOutcome(netMoney, effR);
     const isWin = isTradeClosed && outcome === 'win';
     if (isTradeClosed) {
       closedTrades++;
@@ -591,7 +641,7 @@ export function computePortfolioSimulation(
         breakevenTrades++;
       }
 
-      totalNetR += resolved.effectiveR;
+      totalNetR += effR;
       balance = r2(balance + netMoney);
       if (balance > hwm) hwm = balance;
     }
@@ -610,7 +660,7 @@ export function computePortfolioSimulation(
       const pointMaeR = r2(Math.max(0, resolved.maeR));
       const rawHitTP = modeRes ? modeRes.hitTP : s.hitTP ?? 0;
       const mfeR = r2(Math.max(0, modeRes?.mfeR ?? s.mfeR ?? tpLevelToR(rawHitTP)));
-      const resolvedR = isTradeClosed ? r2(resolved.effectiveR) : 0;
+      const resolvedR = isTradeClosed ? r2(effR) : 0;
       const { exitPrice: resolvedExitPrice, exitReason: resolvedExitReason } =
         resolveExitPriceAndReason({
           setup: s,
@@ -618,7 +668,7 @@ export function computePortfolioSimulation(
           exitModel: activeExitModel,
           effectiveSlPrice,
           isClosed: isTradeClosed,
-          rResult: resolved.effectiveR,
+          rResult: effR,
           hitTP: resolved.hitTP,
           outcomeLabel: resolved.outcomeLabel,
         });
@@ -907,12 +957,18 @@ export function buildScaleOutComparison(
   model: ExitStrategyModel;
   title: string;
   shortDesc: string;
+  infeasible: boolean;
   kpis: PortfolioKpis;
 }> {
+  const lot = Math.max(0.01, baseCfg.lotSize || DEFAULT_LOT_SIZE);
   return EXIT_STRATEGY_MODELS.map((m) => ({
     model: m.model,
     title: m.title,
     shortDesc: m.shortDesc,
+    // Model cannot execute at this lot: a fraction's volume floors to 0 at the broker lot step.
+    infeasible: PARTIAL_EXIT_CONFIGS[m.model]
+      ? resolveSteppedVolumes(PARTIAL_EXIT_CONFIGS[m.model]!, lot).flagged
+      : false,
     kpis: computePortfolioSimulation(setups, {
       ...baseCfg,
       exitModel: m.model,

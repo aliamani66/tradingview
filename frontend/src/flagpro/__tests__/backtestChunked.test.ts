@@ -113,6 +113,15 @@ describe('chunkedRunner', () => {
     expect(stitched[0].entryTimeMs).toBe(3000);
   });
 
+  it('K-04: equal entryTimeMs trades are tie-broken by codepoint nodeKey order (not locale)', () => {
+    const a = makeFakeTrade({ nodeKey: 'node_a', entryTimeMs: 5000 });
+    const b = makeFakeTrade({ nodeKey: 'node_B', entryTimeMs: 5000 });
+
+    const stitched = stitchClientTrades([[a, b]]);
+    // codepoint: 'B'(66) < 'a'(97); localeCompare would put 'a' first
+    expect(stitched.map((t) => t.nodeKey)).toEqual(['node_B', 'node_a']);
+  });
+
   it('K-01: a trade still open at a chunk border is kept and followed further; the last chunk fetches nothing more', async () => {
     const fromMs = Date.UTC(2026, 0, 1);
     const toMs = fromMs + 28 * DAY_MS;
@@ -327,7 +336,9 @@ describe('chunkedRunner', () => {
     expect(currentStatus).toBe('paused');
     expect(finalizedCalled).toBe(false);
 
-    // Resume from paused summary with a changed chunkDays (7d) -> finishes remaining 14d in 2 chunks
+    // K-03: resume only proceeds with the same chunkDays it was started with (14d)
+    // -> finishes the remaining 14d in 1 chunk. (Resuming with a different chunkDays
+    // now aborts; covered in backtestResumeCheck.test.ts.)
     const resumeSummary: StoredRunSummary = {
       id: spec.id,
       symbol: spec.symbol,
@@ -363,7 +374,7 @@ describe('chunkedRunner', () => {
 
     const doneRes = await runChunkedBacktest({
       spec,
-      engineSettings: { ...DEFAULT_ENGINE_SETTINGS, chunkDays: 7, interChunkCooldownMs: 0 },
+      engineSettings: { ...DEFAULT_ENGINE_SETTINGS, chunkDays: 14, interChunkCooldownMs: 0 },
       resumeFromRun: resumeSummary,
       signal: controller2.signal,
       getAbortReason: () => 'cancel',
@@ -374,7 +385,7 @@ describe('chunkedRunner', () => {
     });
 
     expect(doneRes.status).toBe('completed');
-    expect(resumedChunksFrom).toEqual([fromMs + 14 * DAY_MS, fromMs + 21 * DAY_MS]);
+    expect(resumedChunksFrom).toEqual([fromMs + 14 * DAY_MS]);
     expect(finalizedCalled).toBe(true);
   });
 });

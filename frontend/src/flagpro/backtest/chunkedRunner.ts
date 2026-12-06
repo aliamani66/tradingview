@@ -34,6 +34,30 @@ import { BacktestTrade } from './tradePass';
 
 const DAY_MS = 86_400_000;
 
+/**
+ * K-03: bump when backtest engine logic changes. A stored run whose engine version differs
+ * must never be resumed silently with new math.
+ */
+export const BACKTEST_ENGINE_VERSION = 1;
+
+// K-03: recursive sorted-key stringify so the fingerprint never depends on key order.
+function stableStringify(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`;
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/** K-03: stable fingerprint of the result-affecting settings, persisted with every run. */
+export function computeSettingsFingerprint(settings: unknown): string {
+  return stableStringify(settings);
+}
+
 export interface DateChunk {
   chunkIdx: number;
   fromMs: number;
@@ -126,7 +150,12 @@ export function stitchClientTrades(chunks: BacktestTrade[][]): BacktestTrade[] {
   const merged = [...byKey.values(), ...unkeyed];
   merged.sort((a, b) => {
     if (a.entryTimeMs !== b.entryTimeMs) return a.entryTimeMs - b.entryTimeMs;
-    return (a.nodeKey || a.id || '').localeCompare(b.nodeKey || b.id || '');
+    // K-04: codepoint order so JS matches Python's plain string `<` (localeCompare is locale-dependent)
+    return (a.nodeKey || a.id || '') < (b.nodeKey || b.id || '')
+      ? -1
+      : (a.nodeKey || a.id || '') > (b.nodeKey || b.id || '')
+        ? 1
+        : 0;
   });
   return merged;
 }
@@ -246,6 +275,38 @@ export async function runChunkedBacktest(params: {
     : effectiveSpec.fromMs;
 
   const baseChunksDone = isResume ? Math.max(0, resumeFromRun!.chunksDone ?? 0) : 0;
+
+  // K-03: a resumed run must only continue under the same engine version, settings and chunk
+  // length it was started with — anything else silently distorts the walk-forward results.
+  if (resumeFromRun) {
+    const meta = (resumeFromRun.meta || {}) as Record<string, unknown>;
+    const problems: string[] = [];
+    if (Number(meta.engineVersion ?? 0) !== BACKTEST_ENGINE_VERSION) {
+      problems.push(
+        `نسخهٔ موتور بک‌تست تغییر کرده (ذخیره‌شده: ${String(meta.engineVersion ?? 'نامشخص')}, فعلی: ${BACKTEST_ENGINE_VERSION})`,
+      );
+    }
+    const storedFp = typeof meta.settingsFingerprint === 'string' ? meta.settingsFingerprint : '';
+    if (!storedFp) {
+      problems.push('اثر انگشتی تنظیمات در اجرای ذخیره‌شده یافت نشد');
+    } else if (storedFp !== computeSettingsFingerprint(effectiveSpec.settings)) {
+      problems.push('تنظیمات فعلی با تنظیمات ذخیره‌شدهٔ اجرا همخوان نیست');
+    }
+    const storedChunkDays = Number(meta.chunkDays ?? resumeFromRun.chunkDays ?? 0);
+    if (!storedChunkDays) {
+      problems.push('طول تکهٔ ذخیره‌شده در اجرا یافت نشد');
+    } else if (storedChunkDays !== engineSettings.chunkDays) {
+      problems.push(
+        `طول تکه تغییر کرده (ذخیره‌شده: ${storedChunkDays} روز، فعلی: ${engineSettings.chunkDays} روز)`,
+      );
+    }
+    if (baseChunksDone > 0 && !meta.htfCarry) {
+      problems.push('تاریخچهٔ تایم بالای ذخیره‌شده (htfCarry) در اجرا یافت نشد');
+    }
+    if (problems.length > 0) {
+      throw new Error(`ادامهٔ اجرای ذخیره‌شده متوقف شد: ${problems.join(' | ')}`);
+    }
+  }
   const remainingSlices = splitDateChunks(
     startCursorMs,
     effectiveSpec.toMs,
@@ -293,6 +354,9 @@ export async function runChunkedBacktest(params: {
       chunksTotal,
       meta: {
         settings: effectiveSpec.settings,
+        engineVersion: BACKTEST_ENGINE_VERSION,
+        settingsFingerprint: computeSettingsFingerprint(effectiveSpec.settings),
+        chunkDays: engineSettings.chunkDays,
         warmupMs: effectiveSpec.warmupMs,
         runoffMs: effectiveSpec.runoffMs,
         pointSize: effectiveSpec.pointSize,

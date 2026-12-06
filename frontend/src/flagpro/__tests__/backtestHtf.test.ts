@@ -96,11 +96,11 @@ describe('buildHtfFromM1', () => {
     expect(buildHtfFromM1(m1, '1m', 'ny_close')).toBe(m1);
   });
 
-  it('epoch alignment equals resampleCandles', () => {
+  it('ny_close alignment equals chart resampleCandles', () => {
     const m1 = makeM1(Date.UTC(2024, 0, 8, 0), Date.UTC(2024, 0, 11, 0));
-    const built = buildHtfFromM1(m1, '4h', 'epoch');
+    const built = buildHtfFromM1(m1, '4h', 'ny_close');
     expect(built).toEqual(withoutSpread(resampleCandles(m1, '4h')));
-    expect(built.length).toBe(18);
+    expect(built.length).toBe(19); // partial first NY day + 3 full days of 6 slices
     for (const bar of built) expect('spread' in bar).toBe(false);
   });
 

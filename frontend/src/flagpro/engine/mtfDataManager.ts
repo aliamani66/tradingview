@@ -15,6 +15,7 @@ import {
   MtfHistoricalSegmentsMap,
   TF_TOP_DOWN_ORDER,
 } from '../types';
+import { bucketStartMs } from '../backtest/htfBuilder';
 import { getMouthCandidateTimeframes } from './mouthEngine';
 import {
   computeLiveProximityMetrics,
@@ -90,6 +91,14 @@ function getDefaultBarLimit(
   return baseLimit;
 }
 
+// NY-close bucket boundaries for 4h+ timeframes (parity with backend resample);
+// smaller timeframes stay on epoch buckets.
+function tfBucketStartMs(tsMs: number, tf: string): number {
+  const tfMs = getTimeframeSeconds(tf) * 1000;
+  if (!tfMs || tfMs < 4 * 3_600_000) return Math.floor(tsMs / tfMs) * tfMs;
+  return bucketStartMs(tsMs, tf as FlagProTimeframe, 'ny_close');
+}
+
 /**
  * Resamples lower-timeframe candles into higher-timeframe candles when API data isn't needed
  * or to synthesize live/replay forming bars without look-ahead bias.
@@ -105,7 +114,7 @@ export function resampleCandles(src: Candle[], targetTf: string): Candle[] {
 
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
-    const bucket = Math.floor(c.timestamp / tfMs) * tfMs;
+    const bucket = tfBucketStartMs(c.timestamp, targetTf);
     if (bucket !== curBucketStart || !cur) {
       if (cur) out.push(cur);
       curBucketStart = bucket;
@@ -147,7 +156,7 @@ export function mergeLiveTickIntoTfCandles(
 
   const tfMs = getTimeframeSeconds(tf) * 1000;
   const tickMs = liveTick.server_time_ms || Date.now();
-  const bucketMs = Math.floor(tickMs / tfMs) * tfMs;
+  const bucketMs = tfBucketStartMs(tickMs, tf);
   const last = candles[candles.length - 1];
 
   if (bucketMs === last.timestamp) {
@@ -350,7 +359,7 @@ export function getRequiredTimeframes(
   }
 
   // Mouth: a timeframe with `پیوت مستقل` + `دهانه` needs every lower timeframe down to `1m` to find its mouth
-  for (const tf of getMouthCandidateTimeframes(settings, chartTf)) needed.add(tf);
+  for (const tf of getMouthCandidateTimeframes(settings)) needed.add(tf);
 
   const chartSec = getTimeframeSeconds(chartTf);
   const anyCheckedIndepPivot = TF_TOP_DOWN_ORDER.some(
