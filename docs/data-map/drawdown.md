@@ -1,4 +1,4 @@
-# drawdown — افت سرمایه (دراودان)
+﻿# drawdown â€” Ø§ÙØª Ø³Ø±Ù…Ø§ÛŒÙ‡ (Ø¯Ø±Ø§ÙˆØ¯Ø§Ù†)
 
 - Meaning: Largest fall of the account from its running high-water mark, as money and as percent of that peak. FlagPro dashboard tracks two variants: balance drawdown on closed trades (`maxDdMoney`, `maxDdPct`) and floating equity drawdown that subtracts the open trades' MAE (`maxEquityDdMoney`, `maxEquityDdPct`); the risk class (analyzer profiles and node type zones alike) uses the floating one. Python backtest and journal use closed-trade balance only (`max_drawdown_money`, `max_drawdown_pct`).
 - Detect: `draw_?down|dd_?(money|pct)`
@@ -22,6 +22,8 @@ Three independent worlds; none shares code or values with another.
 | `frontend/src/components/TradingAnalyticsModal.tsx` | show | `max_drawdown_pct`, `max_drawdown_money` | Shows Max Drawdown card from the journal analytics KPIs; percent unrounded as sent, green when below 10. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computePortfolioSimulation`, `PortfolioKpis`, `EquityPoint`, `buildPatternKingsLeaderboard`, `maxDd` | Simulator: balance DD and floating-equity DD both from realised high-water mark, pct of that peak, max pct tracked independently of max money; Kings leaderboard keeps a separate money-only running peak per pattern. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use, carry | `searchStrategies`, `OptimizerProfile`, `sortCategoryProfiles`, `maxEquityDdMoney` | Filters candidates by `maxEquityDdCapPct`, computes return-to-DD ratio, flags wiped account at 100 percent, copies KPIs into the profile, passes `maxEquityDdPct` and `maxEquityDdMoney` to risk class and sorts categories by `maxEquityDdPct`. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `evaluateSliceFilter` | Reads `maxDdPct` from `computePortfolioSimulation` KPIs to summarize each validation OOS/baseline slice. |
+| `frontend/src/flagpro/dashboard/DashboardValidationTab.tsx` | show | `maxDdPct` | Shows max drawdown % in the OOS / baseline summary cards. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | show, use | `maxEquityDdPct`, `maxEquityDdCapPct`, `lowMaxEquityDdPct`, `lowMaxEquityDdMoney`, `medMaxEquityDdPct`, `medMaxEquityDdMoney`, `highMaxEquityDdPct`, `highMaxEquityDdMoney`, `EquityCurveCanvas` | Shows each profile's equity DD (`%` and `$`), edits 3-tier risk thresholds (`%` or `$` per tier) and the DD cap, and renders the curve with drawdown on. |
 | `frontend/src/flagpro/dashboard/DashboardEquityTab.tsx` | carry, show | `showDrawdown`, `onToggleShowDrawdown` | Checkbox that toggles the drawdown layer and passes the flag to the canvas. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `maxDdMoney`, `maxDdPct`, `maxEquityDdMoney`, `maxEquityDdPct` | Hero card: balance DD money, balance DD percent, equity DD whole-dollar money and equity DD percent. |

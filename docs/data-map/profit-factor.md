@@ -1,4 +1,4 @@
-# profit-factor — پروفیت فکتور
+﻿# profit-factor â€” Ù¾Ø±ÙˆÙÛŒØª ÙÚ©ØªÙˆØ±
 
 - Meaning: Gross profit divided by gross loss, rounded to 2 decimals. In the frontend gross profit sums netMoney of closed trades with netMoney >= 0 and gross loss sums the absolute netMoney of closed trades below 0 (commission included, so a stopped-at-entry trade adds to gross loss). When gross loss is 0 the value is 99.9 (frontend) or 99.99 (Python) if there is any profit, else 0.
 - Detect: `profit_?factor`
@@ -20,6 +20,8 @@ The FlagPro chart snapshot (`stats` in `types.ts`) has no profit factor.
 | `frontend/src/components/TradingAnalyticsModal.tsx` | show | `profit_factor` | Shows journal KPI profit factor; green at 1.2 or more. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, use, define | `computePortfolioSimulation`, `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns`, `buildChainAnalytics`, `PatternKingRow`, `PeriodBreakdownRow`, `profitFactor` | gp / gl with gp = netMoney >= 0, gl = abs(netMoney) < 0, 2 decimals, 99.9 if no loss; 4 compute sites; kings verdict uses pf thresholds 1.6, 1.15 and 0.8. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, use, define | `analyzeBacktestRun`, `searchStrategies`, `pfNorm`, `OptimizerProfile`, `sortCategoryProfiles`, `profitFactor` | gp / gl, 2 decimals, 99.9 if no loss, null when no trades in report rows; picks keep and drop recommendations by PF and scores strategies by it. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `selectSliceStrategy` | Keeps train zones with `profitFactor >= minTrainPf` as selected validation zones. |
+| `frontend/src/flagpro/dashboard/DashboardValidationTab.tsx` | show | `profitFactor`, `oosProfitFactor` | Shows OOS / baseline / per-fold / per-zone PF (2 decimals, `∞` when no loss). |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | show, use | `profitFactor`, `overallPf`, `whatIfRecommended` | Shows PF in reports, baseline vs filtered comparison, strategy table, and filters zones by PF at least 1.0 and hours below 0.75. |
 | `frontend/src/flagpro/dashboard/DashboardChainsTab.tsx` | show | `profitFactor` | Shows PF per chain row from buildChainAnalytics. |
 | `frontend/src/flagpro/dashboard/DashboardEquityTab.tsx` | show | `profitFactor`, `metricsSummary` | Shows PF saved inside each stored scenario summary. |

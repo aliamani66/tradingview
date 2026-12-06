@@ -18,6 +18,8 @@
 | File | Role | Where | Note |
 |---|---|---|---|
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use, show | `computePortfolioSimulation`, `resolveEffectiveRForExitModel`, `buildFourSlModeBattle`, `setupMatchesAnyAntiSlFilter`, `slModeOverride` | Reads slModes[mode] for R, risk and exit data; falls back to atr_buffer; builds the four-mode battle table. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `STOP_LOSS_MODES_ORDER`, `StopLossMode`, `resolveTradeExitMs` | In `smart_analyzer` mode resolves exit times across all 4 SL modes (max, or Infinity if any track is open) for leakage purging. |
+| `frontend/src/flagpro/dashboard/DashboardValidationTab.tsx` | use | `StopLossMode` | SL-mode selector for the fixed market; stored in `FixedMarketFilter.slMode`. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use, show | `extractTopStrategies`, `SL_MODE_LABELS_FA`, `OptimizerProfile` | Optimizer loops over every SL mode and carries the winning mode in each profile; has Persian labels. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, carry | `BacktestAnalyzerView`, `onChangeSlMode` | Applies the SL mode of a chosen optimizer profile to the dashboard. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show, carry | `DashboardHeaderKpis`, `slModeOverride`, `onChangeSlMode` | Select box for the dashboard SL mode. |
@@ -27,6 +29,8 @@
 | `frontend/src/flagpro/dashboard/dashboardTypes.ts` | define | `SL_BATTLE_COLORS` | Colour per SL mode for the battle charts. |
 | `frontend/src/flagpro/dashboard/dataSource.ts` | carry | `normalizeStoredTrade`, `slModes` | Keeps slModes of stored runs; undefined for old runs so the battle skips them. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry, use | `FlagProDashboardApp`, `slModeOverride`, `setSlModeOverride` | Holds the dashboard SL mode state (default atr_buffer), feeds money config, anti-SL filters, tables, inspect and push-to-chart. |
+| `frontend/src/flagpro/dashboard/reactionTable.ts` | use, compute | `buildReactionTable` | Reads the reaction from `slModes[slMode].hitTP >= 1` and the closed/open flag of the chosen `StopLossMode`. |
+| `frontend/src/flagpro/dashboard/DashboardReactionTab.tsx` | show | `SL_MODE_LABELS`, `DashboardReactionTab` | Renders the per-feature reaction tables and the 4-mode stop-type switch. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `buildNodeTypeTable`, `slMode` | Reads hit TP and MFE of the chosen mode (default atr_buffer) for node-type rows and runs the zone drawdown simulation with it as `slModeOverride`. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | carry | `NodeTypeTableView`, `slMode` | Passes the chosen SL mode into buildNodeTypeTable. |
 | `frontend/src/flagpro/engine/exitModelEvaluator.ts` | use, compute | `resolveEffectiveRForExitModel`, `evaluateTradeWithExitModel`, `StopLossMode`, `slModes` | Reads `slModes[slMode]` for risk, SL price, hit TP, MAE, and exit outcomes. |

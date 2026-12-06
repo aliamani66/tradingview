@@ -1,6 +1,6 @@
-# zone-lock — قفل ناحیه
+﻿# zone-lock â€” Ù‚ÙÙ„ Ù†Ø§Ø­ÛŒÙ‡
 
-- Meaning: The zone lock (`ZoneLockSettings`) is a saved trade filter for the live chart: allowed timeframes, UTC entry hours, side, selected zone keys, grouping mode, plus `exitModel`, `appliedAtMs` and `sourceLabel` that are only stored and shown. When set, the chart lists only trades that match it. The separate top-level setting `zoneLockApplyMode` (M-06) decides what applying, changing or removing the lock does to trades that already entered: `'reset'` (default, «پاک کردن قبلی‌ها») clears them and the current lock decides every listed trade; `'keep'` («نگه داشتن قبلی‌ها») keeps them, and the lock in force when a trade was first recorded decides it, so the lock applies to new trades only.
+- Meaning: The zone lock (`ZoneLockSettings`) is a saved trade filter for the live chart: allowed timeframes, UTC entry hours, side, selected zone keys, grouping mode, plus `exitModel`, `appliedAtMs` and `sourceLabel` that are only stored and shown. When set, the chart lists only trades that match it. The separate top-level setting `zoneLockApplyMode` (M-06) decides what applying, changing or removing the lock does to trades that already entered: `'reset'` (default, Â«Ù¾Ø§Ú© Ú©Ø±Ø¯Ù† Ù‚Ø¨Ù„ÛŒâ€ŒÙ‡Ø§Â») clears them and the current lock decides every listed trade; `'keep'` (Â«Ù†Ú¯Ù‡ Ø¯Ø§Ø´ØªÙ† Ù‚Ø¨Ù„ÛŒâ€ŒÙ‡Ø§Â») keeps them, and the lock in force when a trade was first recorded decides it, so the lock applies to new trades only.
 - Detect: `zone_?lock`
 
 ## Flow
@@ -20,6 +20,7 @@
 | `frontend/src/flagpro/backtest/runSettings.ts` | compute | `buildBacktestSettings` | Sets zoneLock to null so the backtest sees every zone, and zoneLockApplyMode to 'reset'. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use | `computePortfolioSimulation`, `resolveTradeExecutionSpec`, `DashboardMoneyConfig`, `zoneFilter` | Evaluates each dashboard trade under its matching `zoneFilter` rule `slMode`/`exitModel` when `usePerRuleModels` is enabled. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use | `unifyBasketWithBestModels`, `tradeMatchesZoneFilter` | Merges multi-rule basket rules via `tradeMatchesZoneFilter` into one unified rule and picks the highest-profit `(slMode, exitModel)` pair. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `tradeMatchesZoneFilter`, `ZoneFilterFields` | Applies selected-zone plus TF/hour/side filters to test-slice trades. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | compute | `buildZoneLockFromSelection`, `onApplyToChart`, `handleApplyToChart` | Builds the unified ordered basket / zone lock from selected optimizer strategies and sends it to the chart. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `DashboardHeaderKpis`, `SL_MODE_SHORT_LABELS_FA` | Displays the active single-rule SL/Exit execution badge or multi-rule basket override status in the dashboard header bar. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show | `DashboardMonitoringTabs`, `SL_MODE_SHORT_LABELS_FA` | Displays matched rule, SL, and Exit pills and rule filters in the dashboard journal using shared zone-lock summary labels. |

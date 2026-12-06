@@ -1,4 +1,4 @@
-# optimizer — بررسی هوشمند / بهینه‌ساز
+﻿# optimizer â€” Ø¨Ø±Ø±Ø³ÛŒ Ù‡ÙˆØ´Ù…Ù†Ø¯ / Ø¨Ù‡ÛŒÙ†Ù‡â€ŒØ³Ø§Ø²
 
 - Meaning: The optimizer ("smart review") searches combinations of timeframes, sessions, stop-loss mode, exit model (the 9 scale-out models in `EXIT_STRATEGY_MODELS`), and zone sets (`sideIdx = 0 / 'ALL'` combined BUY+SELL only; per-direction BUY/SELL splits were removed) over the raw setups and returns ranked `OptimizerProfile` rows (net profit, win rate, drawdown, weekly stats, risk class, selected zone keys). `extractTopStrategies` returns one ranked list; `extractStrategyCategories` returns four lists (low, medium, high risk and top profit).
 - Detect: `optimizer_?profile|top_?strateg|strategy_?categor|analyze_?backtest_?run`
@@ -18,6 +18,7 @@
 | File | Role | Where | Note |
 |---|---|---|---|
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, define | `OptimizerProfile`, `searchStrategies`, `extractTopStrategies`, `extractStrategyCategories`, `StrategyCategories`, `STRATEGY_CATEGORY_ORDER`, `pickDefaultCategory`, `analyzeBacktestRun`, `TOP_STRATEGIES_QUOTAS` | Defines the profile shape, runs the two-stage search, ranks and groups results and builds the run report. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `extractStrategyCategories`, `pickDefaultCategory`, `loadAnalyzerRules` | `smart_analyzer` fold selection reuses optimizer categories on the train pool only, skipping `accountWiped` profiles. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, show | `extractStrategyCategories`, `analyzeBacktestRun`, `OptimizerProfile`, `StrategyCategoryId`, `STRATEGY_CATEGORY_LABELS_FA` | Runs the category search, shows the tabs and rows and applies the selected profile. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use | `extractStrategyCategories`, `pickDefaultCategory` | Auto-runs `extractStrategyCategories` with `analyzerMaxEqDdCapPct` and saved risk limits and applies the first non-wiped profile in `pickDefaultCategory`. |
 

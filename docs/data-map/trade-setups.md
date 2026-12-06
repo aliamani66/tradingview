@@ -20,6 +20,8 @@
 |---|---|---|---|
 | `frontend/src/flagpro/backtest/tradePass.ts` | compute, define | `BacktestTrade` | Builds one BacktestTrade per node interval from simulateSingleNodeTrade and adds node, dp and mouth fields. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define, use | `EvaluatedMoneyTrade`, `computePortfolioSimulation`, `resolveEffectiveRForExitModel` | Wraps each setup into an EvaluatedMoneyTrade with effective R, risk money, net money and win flag. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `purgeTrainingSetups` | Splits `SimulatedTradeSetup` pools into train/test slices per validation fold, purging leaking/open boundary trades (entry/exit-time based only, no R math). |
+| `frontend/src/flagpro/dashboard/DashboardValidationTab.tsx` | use | `SimulatedTradeSetup` | Consumes the dashboard pool (`baseValidationPool`) for walk-forward and purged K-fold runs. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use, compute | `rawSetups`, `subSetups`, `extractTopStrategies`, `analyzeBacktestRun` | Reads setups to search strategies and builds per-candidate subSetups filtered by timeframe, session and zones. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, show | `rawSetups`, `EvaluatedMoneyTrade` | Takes the evaluated trades and raw setups as props and shows analyzer cards and strategy lists. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `activeSetupsCount` | Shows how many setups are active out of the raw pool. |
@@ -42,6 +44,7 @@
 | `frontend/src/flagpro/ui/FlagProSidebarPanel.tsx` | show | `renderTradeRow`, `SimulatedTradeSetup` | Renders each simulated trade row in the sidebar live-trades drawer and recent trades preview. |
 | `frontend/src/flagpro/ui/ZoneLockRulesCard.tsx` | use | `ZoneLockRulesCard`, `SimulatedTradeSetup` | Passes evaluated trades into `collectAvailableBoxChoices` for rule box picking. |
 | `frontend/src/flagpro/ui/zoneLockSummary.ts` | use | `collectAvailableBoxChoices`, `SimulatedTradeSetup` | Aggregates box counts from boxes and `SimulatedTradeSetup[]` for rule picking. |
+| `frontend/src/flagpro/dashboard/reactionTable.ts` | use, compute | `buildReactionTable` | Consumes `SimulatedTradeSetup[]` (closed setups, entryTimeMs, slModes) to build per-feature reaction rows. |
 
 ## Inconsistencies
 

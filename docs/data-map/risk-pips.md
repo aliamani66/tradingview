@@ -33,6 +33,7 @@ Manual trading (independent): `riskRewardOverlay.ts` (risk money from account si
 | `frontend/src/flagpro/types.ts` | define | `SingleSlModeOutcome`, `SimulatedTradeSetup` | Fields riskPips (and risk price) on the setup and on every SL mode outcome. |
 | `frontend/src/overlays/riskRewardOverlay.ts` | unrelated | — | Manual risk-reward drawing tool: riskMoney is account size x risk percent for order size, not the FlagPro stop distance. |
 | `backend/mt5_service.py` | unrelated | — | Live order sizing: risk_money = equity x risk percent used to compute lot volume, not the FlagPro stop distance. |
+| `frontend/src/flagpro/dashboard/reactionTable.ts` | use | `buildReactionTable` | Buckets setups into size classes by `riskPips` (<30/<80/<200/≥200) for the size feature. |
 
 ## Inconsistencies
 

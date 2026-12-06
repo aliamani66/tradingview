@@ -1,4 +1,4 @@
-# risk-class — دسته‌بندی ریسک (کم / متوسط / زیاد)
+﻿# risk-class â€” Ø¯Ø³ØªÙ‡â€ŒØ¨Ù†Ø¯ÛŒ Ø±ÛŒØ³Ú© (Ú©Ù… / Ù…ØªÙˆØ³Ø· / Ø²ÛŒØ§Ø¯)
 
 - Meaning: Risk class is `low`, `medium`, `high` or `null` for a strategy or a node type, decided by `classifyRisk` from win rate, floating drawdown (`%` via `maxDdPct` or `$` via `maxDdMoney` depending on each tier's `ddUnit`) and number of active weeks against three tiers of user limits (`RiskThresholds`: `low` defaults 60 / 5% / 3w, `medium` defaults 50 / 12% / 2w, `high` defaults 0 / 100% / 1w). Strategies/zones failing `high` limits get `null` (excluded from `high` tab and get no node badge, while still remaining in `topProfit`); a wiped account can never be `low` or `medium` and gets `high` only if it passes `high` limits.
 - Detect: `risk_?class|risk_?threshold`
@@ -16,6 +16,8 @@
 | File | Role | Where | Note |
 |---|---|---|---|
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, use | `classifyRisk`, `OptimizerProfile`, `searchStrategies`, `extractTopStrategies`, `extractStrategyCategories`, `loadAnalyzerRules`, `saveAnalyzerRules`, `LS_ANALYZER_RULES_KEY`, `AnalyzerRulesConfig` | Gates candidates by the limits (`extractTopStrategies` takes optional limits, default `DEFAULT_RISK_THRESHOLDS`), sets `riskClass` on each profile (passing both `%` and `$` drawdown), sorts profiles into risk tabs (excluding `null` from `high`, keeping in `topProfit`) and loads/saves the limits. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `RiskThresholds` | Passes owner risk thresholds into the node-type table and optimizer category search. |
+| `frontend/src/flagpro/dashboard/DashboardValidationTab.tsx` | carry | `RiskThresholds` | Carries owner risk thresholds into the validation-lab run params. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | compute, show | `riskThresholds`, `saveRiskThresholds`, `commitRiskDraft`, `switchRiskDdUnit`, `RISK_CLASS_LABELS_FA` | Edits and saves the limits for all 3 tiers (`low`/`medium`/`high`) with `%`/`$` unit toggle, tells the dashboard through `onRiskThresholdsChange`, reruns the search and shows the class label when non-null. |
 | `frontend/src/flagpro/dashboard/DashboardKingsTab.tsx` | carry | `riskThresholds` | Passes the limits down to the node type table. |
 | `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry, use | `riskThresholds`, `nodeTypeRows` | Holds the limits as state (loaded from storage once, updated when the analyzer view saves them), passes them to the auto-apply search, the node type table and the kings tab. |

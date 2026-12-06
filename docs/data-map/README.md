@@ -55,6 +55,7 @@ cd frontend; npx vitest run src/flagpro/__tests__/dataMap.test.js
 | [risk-class](risk-class.md) | low / medium / high risk classes |
 | [zone-lock](zone-lock.md) | zone lock |
 | [optimizer](optimizer.md) | smart analyzer / optimizer |
+| [reaction-rate](reaction-rate.md) | احتمال واکنش گره — reach +1R before the stop, per feature |
 
 ## Format of a topic file
 

@@ -22,6 +22,7 @@ Manual-trading backtest world (Python, independent): `backend/backtest_service.p
 |---|---|---|---|
 | `frontend/src/components/BacktestReportModal.tsx` | show, use | `BacktestReportModal`, `expectancy_r` | Shows Expectancy in R and uses expectancy_r above 0 together with profit factor for the profitable verdict. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define, use | `resolveEffectiveRForExitModel`, `classifyOutcome`, `computePortfolioSimulation`, `effectiveR`, `totalNetR` | Main R calculation per exit model; effectiveR is booked only when the trade is closed, then summed into netR groupings. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `resolveEffectiveRForExitModel`, `resolveTradeExitMs` | Uses the closed/open state and exit timestamp of the resolved R tracks (never the R value) to detect open trades during train/test purging. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, use | `extractTopStrategies`, `analyzeBacktestRun`, `slScaleAvgRArr`, `sumR` | Inline copy of the exit-model R rules for the optimizer, plus sumR per timeframe / hour / direction. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | show, use | `BacktestAnalyzerView`, `sumR` | Shows sumR per timeframe, hour and direction and flags bad hours by sumR. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `DashboardMonitoringTabs`, `effectiveR` | Journal column Result in R with sorting and win / loss colour. |

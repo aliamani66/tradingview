@@ -1,4 +1,4 @@
-# win-rate — وین‌ریت (درصد برد)
+﻿# win-rate â€” ÙˆÛŒÙ†â€ŒØ±ÛŒØª (Ø¯Ø±ØµØ¯ Ø¨Ø±Ø¯)
 
 - Meaning: Percentage of winning trades among decided trades, rounded to 1 decimal in the frontend. In the FlagPro dashboard it is wins / (wins + losses), where break-even (effectiveR == 0 or netMoney == 0) and open trades are excluded; the Python backend does the same (wins / (wins + losses), pnl == 0 is break-even and returned as `breakeven`).
 - Detect: `win_?rate`
@@ -19,6 +19,8 @@ Paper backtest report (world 4, independent): `compute_and_export_backtest` comp
 | `frontend/src/components/TradingAnalyticsModal.tsx` | show | `win_rate_pct`, `long_win_rate_pct`, `short_win_rate_pct`, `win_rate` | Shows journal KPI win rate, long/short split, and per-symbol and per-day rates from the backend. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computePortfolioSimulation`, `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns`, `buildChainAnalytics`, `PatternKingRow`, `PeriodBreakdownRow`, `winRate` | wins / (wins + losses) via classifyOutcome, break-even and open excluded, 1 decimal, 0 when none decided; 4 compute sites. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, use, define | `analyzeBacktestRun`, `searchStrategies`, `overallWinRate`, `winRateNorm`, `OptimizerProfile`, `sortCategoryProfiles` | wins / (wins + losses), break-even and open excluded, null when none decided; also scores and sorts strategies by it. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `evaluateSliceFilter` | Reports slice `winRate` from `computePortfolioSimulation` KPIs. |
+| `frontend/src/flagpro/dashboard/DashboardValidationTab.tsx` | show | `winRate`, `oosWinRate` | Shows OOS / baseline / per-fold / per-zone win rates (%). |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | show, use | `overallWinRate`, `winRate`, `lowMinWinRate`, `medMinWinRate` | Displays analyzer win rates and edits the risk-class win-rate thresholds. |
 | `frontend/src/flagpro/dashboard/DashboardChainsTab.tsx` | show | `winRate` | Shows win rate per chain row from buildChainAnalytics. |
 | `frontend/src/flagpro/dashboard/DashboardEquityTab.tsx` | show | `winRate`, `metricsSummary` | Shows the win rate saved inside each stored scenario summary. |

@@ -20,6 +20,8 @@
 | `frontend/src/flagpro/backtest/nodeTimeline.ts` | compute, carry | `signatureOf`, `NodeInterval`, `TimelineRecorder` | Uses box.nodeTypeKey or builds it with formatNodeName showRefTf true; it is part of the interval signature. |
 | `frontend/src/flagpro/backtest/tradePass.ts` | carry | `nodeTypeKey` | Copies the interval nodeTypeKey onto each backtest trade. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use | `nodeTypeKeyOf` | Groups evaluated trades into pattern buckets by the key. |
+| `frontend/src/flagpro/dashboard/validationLab.ts` | use | `NodeGroupingMode` | Stores the grouping mode (`exact` / `role_family` / `tf_role_family`) in the validation-lab config and fixed market filter. |
+| `frontend/src/flagpro/dashboard/DashboardValidationTab.tsx` | use | `NodeGroupingMode` | Grouping select feeding the validation-lab config and fixed market filter. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use | `nodeTypeKeyOf`, `nodeGroupKeyOf`, `analyzeBacktestRun` | Uses the key as the zone id in the optimizer and report; grouping defaults to tf_role_family. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, show | `nodeTypeKeyOf`, `nodeGroupKeyOf`, `grouping` | Lets the user pick zones by key or group key and counts zones. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `nodeName` | Shows and sorts the journal node column by nodeTypeKey. |
@@ -39,6 +41,7 @@
 | `frontend/src/flagpro/types.ts` | define | `FlagBoxItem`, `SimulatedTradeSetup` | Declares the optional nodeTypeKey on box and trade. |
 | `frontend/src/flagpro/ui/ZoneLockRulesCard.tsx` | use, show | `ZoneLockRulesCard`, `role_family`, `tf_role_family` | Selects exact vs `role_family` vs `tf_role_family` grouping when picking node keys in a rule. |
 | `frontend/src/flagpro/ui/zoneLockSummary.ts` | use | `collectAvailableBoxChoices`, `nodeGroupKeyOf`, `nodeTypeKeyOf`, `roleFamilyFromParts`, `nodeTypeKey` | Derives selectable zone group keys from boxes and setups for the sidebar rule editor. |
+| `frontend/src/flagpro/dashboard/reactionTable.ts` | use | `buildReactionTable` | Groups closed setups by `nodeTypeKey` to compute per-type reaction rates. |
 
 ## Inconsistencies
 
