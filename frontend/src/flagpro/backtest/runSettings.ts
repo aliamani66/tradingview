@@ -22,21 +22,45 @@ export interface BacktestRunSpec {
   settings: FlagProSettings; // already passed through buildBacktestSettings
 }
 
+export interface BuildBacktestSettingsOptions {
+  /** Backtest step / base timeframe: 300 = 5m+ mode (1m completely excluded). */
+  stepSec?: 60 | 300;
+  /** When true, preserve each timeframe's `showBoxes` toggle from `base` (respecting UI settings). */
+  respectTimeframeToggles?: boolean;
+}
+
 /**
- * Deep copy of `base` with every display/selection switch set so the walk sees all timeframes and roles.
- * Structural settings (zigzag, IP/mouth/origin source, role toggles, overlap, extension, SL, filters) are untouched.
- * The zone lock is live-chart only, so it is cleared here and the analyzer always sees every zone;
- * its apply mode is set back to the default for the same reason.
+ * Deep copy of `base` prepared for the deterministic backtest engine.
+ * Structural settings (zigzag, IP/mouth/origin source, overlap, extension, SL, filters) are preserved.
+ * By default turns every timeframe on; when `respectTimeframeToggles` is set, keeps UI timeframe checks
+ * and when `stepSec === 300`, completely disables `1m` (5m+ mode).
  */
-export function buildBacktestSettings(base: FlagProSettings): FlagProSettings {
+export function buildBacktestSettings(
+  base: FlagProSettings,
+  options?: BuildBacktestSettingsOptions,
+): FlagProSettings {
   const s = structuredClone(base);
+  const respectToggles = Boolean(options?.respectTimeframeToggles);
+  const isFiveMinMode =
+    options?.stepSec !== undefined ? options.stepSec === 300 : s.entryTimeframe === '5m';
+  s.entryTimeframe = isFiveMinMode ? '5m' : '1m';
   for (const tf of TF_TOP_DOWN_ORDER) {
     const cfg = s.timeframes[tf];
     if (!cfg) continue;
-    cfg.showBoxes = true;
+    if (!respectToggles) {
+      cfg.showBoxes = true;
+    }
+    if (isFiveMinMode && cfg.originIpSource === '1m') {
+      cfg.originIpSource = 'auto_htf';
+    }
     for (const role of Object.keys(cfg.visibleRoles) as (keyof typeof cfg.visibleRoles)[]) {
       cfg.visibleRoles[role] = true;
     }
+  }
+  if (isFiveMinMode && s.timeframes['1m']) {
+    s.timeframes['1m'].showBoxes = false;
+    s.timeframes['1m'].useAsIndepPivot = false;
+    s.timeframes['1m'].showMouth = false;
   }
   s.tradeMacroTFs = true;
   s.historyDaysBack = 0;

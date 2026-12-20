@@ -1,0 +1,18 @@
+import {vi,it,expect} from 'vitest'
+import {createElement} from 'react'
+import {renderToStaticMarkup} from 'react-dom/server'
+import {PatternLabWorkspace} from './src/flagpro/dashboard/patternLab/PatternLabWorkspace'
+import {buildSmallPatternLabFixture} from './src/flagpro/__tests__/fixtures/patternLab'
+const capture=vi.hoisted(()=>({} as any))
+vi.mock('./src/flagpro/dashboard/patternLab/RunPanel',()=>({RunPanel:(p:any)=>{capture.panel=p;return null}}))
+vi.mock('./src/flagpro/dashboard/patternLab/usePatternLab',()=>({usePatternLab:()=>({state:{},beginJob(){},completeJob(a:any,b:any,s:any){capture.snap=s}})}))
+it('audits selection when no model meets sample minimum',()=>{
+ const t=buildSmallPatternLabFixture().setups[0]
+ const ctx={runId:'probe',runName:'probe',symbol:'EURUSD',minTimeMs:t.entryTimeMs-86400000,maxTimeMs:t.entryTimeMs+86400000,isRunSource:true,lockboxEnabled:false,exposureStatus:'fresh' as const,devTrades:[t],moneyCfg:{startingBalance:1000,lotSize:0.06,sizingMode:'fixed_lot' as const,riskPerTradeUsd:10,pipValuePerStdLot:10,commissionPerLot:6,swapBuyPerLotPerNight:0,swapSellPerLotPerNight:0,minStopPips:0}}
+ renderToStaticMarkup(createElement(PatternLabWorkspace,{ctx}))
+ capture.panel.onStart()
+ const s=capture.snap
+ console.log(s.counts,s.selectedKeys,s.maxDdMoney)
+ expect(s.counts.plateauPassed).toBe(0)
+ expect(s.selectedKeys).toEqual([])
+})

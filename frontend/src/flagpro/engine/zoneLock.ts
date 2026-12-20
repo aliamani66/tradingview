@@ -1,3 +1,4 @@
+import {validPatternRisk} from './patternRisk';
 import {
   ExitStrategyModel,
   FLAGPRO_TF_LABELS,
@@ -16,12 +17,22 @@ import {
   nodeGroupKeyOf,
   nodeTypeKeyOf,
   roleFamilyFromParts,
+  utcHourOf,
 } from '../dashboard/nodeTypeTable';
-import { EXIT_STRATEGY_MODELS } from './exitModelEvaluator';
+import { EXIT_STRATEGY_MODELS, FIXED_EXIT_CONFIGS } from './exitModelEvaluator';
+import { resolveRoomRForSlMode } from './entryContextEngine';
+import { matchesSubChainMotif } from './subChainMotifEngine';
+import { toPatternFacts } from './patternFeatures';
+import { assertValidPatternRule, matchesPattern, type PatternRuleV1 } from './patternRule';
 
 const SIDES = ['ALL', 'BUY', 'SELL'];
 const GROUPINGS: NodeGroupingMode[] = ['exact', 'role_family', 'tf_role_family'];
-const VALID_EXIT_MODELS = new Set<string>(EXIT_STRATEGY_MODELS.map((m) => m.model));
+const VALID_EXIT_MODELS = new Set<string>([
+  ...EXIT_STRATEGY_MODELS.map((m) => m.model),
+  ...Object.keys(FIXED_EXIT_CONFIGS),
+]);
+const VALID_CORE_ROLES = new Set<string>(['Origin', 'DP', 'Swap', 'RS', 'LS', 'Mouth', 'Flag']);
+const VALID_ANCESTOR_ROLES = new Set<string>(['Origin', 'LS', 'DP', 'Swap', 'RS', 'Mouth']);
 const TF_TAG_TO_CANONICAL: Record<string, FlagProTimeframe> = Object.entries(
   FLAGPRO_TF_LABELS
 ).reduce<Record<string, FlagProTimeframe>>((acc, [tf, label]) => {
@@ -39,22 +50,67 @@ export interface TradeExecutionSpec {
 
 type FlatZoneFilter = Pick<
   ZoneFilterFields,
-  'allowedTfs' | 'allowedHours' | 'side' | 'selectedZoneKeys' | 'grouping'
->;
+  | 'allowedTfs'
+  | 'allowedHours'
+  | 'side'
+  | 'selectedZoneKeys'
+  | 'grouping'
+  | 'minRoomToWallR'
+  | 'trendFilter'
+  | 'requireLaunchedFromHtf'
+  | 'forbidSharpSpike'
+  /** قید ساختاری نسخه‌دار کشف‌شده در Pattern Lab (PL-40). */
+  | 'requiredMotif'
+  | 'patternRule'
+> & { slMode?: StopLossMode };
 
 function singleRuleMatchesTrade(
   setup: SimulatedTradeSetup,
-  filter: FlatZoneFilter
+  filter: FlatZoneFilter,
+  effectiveSlMode?: StopLossMode
 ): boolean {
-  if (!filter.allowedTfs.includes(setup.tfTag || 'M5')) return false;
+  // zone key first: it is the most selective check when many rules share the same market gates
+  if (filter.selectedZoneKeys.length > 0) {
+    if (
+      !filter.selectedZoneKeys.includes(nodeTypeKeyOf(setup)) &&
+      !filter.selectedZoneKeys.includes(nodeGroupKeyOf(setup, filter.grouping))
+    ) {
+      return false;
+    }
+  }
   if (filter.side === 'BUY' && !setup.isBuy) return false;
   if (filter.side === 'SELL' && setup.isBuy) return false;
-  const hr = new Date(setup.entryTimeMs).getUTCHours();
-  if (!filter.allowedHours.includes(hr)) return false;
-  if (filter.selectedZoneKeys.length > 0) {
-    const exactKey = nodeTypeKeyOf(setup);
-    const grpKey = nodeGroupKeyOf(setup, filter.grouping);
-    if (!filter.selectedZoneKeys.includes(exactKey) && !filter.selectedZoneKeys.includes(grpKey)) {
+  if (!filter.allowedTfs.includes(setup.tfTag || 'M5')) return false;
+  if (!filter.allowedHours.includes(utcHourOf(setup.entryTimeMs))) return false;
+  const hasMinRoom = typeof filter.minRoomToWallR === 'number' && filter.minRoomToWallR > 0;
+  const hasTrend = filter.trendFilter === 'aligned_only' || filter.trendFilter === 'no_counter';
+  const hasLaunch = filter.requireLaunchedFromHtf === true;
+  const hasSpike = filter.forbidSharpSpike === true;
+  if (hasMinRoom || hasTrend || hasLaunch || hasSpike) {
+    const ec = setup.entryContext;
+    if (!ec) return false;
+    if (hasMinRoom) {
+      const sl = effectiveSlMode ?? filter.slMode ?? 'atr_buffer';
+      const { roomR } = resolveRoomRForSlMode(setup, sl);
+      if (roomR !== null && roomR < filter.minRoomToWallR!) return false;
+    }
+    if (filter.trendFilter === 'aligned_only' && ec.trendAlignment !== 'aligned') return false;
+    if (filter.trendFilter === 'no_counter' && ec.trendAlignment === 'counter') return false;
+    if (hasLaunch && !ec.launchedFromHtfTf) return false;
+    if (hasSpike && ec.approachSpeed === 'sharp_spike') return false;
+  }
+  if (filter.requiredMotif && !matchesSubChainMotif(setup, filter.requiredMotif)) {
+    return false;
+  }
+  if (filter.patternRule !== undefined) {
+    try {
+      assertValidPatternRule(filter.patternRule);
+      const facts = toPatternFacts(setup, { decisionTimeMs: setup.entryTimeMs, symbol: '' });
+      const res = matchesPattern(filter.patternRule, facts, {
+        slMode: effectiveSlMode ?? filter.slMode ?? 'atr_buffer',
+      });
+      if (res.status !== 'match') return false;
+    } catch {
       return false;
     }
   }
@@ -85,6 +141,140 @@ function singleRuleMatchesBox(
       return false;
     }
   }
+  if (filter.requiredMotif && !matchesSubChainMotif(box, filter.requiredMotif)) {
+    return false;
+  }
+  return true;
+}
+
+interface CompiledRuleEntry {
+  rule: ZoneFilterRule;
+  hoursMask: number;
+  tfSet: Set<string>;
+  zoneKeySet: Set<string> | null;
+}
+
+interface CompiledRuleIndex {
+  len: number;
+  entries: CompiledRuleEntry[];
+  byKey: Map<string, number[]>;
+  wildcardIndices: number[];
+  hasRoleFamily: boolean;
+  hasTfRoleFamily: boolean;
+}
+
+const compiledRuleIndexCache = new WeakMap<readonly ZoneFilterRule[], CompiledRuleIndex>();
+
+function buildHoursMask(hours: readonly number[]): number {
+  let mask = 0;
+  for (let i = 0; i < hours.length; i++) {
+    const h = hours[i];
+    if (h >= 0 && h < 24) mask |= 1 << h;
+  }
+  return mask;
+}
+
+function getCompiledRuleIndex(rules: readonly ZoneFilterRule[]): CompiledRuleIndex {
+  const cached = compiledRuleIndexCache.get(rules);
+  if (cached && cached.len === rules.length) return cached;
+
+  const entries: CompiledRuleEntry[] = new Array(rules.length);
+  const byKey = new Map<string, number[]>();
+  const wildcardIndices: number[] = [];
+  let hasRoleFamily = false;
+  let hasTfRoleFamily = false;
+
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i];
+    if (r.grouping === 'role_family') hasRoleFamily = true;
+    else if (r.grouping === 'tf_role_family') hasTfRoleFamily = true;
+
+    entries[i] = {
+      rule: r,
+      hoursMask: buildHoursMask(r.allowedHours),
+      tfSet: new Set(r.allowedTfs),
+      zoneKeySet: r.selectedZoneKeys.length > 0 ? new Set(r.selectedZoneKeys) : null,
+    };
+
+    if (r.selectedZoneKeys.length === 0) {
+      wildcardIndices.push(i);
+    } else {
+      for (let k = 0; k < r.selectedZoneKeys.length; k++) {
+        const zk = r.selectedZoneKeys[k];
+        let bucket = byKey.get(zk);
+        if (!bucket) {
+          bucket = [];
+          byKey.set(zk, bucket);
+        }
+        if (bucket[bucket.length - 1] !== i) bucket.push(i);
+      }
+    }
+  }
+
+  const compiled: CompiledRuleIndex = {
+    len: rules.length,
+    entries,
+    byKey,
+    wildcardIndices,
+    hasRoleFamily,
+    hasTfRoleFamily,
+  };
+  compiledRuleIndexCache.set(rules, compiled);
+  return compiled;
+}
+
+function compiledEntryMatchesTrade(
+  setup: SimulatedTradeSetup,
+  entry: CompiledRuleEntry,
+  effectiveSlMode?: StopLossMode,
+  zoneKeyAlreadyVerified = false
+): boolean {
+  const filter = entry.rule;
+  if (!zoneKeyAlreadyVerified && entry.zoneKeySet) {
+    if (
+      !entry.zoneKeySet.has(nodeTypeKeyOf(setup)) &&
+      !entry.zoneKeySet.has(nodeGroupKeyOf(setup, filter.grouping))
+    ) {
+      return false;
+    }
+  }
+  if (filter.side === 'BUY' && !setup.isBuy) return false;
+  if (filter.side === 'SELL' && setup.isBuy) return false;
+  if (!entry.tfSet.has(setup.tfTag || 'M5')) return false;
+  if ((entry.hoursMask & (1 << utcHourOf(setup.entryTimeMs))) === 0) return false;
+
+  const hasMinRoom = typeof filter.minRoomToWallR === 'number' && filter.minRoomToWallR > 0;
+  const hasTrend = filter.trendFilter === 'aligned_only' || filter.trendFilter === 'no_counter';
+  const hasLaunch = filter.requireLaunchedFromHtf === true;
+  const hasSpike = filter.forbidSharpSpike === true;
+  if (hasMinRoom || hasTrend || hasLaunch || hasSpike) {
+    const ec = setup.entryContext;
+    if (!ec) return false;
+    if (hasMinRoom) {
+      const sl = effectiveSlMode ?? filter.slMode ?? 'atr_buffer';
+      const { roomR } = resolveRoomRForSlMode(setup, sl);
+      if (roomR !== null && roomR < filter.minRoomToWallR!) return false;
+    }
+    if (filter.trendFilter === 'aligned_only' && ec.trendAlignment !== 'aligned') return false;
+    if (filter.trendFilter === 'no_counter' && ec.trendAlignment === 'counter') return false;
+    if (hasLaunch && !ec.launchedFromHtfTf) return false;
+    if (hasSpike && ec.approachSpeed === 'sharp_spike') return false;
+  }
+  if (filter.requiredMotif && !matchesSubChainMotif(setup, filter.requiredMotif)) {
+    return false;
+  }
+  if (filter.patternRule !== undefined) {
+    try {
+      assertValidPatternRule(filter.patternRule);
+      const facts = toPatternFacts(setup, { decisionTimeMs: setup.entryTimeMs, symbol: '' });
+      const res = matchesPattern(filter.patternRule, facts, {
+        slMode: effectiveSlMode ?? filter.slMode ?? 'atr_buffer',
+      });
+      if (res.status !== 'match') return false;
+    } catch {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -94,18 +284,77 @@ function singleRuleMatchesBox(
  */
 export function findMatchingZoneLockRule(
   setup: SimulatedTradeSetup,
-  filter: ZoneFilterFields | null | undefined
+  filter: ZoneFilterFields | null | undefined,
+  effectiveSlMode?: StopLossMode
 ): ZoneFilterRule | null {
   if (!filter) return null;
   if (filter.rules && filter.rules.length > 0) {
-    for (let i = 0; i < filter.rules.length; i++) {
-      if (singleRuleMatchesTrade(setup, filter.rules[i])) {
-        return filter.rules[i];
+    const rules = filter.rules;
+    if (rules.length < 6) {
+      for (let i = 0; i < rules.length; i++) {
+        if (singleRuleMatchesTrade(setup, rules[i], effectiveSlMode)) {
+          return rules[i];
+        }
+      }
+      return null;
+    }
+
+    const idx = getCompiledRuleIndex(rules);
+    const exactKey = nodeTypeKeyOf(setup);
+    const bExact = idx.byKey.get(exactKey);
+    const bRoleFam = idx.hasRoleFamily
+      ? idx.byKey.get(nodeGroupKeyOf(setup, 'role_family'))
+      : undefined;
+    const bTfRoleFam = idx.hasTfRoleFamily
+      ? idx.byKey.get(nodeGroupKeyOf(setup, 'tf_role_family'))
+      : undefined;
+    const bWild = idx.wildcardIndices.length > 0 ? idx.wildcardIndices : undefined;
+
+    // Fast common case: only exact-key rules exist and match at most one bucket
+    if (!bRoleFam && !bTfRoleFam && !bWild) {
+      if (!bExact) return null;
+      for (let k = 0; k < bExact.length; k++) {
+        const entry = idx.entries[bExact[k]];
+        if (compiledEntryMatchesTrade(setup, entry, effectiveSlMode, true)) {
+          return entry.rule;
+        }
+      }
+      return null;
+    }
+
+    // Merge up to 4 sorted index lists in strictly ascending rule order (First-Match-Wins)
+    let p0 = 0;
+    let p1 = 0;
+    let p2 = 0;
+    let p3 = 0;
+    const l0 = bExact ? bExact.length : 0;
+    const l1 = bRoleFam ? bRoleFam.length : 0;
+    const l2 = bTfRoleFam ? bTfRoleFam.length : 0;
+    const l3 = bWild ? bWild.length : 0;
+    let lastTested = -1;
+
+    while (p0 < l0 || p1 < l1 || p2 < l2 || p3 < l3) {
+      const v0 = p0 < l0 ? bExact![p0] : 0x7fffffff;
+      const v1 = p1 < l1 ? bRoleFam![p1] : 0x7fffffff;
+      const v2 = p2 < l2 ? bTfRoleFam![p2] : 0x7fffffff;
+      const v3 = p3 < l3 ? bWild![p3] : 0x7fffffff;
+      const minIdx = Math.min(v0, v1, v2, v3);
+      if (v0 === minIdx) p0++;
+      if (v1 === minIdx) p1++;
+      if (v2 === minIdx) p2++;
+      if (v3 === minIdx) p3++;
+      if (minIdx === lastTested) continue;
+      lastTested = minIdx;
+
+      const entry = idx.entries[minIdx];
+      // Note: if matched via bRoleFam/bTfRoleFam, verify entry.rule.grouping actually matches that key
+      if (compiledEntryMatchesTrade(setup, entry, effectiveSlMode, false)) {
+        return entry.rule;
       }
     }
     return null;
   }
-  if (!singleRuleMatchesTrade(setup, filter)) return null;
+  if (!singleRuleMatchesTrade(setup, filter, effectiveSlMode)) return null;
   const maybeLock = filter as Partial<ZoneLockSettings>;
   return {
     id: 'flat-rule',
@@ -116,6 +365,13 @@ export function findMatchingZoneLockRule(
     selectedZoneKeys: filter.selectedZoneKeys,
     grouping: filter.grouping,
     ...(maybeLock.exitModel ? { exitModel: maybeLock.exitModel } : {}),
+    ...(typeof filter.minRoomToWallR === 'number' && filter.minRoomToWallR > 0
+      ? { minRoomToWallR: filter.minRoomToWallR }
+      : {}),
+    ...(filter.trendFilter ? { trendFilter: filter.trendFilter } : {}),
+    ...(filter.patternRule ? {patternRule:filter.patternRule} : {}),
+    ...(filter.requireLaunchedFromHtf ? { requireLaunchedFromHtf: true } : {}),
+    ...(filter.forbidSharpSpike ? { forbidSharpSpike: true } : {}),
   };
 }
 
@@ -137,7 +393,11 @@ export function resolveTradeExecutionSpec(
       exitModel: fallbackExitModel,
     };
   }
-  const rule = findMatchingZoneLockRule(setup, filter);
+  const rule = findMatchingZoneLockRule(
+    setup,
+    filter,
+    overrideWithGlobals ? fallbackSlMode : undefined
+  );
   if (!rule) return null;
   const filterExitModel = (filter as Partial<ZoneLockSettings>).exitModel;
   return {
@@ -164,12 +424,40 @@ export function collectZoneLockRequiredTfs(
       if (canonical) out.add(canonical);
     }
   };
+  const addPatternTfs = (rule?: PatternRuleV1) => {
+    if (!rule) return;
+    addTfs(rule.refTfs ?? []);
+    if (rule.context?.tfTag) addTfs([rule.context.tfTag]);
+    for (const step of rule.ancestors ?? []) {
+      if (step.tfTag) addTfs([step.tfTag]);
+      addTfs(step.refTfs ?? []);
+    }
+    for (const parent of rule.nestedParents ?? []) addTfs([parent.tfTag]);
+  };
+  const addMotifTfs = (motif: ZoneFilterFields['requiredMotif']) => {
+    if (!motif) return;
+    if (motif.parentConstraints) {
+      for (const pc of motif.parentConstraints) {
+        const canonical = TF_TAG_TO_CANONICAL[pc.tfTag];
+        if (canonical) out.add(canonical);
+      }
+    }
+    for (const tag of [motif.anchorIpTfTag, motif.mouthParentTfTag, motif.dpParentTfTag]) {
+      if (!tag) continue;
+      const canonical = TF_TAG_TO_CANONICAL[tag];
+      if (canonical) out.add(canonical);
+    }
+  };
   if (filter.rules && filter.rules.length > 0) {
     for (let i = 0; i < filter.rules.length; i++) {
       addTfs(filter.rules[i].allowedTfs);
+      addMotifTfs(filter.rules[i].requiredMotif);
+      addPatternTfs(filter.rules[i].patternRule);
     }
   } else {
     addTfs(filter.allowedTfs);
+    addMotifTfs(filter.requiredMotif);
+    addPatternTfs(filter.patternRule);
   }
   return Array.from(out);
 }
@@ -219,6 +507,111 @@ export function tradesToInspectForBox(
   );
 }
 
+function sanitizeRequiredMotif(raw: unknown): ZoneFilterFields['requiredMotif'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const m = raw as Record<string, unknown>;
+  if (typeof m.id !== 'string' || !m.id || typeof m.labelFa !== 'string') return undefined;
+  const parentConstraints = Array.isArray(m.parentConstraints)
+    ? m.parentConstraints
+        .map((c) => {
+          if (!c || typeof c !== 'object') return null;
+          const obj = c as Record<string, unknown>;
+          if (typeof obj.tfTag !== 'string' || !obj.tfTag) return null;
+          return {
+            tfTag: obj.tfTag,
+            ...(typeof obj.aligned === 'boolean' ? { aligned: obj.aligned } : {}),
+            ...(typeof obj.roleContains === 'string' && obj.roleContains
+              ? { roleContains: obj.roleContains }
+              : {}),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+    : undefined;
+  return {
+    id: m.id,
+    labelFa: m.labelFa,
+    ...(typeof m.selfCoreRole === 'string' && VALID_CORE_ROLES.has(m.selfCoreRole)
+      ? { selfCoreRole: m.selfCoreRole as NonNullable<ZoneFilterFields['requiredMotif']>['selfCoreRole'] }
+      : {}),
+    ...(typeof m.ancestorRoleContains === 'string' && VALID_ANCESTOR_ROLES.has(m.ancestorRoleContains)
+      ? {
+          ancestorRoleContains: m.ancestorRoleContains as NonNullable<
+            ZoneFilterFields['requiredMotif']
+          >['ancestorRoleContains'],
+        }
+      : {}),
+    ...(parentConstraints && parentConstraints.length > 0 ? { parentConstraints } : {}),
+    ...(typeof m.anchorIpTfTag === 'string' && m.anchorIpTfTag
+      ? { anchorIpTfTag: m.anchorIpTfTag }
+      : {}),
+    ...(typeof m.exactSwapGen === 'number' && Number.isInteger(m.exactSwapGen)
+      ? { exactSwapGen: m.exactSwapGen }
+      : {}),
+    ...(typeof m.swapSourceRole === 'string' && m.swapSourceRole
+      ? { swapSourceRole: m.swapSourceRole }
+      : {}),
+    ...(typeof m.mouthParentTfTag === 'string' && m.mouthParentTfTag
+      ? { mouthParentTfTag: m.mouthParentTfTag }
+      : {}),
+    ...(typeof m.dpParentTfTag === 'string' && m.dpParentTfTag
+      ? { dpParentTfTag: m.dpParentTfTag }
+      : {}),
+  };
+}
+
+function sanitizeContextFilters(r: Record<string, unknown>): Pick<
+  ZoneFilterFields,
+  'minRoomToWallR' | 'trendFilter' | 'requireLaunchedFromHtf' | 'forbidSharpSpike' | 'requiredMotif'
+> {
+  const minRoomToWallR =
+    typeof r.minRoomToWallR === 'number' && Number.isFinite(r.minRoomToWallR) && r.minRoomToWallR > 0
+      ? Number(r.minRoomToWallR.toFixed(2))
+      : undefined;
+  const trendFilter =
+    r.trendFilter === 'any' || r.trendFilter === 'aligned_only' || r.trendFilter === 'no_counter'
+      ? r.trendFilter
+      : undefined;
+  const requireLaunchedFromHtf = r.requireLaunchedFromHtf === true ? true : undefined;
+  const forbidSharpSpike = r.forbidSharpSpike === true ? true : undefined;
+  const requiredMotif = sanitizeRequiredMotif(r.requiredMotif);
+  return {
+    ...(minRoomToWallR !== undefined ? { minRoomToWallR } : {}),
+    ...(trendFilter !== undefined ? { trendFilter } : {}),
+    ...(requireLaunchedFromHtf ? { requireLaunchedFromHtf } : {}),
+    ...(forbidSharpSpike ? { forbidSharpSpike } : {}),
+    ...(requiredMotif ? { requiredMotif } : {}),
+  };
+}
+
+function parsePatternRuleStrict(raw: unknown): { ok: true; value?: PatternRuleV1 } | { ok: false } {
+  if (raw === undefined) return { ok: true };
+  if (raw === null || typeof raw !== 'object') return { ok: false };
+  try {
+    const rule=raw as PatternRuleV1;
+    assertValidPatternRule(rule);
+    const validList=(list?:string[])=>list===undefined || (Array.isArray(list) && list.length>0 && list.every(x=>typeof x==='string' && x.trim()));
+    if(!validList(rule.nodeRoles)||!validList(rule.refTfs)||
+      (rule.exactNodeTypeKey!==undefined && (typeof rule.exactNodeTypeKey!=='string'||!rule.exactNodeTypeKey.trim()))||
+      [rule.minSwapGen,rule.exactSwapGen].some(n=>n!==undefined && (!Number.isInteger(n)||n<0))) return {ok:false};
+    if(rule.ancestors!==undefined && (!Array.isArray(rule.ancestors)||!rule.ancestors.length||
+      rule.ancestors.some(a=>!Number.isInteger(a.offset)||a.offset<1||!validList(a.roles)||!validList(a.refTfs)||
+        Object.keys(a).some(k=>!['offset','roles','refTfs','tfTag','minSwapGen','edgeFromChild'].includes(k))))) return {ok:false};
+    if(rule.nestedParents!==undefined && (!Array.isArray(rule.nestedParents)||!rule.nestedParents.length||
+      rule.nestedParents.some(p=>!p.tfTag||!validList(p.roles)||Object.keys(p).some(k=>!['tfTag','roles','aligned'].includes(k))))) return {ok:false};
+    const c=rule.context;
+    if(c!==undefined && (!c || typeof c!=='object' || Array.isArray(c) ||
+      (c.trend!==undefined && !['aligned_only','no_counter'].includes(c.trend))||
+      (c.side!==undefined && !['BUY','SELL'].includes(c.side))||
+      (c.minRoomR!==undefined && ![1.5,2,3].includes(c.minRoomR))||
+      (c.launchedFromHtf!==undefined && c.launchedFromHtf!==true)||
+      (c.noSpikeApproach!==undefined && c.noSpikeApproach!==true))) return {ok:false};
+    if(!Object.entries(rule).some(([k,v])=>k!=='version' && v!==undefined && (k!=='context'||Object.keys(c??{}).length))) return {ok:false};
+    return { ok: true, value: structuredClone(rule) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function normalizeZoneRule(raw: unknown): ZoneFilterRule | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -252,6 +645,9 @@ function normalizeZoneRule(raw: unknown): ZoneFilterRule | null {
     Array.isArray(r.profileKeys) && r.profileKeys.every(isStr)
       ? [...r.profileKeys]
       : undefined;
+  const parsedPatternRule = parsePatternRuleStrict(r.patternRule);
+  if (!parsedPatternRule.ok) return null;
+  if (r.patternRisk!==undefined && (!validPatternRisk(r.patternRisk)||!slMode||!exitModel||!parsedPatternRule.value)) return null;
 
   return {
     id: r.id,
@@ -264,6 +660,9 @@ function normalizeZoneRule(raw: unknown): ZoneFilterRule | null {
     ...(slMode ? { slMode } : {}),
     ...(exitModel ? { exitModel } : {}),
     ...(profileKeys ? { profileKeys } : {}),
+    ...(validPatternRisk(r.patternRisk)?{patternRisk:r.patternRisk}:{}),
+    ...(parsedPatternRule.value ? { patternRule: parsedPatternRule.value } : {}),
+    ...sanitizeContextFilters(r),
   };
 }
 
@@ -295,9 +694,28 @@ export function normalizeZoneLock(raw: unknown): ZoneLockSettings | null {
   ) {
     return null;
   }
-  const normalizedRules = Array.isArray(r.rules)
-    ? r.rules.map(normalizeZoneRule).filter((x): x is ZoneFilterRule => x !== null)
-    : [];
+  const topPatternRule = parsePatternRuleStrict(r.patternRule);
+  if (!topPatternRule.ok) return null;
+  let normalizedRules: ZoneFilterRule[] = [];
+  if (Array.isArray(r.rules)) {
+    for (const rawRule of r.rules) {
+      const nr = normalizeZoneRule(rawRule);
+      if (nr === null) {
+        // Never silently drop a corrupted rule containing patternRule (could widen basket to match-all!)
+        if (
+          rawRule &&
+          typeof rawRule === 'object' &&
+          ('patternRule' in rawRule || 'patternRisk' in rawRule)
+        ) {
+          return null;
+        }
+        continue;
+      }
+      normalizedRules.push(nr);
+    }
+  }
+  const policy=normalizedRules.find(rule=>rule.patternRisk)?.patternRisk;
+  if(policy && normalizedRules.some(rule=>JSON.stringify(rule.patternRisk)!==JSON.stringify(policy))) return null;
   return {
     allowedTfs: [...r.allowedTfs],
     allowedHours: [...r.allowedHours],
@@ -308,6 +726,8 @@ export function normalizeZoneLock(raw: unknown): ZoneLockSettings | null {
     appliedAtMs: r.appliedAtMs,
     ...(typeof r.sourceLabel === 'string' ? { sourceLabel: r.sourceLabel } : {}),
     ...(normalizedRules.length > 0 ? { rules: normalizedRules } : {}),
+    ...(topPatternRule.value ? { patternRule: topPatternRule.value } : {}),
+    ...sanitizeContextFilters(r),
   };
 }
 
@@ -333,6 +753,7 @@ export function buildZoneLockFromSelection(p: {
           allowedHours: [...r.allowedHours].sort((a, b) => a - b),
           selectedZoneKeys: [...r.selectedZoneKeys],
           ...(r.profileKeys ? { profileKeys: [...r.profileKeys] } : {}),
+          ...sanitizeContextFilters(r as unknown as Record<string, unknown>),
         }))
       : undefined;
   return {
@@ -343,7 +764,9 @@ export function buildZoneLockFromSelection(p: {
     grouping: filter.grouping,
     exitModel: p.exitModel,
     appliedAtMs: p.nowMs,
+    ...(filter.patternRule ? {patternRule:filter.patternRule} : {}),
     ...(p.sourceLabel ? { sourceLabel: p.sourceLabel } : {}),
     ...(rules ? { rules } : {}),
+    ...sanitizeContextFilters(filter as unknown as Record<string, unknown>),
   };
 }

@@ -32,6 +32,7 @@ import {
   BoxDisplayFilter,
   BoxExtensionMode,
   BoxRoleVisibility,
+  EntryExecutionTimeframe,
   ExitStrategyModel,
   FLAGPRO_TF_LABELS,
   FlagLineStyle,
@@ -790,12 +791,15 @@ export const FlagProSidebarPanel: React.FC = () => {
               const roles = row.visibleRoles || ALL_ROLES_VISIBLE;
               const isExpanded = Boolean(expandedTfs[tf]);
               const roleBadge = describeRolesBadge(roles);
+              const isM1Disabled = tf === '1m' && settings.entryTimeframe === '5m';
 
               return (
                 <div
                   key={tf}
                   className={`rounded-lg border transition-colors ${
-                    row.showBoxes
+                    isM1Disabled
+                      ? 'bg-[#121620] border-[#252e40] opacity-55'
+                      : row.showBoxes
                       ? 'bg-[#171d2b] border-[#2962ff]/55'
                       : row.useAsIndepPivot
                       ? 'bg-[#171d2b] border-[#ff9800]/50'
@@ -831,12 +835,14 @@ export const FlagProSidebarPanel: React.FC = () => {
                         <span
                           dir="ltr"
                           className={`px-1 rounded text-[8.5px] font-semibold truncate ${
-                            roleBadge === 'همه'
+                            isM1Disabled
+                              ? 'bg-[#2a2112] text-[#fbbf24]'
+                              : roleBadge === 'همه'
                               ? 'bg-[#0b0f17] text-slate-400'
                               : 'bg-[#f59e0b]/15 text-[#fbbf24]'
                           }`}
                         >
-                          {roleBadge}
+                          {isM1Disabled ? '۵m+' : roleBadge}
                         </span>
                       </button>
                     </div>
@@ -844,37 +850,41 @@ export const FlagProSidebarPanel: React.FC = () => {
                     <div className="col-span-2 flex justify-center">
                       <input
                         type="checkbox"
-                        checked={row.showBoxes}
+                        disabled={isM1Disabled}
+                        checked={isM1Disabled ? false : row.showBoxes}
                         onChange={(e) =>
                           updateTimeframe(tf, { showBoxes: e.target.checked })
                         }
-                        className="w-3.5 h-3.5 accent-[#2962ff] cursor-pointer"
+                        className="w-3.5 h-3.5 accent-[#2962ff] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       />
                     </div>
 
                     <div className="col-span-2 flex justify-center">
                       <input
                         type="checkbox"
-                        checked={row.useAsIndepPivot}
+                        disabled={isM1Disabled}
+                        checked={isM1Disabled ? false : row.useAsIndepPivot}
                         onChange={(e) =>
                           updateTimeframe(tf, {
                             useAsIndepPivot: e.target.checked,
                           })
                         }
-                        className="w-3.5 h-3.5 accent-[#ff9800] cursor-pointer"
+                        className="w-3.5 h-3.5 accent-[#ff9800] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       />
                     </div>
 
                     <div className="col-span-2 flex justify-center">
                       <input
                         type="checkbox"
-                        checked={row.showMouth && row.useAsIndepPivot}
-                        disabled={!row.useAsIndepPivot}
+                        disabled={isM1Disabled || !row.useAsIndepPivot}
+                        checked={!isM1Disabled && row.showMouth && row.useAsIndepPivot}
                         onChange={(e) =>
                           updateTimeframe(tf, { showMouth: e.target.checked })
                         }
                         title={
-                          row.useAsIndepPivot
+                          isM1Disabled
+                            ? 'در حالت ورود ۵ دقیقه، تایم ۱ دقیقه کاملاً غیرفعال است'
+                            : row.useAsIndepPivot
                             ? 'دهانه: گره تایم پایین‌تر که لبه شکسته‌شده این تایم را در لحظه شکست می‌پوشاند'
                             : 'برای فعال شدن دهانه، پیوت مستقل همین تایم‌فریم را روشن کنید'
                         }
@@ -1386,6 +1396,31 @@ export const FlagProSidebarPanel: React.FC = () => {
           isOpen={Boolean(openSec.trades_kings)}
           onToggle={() => toggleSec('trades_kings')}
         >
+              {/* Entry & Execution Timeframe Selector (1m vs 5m, parity with Deep Backtest) */}
+              <div className="rounded-lg bg-[#0f172a] border border-[#2962ff]/40 p-2 space-y-1">
+                <label className="flex items-center justify-between gap-2 text-[10.5px] font-bold text-[#93c5fd]">
+                  <span>تایم ورود و اجرا:</span>
+                  <select
+                    aria-label="تایم ورود و اجرا"
+                    value={settings.entryTimeframe === '5m' ? '5m' : '1m'}
+                    onChange={(e) =>
+                      updateSettings({
+                        entryTimeframe: e.target.value as EntryExecutionTimeframe,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-[10.5px] text-white font-bold outline-none cursor-pointer"
+                  >
+                    <option value="1m">۱ دقیقه (1m+)</option>
+                    <option value="5m">۵ دقیقه (5m+ بدون 1m)</option>
+                  </select>
+                </label>
+                {settings.entryTimeframe === '5m' && (
+                  <div className="text-[9.5px] text-[#7dd3fc] leading-snug">
+                    هم‌تراز با بک‌تست ۵m+: ساختار، ورود و SL/TP فقط روی کندل‌های ۵ دقیقه اجرا می‌شوند (۱ دقیقه غیرفعال).
+                  </div>
+                )}
+              </div>
+
               <label className="flex items-center justify-between cursor-pointer font-semibold text-white">
                 <span>رسم هم‌زمان کل معاملات روی چارت (خاموش = فقط با کلیک باکس)</span>
                 <input

@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><meta charset="utf-8"><title>آزمون محلی کشف الگو</title>
+<body><main id="lab" class="fp-dashboard p-4 h-screen overflow-auto"></main>
+<script type="module">
+if (location.search === '?workers') {
+  const el=document.querySelector('#lab');
+  el.dir='ltr';
+  import('/scripts/patternLabWorkers.ts').then(m=>m.measureWorkers(el)).catch(e=>el.innerText+=' '+String(e));
+} else import('/scripts/patternLabSmoke.tsx');
+</script></body></html>

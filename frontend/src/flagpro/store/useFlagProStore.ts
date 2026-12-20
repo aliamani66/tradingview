@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { BacktestTrade } from '../backtest/tradePass';
-import { EXIT_STRATEGY_MODELS } from '../engine/exitModelEvaluator';
+import { EXIT_STRATEGY_MODELS, FIXED_EXIT_CONFIGS } from '../engine/exitModelEvaluator';
 import { normalizeZoneLock, normalizeZoneLockApplyMode } from '../engine/zoneLock';
 import {
   LAST_APPLIED_CMD_TS_KEY,
@@ -10,6 +10,7 @@ import {
   ALL_ROLES_VISIBLE,
   BoxRoleVisibility,
   DEFAULT_FLAGPRO_SETTINGS,
+  EntryExecutionTimeframe,
   ExitStrategyModel,
   FLAG_LINE_STYLES_ORDER,
   FlagBoxItem,
@@ -18,13 +19,17 @@ import {
   FlagProSettings,
   FlagProTimeframe,
   SimulatedTradeSetup,
+  TF_TOP_DOWN_ORDER,
   TimeframeBoxSetting,
   ZigZagEngineConfig,
 } from '../types';
 
 export { LAST_APPLIED_CMD_TS_KEY };
 
-const VALID_EXIT_MODELS = new Set<string>(EXIT_STRATEGY_MODELS.map((m) => m.model));
+const VALID_EXIT_MODELS = new Set<string>([
+  ...EXIT_STRATEGY_MODELS.map((m) => m.model),
+  ...Object.keys(FIXED_EXIT_CONFIGS),
+]);
 const VALID_INDEP_MARKER_STYLES = new Set<string>(['triangle', 'stemmed', 'chevron', 'badge']);
 const VALID_INDEP_COLOR_MODES = new Set<string>(['side', 'tf']);
 const VALID_SETTING_KEYS = new Set<string>(Object.keys(DEFAULT_FLAGPRO_SETTINGS));
@@ -33,6 +38,37 @@ function normalizeExitModel(val: unknown, fallback: ExitStrategyModel): ExitStra
   return typeof val === 'string' && VALID_EXIT_MODELS.has(val)
     ? (val as ExitStrategyModel)
     : fallback;
+}
+
+function normalizeEntryTimeframe(val: unknown): EntryExecutionTimeframe {
+  return val === '5m' ? '5m' : '1m';
+}
+
+function enforceEntryTimeframeConstraints(s: FlagProSettings): FlagProSettings {
+  const entryTf = normalizeEntryTimeframe(s.entryTimeframe);
+  if (entryTf !== '5m') {
+    return s.entryTimeframe === '1m' ? s : { ...s, entryTimeframe: '1m' };
+  }
+  const nextTimeframes = { ...s.timeframes };
+  for (const tf of TF_TOP_DOWN_ORDER) {
+    const row = nextTimeframes[tf];
+    if (!row) continue;
+    if (tf === '1m') {
+      nextTimeframes[tf] = {
+        ...row,
+        showBoxes: false,
+        useAsIndepPivot: false,
+        showMouth: false,
+      };
+    } else if (row.originIpSource === '1m') {
+      nextTimeframes[tf] = { ...row, originIpSource: 'auto_htf' };
+    }
+  }
+  return {
+    ...s,
+    entryTimeframe: '5m',
+    timeframes: nextTimeframes,
+  };
 }
 
 function sanitizeExternalSettingsPatch(
@@ -132,9 +168,10 @@ export function mergeLoadedSettings(raw: any): FlagProSettings {
       base[key] = raw[key];
     }
   }
-  return {
+  return enforceEntryTimeframeConstraints({
     ...DEFAULT_FLAGPRO_SETTINGS,
     ...(base as Partial<FlagProSettings>),
+    entryTimeframe: normalizeEntryTimeframe(raw.entryTimeframe),
     exitModel: normalizeExitModel(raw.exitModel, DEFAULT_FLAGPRO_SETTINGS.exitModel),
     indepMarkerStyle: VALID_INDEP_MARKER_STYLES.has(raw.indepMarkerStyle)
       ? raw.indepMarkerStyle
@@ -149,7 +186,7 @@ export function mergeLoadedSettings(raw: any): FlagProSettings {
     timeframes: mergedTimeframes,
     zoneLock: normalizeZoneLock(raw.zoneLock),
     zoneLockApplyMode: normalizeZoneLockApplyMode(raw.zoneLockApplyMode),
-  };
+  });
 }
 
 export function loadStoredSettings(): FlagProSettings {
@@ -314,10 +351,10 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
   isComputingByPane: {},
 
   updateSettings: (patch) => {
-    const next: FlagProSettings = {
+    const next = enforceEntryTimeframeConstraints({
       ...get().settings,
       ...patch,
-    };
+    });
     persistSettings(next);
     advanceLastAppliedCmdTs();
     set((st) => ({
@@ -371,7 +408,7 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
 
   updateTimeframe: (tf, patch) => {
     const cur = get().settings;
-    const next: FlagProSettings = {
+    const next = enforceEntryTimeframeConstraints({
       ...cur,
       timeframes: {
         ...cur.timeframes,
@@ -381,7 +418,7 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
           tf,
         },
       },
-    };
+    });
     persistSettings(next);
     advanceLastAppliedCmdTs();
     set({ settings: next });

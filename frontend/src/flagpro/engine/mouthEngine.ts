@@ -21,12 +21,15 @@ export function mouthParentTimeframes(settings: FlagProSettings): FlagProTimefra
   });
 }
 
-/** Timeframes below the highest mouth parent, down to `1m` (empty when no timeframe has both mouth ticks). */
+/** Timeframes below the highest mouth parent, down to `1m` (excluding `1m` when `entryTimeframe === '5m'`). */
 export function getMouthCandidateTimeframes(settings: FlagProSettings): FlagProTimeframe[] {
   const parents = mouthParentTimeframes(settings);
   if (parents.length === 0) return [];
   const maxSec = Math.max(...parents.map((tf) => FLAGPRO_TF_SECONDS[tf]));
-  return TF_TOP_DOWN_ORDER.filter((tf) => FLAGPRO_TF_SECONDS[tf] < maxSec);
+  const isFiveMinEntry = settings.entryTimeframe === '5m';
+  return TF_TOP_DOWN_ORDER.filter(
+    (tf) => FLAGPRO_TF_SECONDS[tf] < maxSec && (!isFiveMinEntry || tf !== '1m')
+  );
 }
 
 /**
@@ -35,6 +38,155 @@ export function getMouthCandidateTimeframes(settings: FlagProSettings): FlagProT
  * edge price at the break time — finest timeframe first, then the formation closest to the break, then
  * the smallest box. At most one mouth per event. Returns the boxes that became a mouth.
  */
+interface MouthCandidate {
+  box: FlagBoxItem;
+  minT: number;
+  maxT: number;
+  height: number;
+  origIdx: number;
+}
+
+interface MouthBucket {
+  sec: number;
+  cands: MouthCandidate[];
+  blkMaxT: Float64Array;
+  blkMinBot: Float64Array;
+  blkMaxTop: Float64Array;
+}
+
+const MOUTH_BLK_SHIFT = 4;
+const MOUTH_BLK_SIZE = 1 << MOUTH_BLK_SHIFT; // 16
+
+function buildMouthBuckets(
+  boxes: FlagBoxItem[],
+  settings: FlagProSettings,
+  isFiveMinEntry: boolean
+): { bullBuckets: MouthBucket[]; bearBuckets: MouthBucket[] } {
+  const tfOrderFinestFirst = [...TF_TOP_DOWN_ORDER].reverse();
+  const tfIndexMap = new Map<FlagProTimeframe, number>();
+  for (let i = 0; i < tfOrderFinestFirst.length; i++) {
+    tfIndexMap.set(tfOrderFinestFirst[i], i);
+  }
+
+  const bullRaw: MouthCandidate[][] = tfOrderFinestFirst.map(() => []);
+  const bearRaw: MouthCandidate[][] = tfOrderFinestFirst.map(() => []);
+
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (isFiveMinEntry && b.tf === '1m') continue;
+    const effBull = resolveTradeDirection(b, settings);
+    if (b.isBullish !== effBull) continue;
+    const tfIdx = tfIndexMap.get(b.tf);
+    if (tfIdx === undefined) continue;
+
+    const sec = FLAGPRO_TF_SECONDS[b.tf];
+    const tol = 2 * sec * 1000;
+    const startMs = b.shapeStartMs ?? b.t1Ms;
+    const cand: MouthCandidate = {
+      box: b,
+      minT: startMs - tol,
+      maxT: b.confirmationTimeMs + tol,
+      height: b.top - b.bottom,
+      origIdx: i,
+    };
+    if (b.isBullish) bullRaw[tfIdx].push(cand);
+    else bearRaw[tfIdx].push(cand);
+  }
+
+  const packBuckets = (raw: MouthCandidate[][]): MouthBucket[] => {
+    const out: MouthBucket[] = [];
+    for (let t = 0; t < raw.length; t++) {
+      const cands = raw[t];
+      if (cands.length === 0) continue;
+      cands.sort((a, b) => a.minT - b.minT || a.origIdx - b.origIdx);
+      const nb = (cands.length + MOUTH_BLK_SIZE - 1) >>> MOUTH_BLK_SHIFT;
+      const blkMaxT = new Float64Array(nb);
+      const blkMinBot = new Float64Array(nb);
+      const blkMaxTop = new Float64Array(nb);
+      for (let b = 0; b < nb; b++) {
+        const s = b << MOUTH_BLK_SHIFT;
+        const e = Math.min(cands.length, s + MOUTH_BLK_SIZE);
+        let maxT = Number.NEGATIVE_INFINITY;
+        let minBot = Number.POSITIVE_INFINITY;
+        let maxTop = Number.NEGATIVE_INFINITY;
+        for (let k = s; k < e; k++) {
+          const c = cands[k];
+          if (c.maxT > maxT) maxT = c.maxT;
+          if (c.box.bottom < minBot) minBot = c.box.bottom;
+          if (c.box.top > maxTop) maxTop = c.box.top;
+        }
+        blkMaxT[b] = maxT;
+        blkMinBot[b] = minBot;
+        blkMaxTop[b] = maxTop;
+      }
+      out.push({
+        sec: FLAGPRO_TF_SECONDS[tfOrderFinestFirst[t]],
+        cands,
+        blkMaxT,
+        blkMinBot,
+        blkMaxTop,
+      });
+    }
+    return out;
+  };
+
+  return {
+    bullBuckets: packBuckets(bullRaw),
+    bearBuckets: packBuckets(bearRaw),
+  };
+}
+
+function findBestMouthCandidate(
+  buckets: MouthBucket[],
+  parentSec: number,
+  breakTimeMs: number,
+  edgePrice: number
+): MouthCandidate | null {
+  for (let bi = 0; bi < buckets.length; bi++) {
+    const bucket = buckets[bi];
+    if (bucket.sec >= parentSec) break;
+    const cands = bucket.cands;
+    const nb = bucket.blkMaxT.length;
+
+    let best: MouthCandidate | null = null;
+    let bestD = Number.POSITIVE_INFINITY;
+
+    for (let blk = 0; blk < nb; blk++) {
+      const s = blk << MOUTH_BLK_SHIFT;
+      if (cands[s].minT > breakTimeMs) break;
+      if (
+        bucket.blkMaxT[blk] < breakTimeMs ||
+        bucket.blkMinBot[blk] >= edgePrice ||
+        bucket.blkMaxTop[blk] <= edgePrice
+      ) {
+        continue;
+      }
+      const e = Math.min(cands.length, s + MOUTH_BLK_SIZE);
+      for (let k = s; k < e; k++) {
+        const cand = cands[k];
+        if (cand.minT > breakTimeMs) break;
+        if (cand.maxT < breakTimeMs) continue;
+        const b = cand.box;
+        if (!(b.bottom < edgePrice && edgePrice < b.top)) continue;
+
+        const dB = Math.abs(b.formationTimeMs - breakTimeMs);
+        if (
+          !best ||
+          dB < bestD ||
+          (dB === bestD &&
+            (cand.height < best.height ||
+              (cand.height === best.height && cand.origIdx < best.origIdx)))
+        ) {
+          best = cand;
+          bestD = dB;
+        }
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
 export function assignMouthLinks(params: {
   events: EdgeBreakEvent[];
   boxes: FlagBoxItem[];
@@ -45,48 +197,31 @@ export function assignMouthLinks(params: {
   for (const b of boxes) b.mouthLinks = undefined;
 
   const parents = new Set(mouthParentTimeframes(settings));
-  if (parents.size === 0 || events.length === 0) return [];
+  if (parents.size === 0 || events.length === 0 || boxes.length === 0) return [];
 
   const mouths: FlagBoxItem[] = [];
   const seen = new Set<string>();
+
+  const isFiveMinEntry = settings.entryTimeframe === '5m';
+  const { bullBuckets, bearBuckets } = buildMouthBuckets(
+    boxes,
+    settings,
+    isFiveMinEntry
+  );
 
   for (const ev of events) {
     if (!parents.has(ev.parentTf)) continue;
     const wantBull = ev.edge === 'top';
     if ((ev.breakDir === 'up') !== wantBull) continue;
-    const parentSec = FLAGPRO_TF_SECONDS[ev.parentTf];
 
-    let best: FlagBoxItem | null = null;
-    for (const b of boxes) {
-      const sec = FLAGPRO_TF_SECONDS[b.tf];
-      if (sec >= parentSec) continue;
-      if (b.isBullish !== wantBull || resolveTradeDirection(b, settings) !== wantBull) continue;
-      if (!(b.bottom < ev.edgePrice && ev.edgePrice < b.top)) continue;
-      // Two candles of the node's own timeframe: the break time is the bar-open time of the finest series
-      const tol = 2 * sec * 1000;
-      // `shapeStartMs`, not `t1Ms`: a left edge inherited from an absorbed earlier node does not make this
-      // node exist at the break
-      const startMs = b.shapeStartMs ?? b.t1Ms;
-      if (!(startMs - tol <= ev.breakTimeMs && ev.breakTimeMs <= b.confirmationTimeMs + tol)) continue;
-
-      if (!best) {
-        best = b;
-        continue;
-      }
-      const bestSec = FLAGPRO_TF_SECONDS[best.tf];
-      if (sec !== bestSec) {
-        if (sec < bestSec) best = b;
-        continue;
-      }
-      const dB = Math.abs(b.formationTimeMs - ev.breakTimeMs);
-      const dBest = Math.abs(best.formationTimeMs - ev.breakTimeMs);
-      if (dB !== dBest) {
-        if (dB < dBest) best = b;
-        continue;
-      }
-      if (b.top - b.bottom < best.top - best.bottom) best = b;
-    }
+    const best = findBestMouthCandidate(
+      wantBull ? bullBuckets : bearBuckets,
+      FLAGPRO_TF_SECONDS[ev.parentTf],
+      ev.breakTimeMs,
+      ev.edgePrice
+    );
     if (!best) continue;
+    const bestBox = best.box;
 
     const link: EdgeBreakLink = {
       parentBoxId: ev.parentBoxId,
@@ -97,14 +232,14 @@ export function assignMouthLinks(params: {
       breakDir: ev.breakDir,
       breakTimeMs: ev.breakTimeMs,
     };
-    const links = best.mouthLinks ?? [];
+    const links = bestBox.mouthLinks ?? [];
     links.push(link);
     // Highest parent timeframe first (the name reads `mouthLinks[0]`)
     links.sort((a, c) => FLAGPRO_TF_SECONDS[c.parentTf] - FLAGPRO_TF_SECONDS[a.parentTf]);
-    best.mouthLinks = links;
-    if (!seen.has(best.id)) {
-      seen.add(best.id);
-      mouths.push(best);
+    bestBox.mouthLinks = links;
+    if (!seen.has(bestBox.id)) {
+      seen.add(bestBox.id);
+      mouths.push(bestBox);
     }
   }
 

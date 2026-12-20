@@ -191,14 +191,26 @@ export function roleFamilyOf(setup: SimulatedTradeSetup): string {
   return roleFamilyFromParts(setup.identity?.roles, nodeTypeKeyOf(setup));
 }
 
+// Hot path (validation/zone-lock matching runs it millions of times): setups are immutable, so cache per object.
+const groupKeyCache = new WeakMap<SimulatedTradeSetup, { fam: string; tfFam: string }>();
+
 export function nodeGroupKeyOf(
   setup: SimulatedTradeSetup,
   mode: NodeGroupingMode
 ): string {
   if (mode === 'exact') return nodeTypeKeyOf(setup);
-  const fam = roleFamilyOf(setup);
-  if (mode === 'role_family') return fam;
-  return `${setup.tfTag} · ${fam}`;
+  let c = groupKeyCache.get(setup);
+  if (!c) {
+    const fam = roleFamilyOf(setup);
+    c = { fam, tfFam: `${setup.tfTag} · ${fam}` };
+    groupKeyCache.set(setup, c);
+  }
+  return mode === 'role_family' ? c.fam : c.tfFam;
+}
+
+/** UTC hour of a ms timestamp without allocating a Date (hot path). */
+export function utcHourOf(ms: number): number {
+  return ((Math.floor(ms / 3_600_000) % 24) + 24) % 24;
 }
 
 export function buildTimeframeSummary(

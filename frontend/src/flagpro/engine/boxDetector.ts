@@ -8,8 +8,14 @@ import {
   ZigZagPivot,
 } from '../types';
 import { extendBoxBackward, findBreakoutConfirmation } from './boxExtension';
+import {
+  CandleRangeIndex,
+  CandleRangeIndexCache,
+  getOrBuildRangeIndex,
+} from './candleRangeIndex';
 import { IndependentPivotRegistry } from './independentPivots';
 import { findBarIndexMs, resolveExactPivotOnCandles } from './pivotTimeMapper';
+import { stableBoxKey } from './nodeKey';
 
 /**
  * Frontier breakout recovery (live / replay right edge only).
@@ -22,6 +28,72 @@ import { findBarIndexMs, resolveExactPivotOnCandles } from './pivotTimeMapper';
  * Only `p1` = the last registered pivot and `p2` = the extreme of the still-unregistered tail are
  * considered, and the leg must still pass `isValidFlagLeg`.
  */
+const TF_NUM_IDX: Record<FlagProTimeframe, number> = {
+  '1W': 0,
+  '1D': 1,
+  '4h': 2,
+  '1h': 3,
+  '15m': 4,
+  '5m': 5,
+  '1m': 6,
+};
+const MIN25_MOD = 33_554_432; // 2^25 (~63.8 years of 1-minute timestamps)
+
+/** Exact 53-bit integer key for `(tf, tsA, tsB)` at 1-minute resolution — zero string allocation. */
+export function packTfMinutePairKey(tf: FlagProTimeframe, tsA: number, tsB: number): number {
+  const m1 = Math.floor(tsA / 60_000) & 0x1ffffff;
+  const m2 = Math.floor(tsB / 60_000) & 0x1ffffff;
+  return (TF_NUM_IDX[tf] * MIN25_MOD + m1) * MIN25_MOD + m2;
+}
+
+export interface LegGeometryCacheEntry {
+  useChartSeries: boolean;
+  p1Ts: number;
+  p1Price: number;
+  p1IsHigh: boolean;
+  p2Ts: number;
+  p2Price: number;
+  p2IsHigh: boolean;
+  backwardExt: boolean;
+  hasStopper: boolean;
+  outcome: 'invalid' | 'confirmed';
+  t1Ms: number;
+  t2Ms: number;
+  formationTimeMs: number;
+  confirmationTimeMs: number;
+  topPivotTimeMs: number;
+  bottomPivotTimeMs: number;
+  boxTop: number;
+  boxBottom: number;
+  isBullish: boolean;
+  numKey: number;
+  idPrefix: string;
+  boxNamePlain: string;
+  boxNamePreIp: string;
+  defaultDisplayLabel: string;
+  lastSwingIdx: number;
+  lastId: string;
+  keyNy?: string;
+  keyEpoch?: string;
+}
+
+export interface ExactPivotCacheEntry {
+  pivotPrice: number;
+  isHigh: boolean;
+  timestampMs: number;
+  exactPrice: number;
+}
+
+export interface DetectCacheMeta {
+  cacheable: boolean;
+  validUntilChartFirstTs: number;
+  maxSafeChartHigh: number;
+  minSafeChartLow: number;
+  maxSafeTfHigh: number;
+  minSafeTfLow: number;
+  touchesFormingTfTail: boolean;
+}
+
 function buildPivotsWithFrontierBreakoutRecovery(params: {
   pivots: ZigZagPivot[];
   tf: FlagProTimeframe;
@@ -31,8 +103,9 @@ function buildPivotsWithFrontierBreakoutRecovery(params: {
   ipRegistry: IndependentPivotRegistry;
   pointSize: number;
   swingBars: number;
+  cacheMeta?: DetectCacheMeta;
 }): ZigZagPivot[] {
-  const { pivots, tf, tfCandles, chartCandles, canMapToChart, ipRegistry, pointSize, swingBars } = params;
+  const { pivots, tf, tfCandles, chartCandles, canMapToChart, ipRegistry, pointSize, swingBars, cacheMeta } = params;
   const confirmed = pivots.filter((p) => p.confirmed);
   const n = tfCandles.length;
   if (confirmed.length < 2 || n < 3) return pivots;
@@ -42,14 +115,27 @@ function buildPivotsWithFrontierBreakoutRecovery(params: {
   if (last.barIndex >= n - 1) return pivots;
 
   const tfSec = FLAGPRO_TF_SECONDS[tf];
-  const fine =
-    canMapToChart && last.timestampMs >= chartCandles[0].timestamp - tfSec * 1000
-      ? chartCandles
-      : tfCandles;
+  const tfMs = tfSec * 1000;
+  const useChart = canMapToChart && last.timestampMs >= chartCandles[0].timestamp - tfMs;
+  const fine = useChart ? chartCandles : tfCandles;
+  if (cacheMeta && useChart && chartCandles.length > 0) {
+    const c0 = chartCandles[0].timestamp;
+    cacheMeta.validUntilChartFirstTs = Math.min(
+      cacheMeta.validUntilChartFirstTs,
+      last.timestampMs <= c0 ? c0 + 1 : last.timestampMs
+    );
+  }
+  if (cacheMeta && !useChart) {
+    cacheMeta.touchesFormingTfTail = true;
+  }
 
   const exactP1 = resolveExactPivotOnCandles(last.timestampMs, tf, last.price, last.isHigh, fine, pointSize);
   const fromIdx = exactP1.barIndex >= 0 ? exactP1.barIndex : findBarIndexMs(fine, exactP1.timestampMs);
-  if (fromIdx < 0 || fromIdx >= fine.length - 2) return pivots;
+  if (fromIdx < 0) return pivots;
+  if (fromIdx >= fine.length - 2) {
+    if (cacheMeta) cacheMeta.cacheable = false;
+    return pivots;
+  }
 
   // p1 Low  -> bounce to the highest high -> a later candle breaks below p1 (bearish node)
   // p1 High -> pullback to the lowest low -> a later candle breaks above p1 (bullish node)
@@ -57,10 +143,12 @@ function buildPivotsWithFrontierBreakoutRecovery(params: {
   let extPrice = exactP1.exactPrice;
   let extIdx = -1;
   let broke = false;
+  let hitBreakCondition = false;
   for (let k = fromIdx + 1; k < fine.length; k++) {
     const c = fine[k];
     const breaksP1 = wantHighP2 ? c.low < exactP1.exactPrice : c.high > exactP1.exactPrice;
     if (breaksP1) {
+      hitBreakCondition = true;
       broke = extIdx >= 0;
       break;
     }
@@ -69,7 +157,16 @@ function buildPivotsWithFrontierBreakoutRecovery(params: {
       extIdx = k;
     }
   }
-  if (!broke) return pivots;
+  if (!broke) {
+    if (cacheMeta && !hitBreakCondition && useChart) {
+      if (wantHighP2) {
+        cacheMeta.minSafeChartLow = Math.max(cacheMeta.minSafeChartLow, exactP1.exactPrice);
+      } else {
+        cacheMeta.maxSafeChartHigh = Math.min(cacheMeta.maxSafeChartHigh, exactP1.exactPrice);
+      }
+    }
+    return pivots;
+  }
 
   const p2TfIdx = findBarIndexMs(tfCandles, fine[extIdx].timestamp);
   if (p2TfIdx <= last.barIndex) return pivots;
@@ -89,7 +186,11 @@ function buildPivotsWithFrontierBreakoutRecovery(params: {
 
   const lastIdx = pivots.lastIndexOf(last);
   const out = [...pivots.slice(0, lastIdx + 1).map((p) => ({ ...p })), probe[0]];
-  return isValidFlagLeg(out.length - 2, out) ? out : pivots;
+  if (isValidFlagLeg(out.length - 2, out)) {
+    if (cacheMeta) cacheMeta.cacheable = false;
+    return out;
+  }
+  return pivots;
 }
 
 /**
@@ -209,6 +310,10 @@ export function detectTimeframeFlagBoxes(params: {
   forceRegisterBoxEdgesAsIp?: boolean;
   /** Optional index into `historicalSegments[tf]` when scanning a deep historical swing leg */
   segmentIdx?: number;
+  rangeCache?: CandleRangeIndexCache;
+  cacheMeta?: DetectCacheMeta;
+  legCache?: Map<number, LegGeometryCacheEntry>;
+  exactPivotCache?: Map<number, ExactPivotCacheEntry>;
 }): FlagBoxItem[] {
   const {
     tf,
@@ -222,9 +327,16 @@ export function detectTimeframeFlagBoxes(params: {
     limitStartTimeMs,
     forceRegisterBoxEdgesAsIp = false,
     segmentIdx,
+    rangeCache,
+    cacheMeta,
+    legCache,
+    exactPivotCache,
   } = params;
 
   if (rawPivots.length < 2 || tfCandles.length < 3) return [];
+
+  const localCache: CandleRangeIndexCache =
+    rangeCache ?? new Map<Candle[], CandleRangeIndex>();
 
   const tfCfg = settings.timeframes[tf];
   if (!tfCfg) return [];
@@ -238,7 +350,11 @@ export function detectTimeframeFlagBoxes(params: {
   ipRegistry.applyHtfLocksToLowerTimeframePivots(rawPivots, tf, tfCandles);
 
   // Step 0b: At the live/replay right edge, immediately recover a Flag leg whose floor/ceiling has
-  // ALREADY broken without waiting for `swingBars` future HTF bars or the next leg to finish!
+  // ALREADY broken without waiting for right-hand confirmation bars or the next leg to finish!
+  const effectiveRightBars =
+    settings.zigzag.mode === 'tv_standard'
+      ? Math.max(1, Math.floor(Math.max(2, settings.zigzag.depth) / 2))
+      : settings.zigzag.swingBars;
   const pivots =
     segmentIdx === undefined
       ? buildPivotsWithFrontierBreakoutRecovery({
@@ -249,12 +365,31 @@ export function detectTimeframeFlagBoxes(params: {
           canMapToChart,
           ipRegistry,
           pointSize,
-          swingBars: settings.zigzag.swingBars,
+          swingBars: effectiveRightBars,
+          cacheMeta,
         })
       : rawPivots;
 
   const count = pivots.length;
   if (count < 2) return [];
+
+  if (cacheMeta && canMapToChart && chartCandles.length > 0) {
+    const c0 = chartCandles[0].timestamp;
+    const tfMsLocal = tfSec * 1000;
+    for (let i = 0; i < count; i++) {
+      if (!pivots[i].confirmed) continue;
+      const pts = pivots[i].timestampMs;
+      if (pts >= c0 - tfMsLocal) {
+        cacheMeta.validUntilChartFirstTs = Math.min(
+          cacheMeta.validUntilChartFirstTs,
+          pts <= c0 ? c0 + 1 : pts
+        );
+      }
+      if (pivots[i].barIndex >= tfCandles.length - 1) {
+        cacheMeta.touchesFormingTfTail = true;
+      }
+    }
+  }
 
   // Step 1: Identify candidate Flag legs & mark which pivots belong to boxes
   const isLegBox = new Array<boolean>(count).fill(false);
@@ -268,12 +403,68 @@ export function detectTimeframeFlagBoxes(params: {
     }
   }
 
-  const resolvePivotExact = (p: ZigZagPivot) => {
+  type ResolvedExact = { barIndex: number; timestampMs: number; exactPrice: number };
+  const exactOnChart: Array<ResolvedExact | undefined> = new Array(count);
+  const exactOnTf: Array<ResolvedExact | undefined> = new Array(count);
+  const tfMs = tfSec * 1000;
+  const chartIsSameSeries = canMapToChart && chartCandles === tfCandles;
+
+  const resolveExactForIdx = (idx: number, useChart: boolean): ResolvedExact => {
+    const p = pivots[idx];
+    if (!useChart || chartIsSameSeries) {
+      const hit = exactOnTf[idx];
+      if (hit) return hit;
+      let res: ResolvedExact;
+      const bi = p.barIndex;
+      if (
+        bi >= 0 &&
+        bi < tfCandles.length &&
+        tfCandles[bi].timestamp === p.timestampMs &&
+        (bi === 0 || tfCandles[bi - 1].timestamp < p.timestampMs) &&
+        (bi === tfCandles.length - 1 || tfCandles[bi + 1].timestamp >= p.timestampMs + tfMs)
+      ) {
+        const c = tfCandles[bi];
+        res = {
+          barIndex: bi,
+          timestampMs: c.timestamp,
+          exactPrice: p.isHigh ? c.high : c.low,
+        };
+      } else {
+        res = resolveExactPivotOnCandles(
+          p.timestampMs,
+          tf,
+          p.price,
+          p.isHigh,
+          tfCandles,
+          pointSize
+        );
+      }
+      exactOnTf[idx] = res;
+      if (chartIsSameSeries) exactOnChart[idx] = res;
+      return res;
+    }
+
+    const hit = exactOnChart[idx];
+    if (hit) return hit;
     if (
-      canMapToChart &&
-      p.timestampMs >= chartCandles[0].timestamp - tfSec * 1000
+      exactPivotCache &&
+      chartCandles.length > 0 &&
+      p.timestampMs >= chartCandles[0].timestamp &&
+      p.timestampMs + tfMs <= chartCandles[chartCandles.length - 1].timestamp
     ) {
-      return resolveExactPivotOnCandles(
+      const pKey = packTfMinutePairKey(tf, p.timestampMs, p.isHigh ? 60_000 : 0);
+      const cHit = exactPivotCache.get(pKey);
+      if (cHit && cHit.pivotPrice === p.price && cHit.isHigh === p.isHigh) {
+        // barIndex is resolved lazily (-1 triggers findBarIndexMs only if Step 3 misses legCache)
+        const fastRes: ResolvedExact = {
+          barIndex: -1,
+          timestampMs: cHit.timestampMs,
+          exactPrice: cHit.exactPrice,
+        };
+        exactOnChart[idx] = fastRes;
+        return fastRes;
+      }
+      const res = resolveExactPivotOnCandles(
         p.timestampMs,
         tf,
         p.price,
@@ -281,15 +472,25 @@ export function detectTimeframeFlagBoxes(params: {
         chartCandles,
         pointSize
       );
+      exactPivotCache.set(pKey, {
+        pivotPrice: p.price,
+        isHigh: p.isHigh,
+        timestampMs: res.timestampMs,
+        exactPrice: res.exactPrice,
+      });
+      exactOnChart[idx] = res;
+      return res;
     }
-    return resolveExactPivotOnCandles(
+    const res = resolveExactPivotOnCandles(
       p.timestampMs,
       tf,
       p.price,
       p.isHigh,
-      tfCandles,
+      chartCandles,
       pointSize
     );
+    exactOnChart[idx] = res;
+    return res;
   };
 
   // Step 2: Identify Pre-IP (`LS`) boxes leading into Independent Pivots on this timeframe
@@ -297,6 +498,7 @@ export function detectTimeframeFlagBoxes(params: {
   const targetIPIsHighArr = new Array<boolean>(count).fill(false);
   const targetIPTimeArr = new Array<number>(count).fill(0);
   const targetIPPriceArr = new Array<number>(count).fill(0);
+  const chartMinMatchTs = canMapToChart ? chartCandles[0].timestamp - tfMs : Number.POSITIVE_INFINITY;
 
   for (let p = 0; p < count; p++) {
     if (!pivots[p].confirmed) continue;
@@ -312,7 +514,7 @@ export function detectTimeframeFlagBoxes(params: {
       }
     }
 
-    const exactIP = resolvePivotExact(pivots[p]);
+    const exactIP = resolveExactForIdx(p, canMapToChart && pivots[p].timestampMs >= chartMinMatchTs);
 
     if (prevBoxLegIdx >= 0 && !isPreIPBox[prevBoxLegIdx]) {
       isPreIPBox[prevBoxLegIdx] = true;
@@ -337,6 +539,10 @@ export function detectTimeframeFlagBoxes(params: {
   // Step 3: Validate breakout confirmation, extend backward, and build confirmed FlagBoxItems
   const tfTag = FLAGPRO_TF_LABELS[tf];
   const createdBoxes: FlagBoxItem[] = [];
+  const tfRangeIdx = getOrBuildRangeIndex(tfCandles, localCache);
+  const chartRangeIdx = canMapToChart
+    ? getOrBuildRangeIndex(chartCandles, localCache)
+    : tfRangeIdx;
 
   for (let i = 0; i < count - 1; i++) {
     if (!isLegBox[i]) continue;
@@ -357,109 +563,281 @@ export function detectTimeframeFlagBoxes(params: {
     // Choose reference candle array covering `[p1..live]` with finest available resolution
     const useChartSeries =
       canMapToChart &&
-      p1.timestampMs >= chartCandles[0].timestamp - tfSec * 1000;
+      p1.timestampMs >= chartMinMatchTs;
     const refCandles = useChartSeries ? chartCandles : tfCandles;
+    const refLen = refCandles.length;
+    const refFirstTs = refCandles[0].timestamp;
+    const refLastTs = refCandles[refLen - 1].timestamp;
 
-    const exact1 = resolveExactPivotOnCandles(
-      p1.timestampMs,
-      tf,
-      p1.price,
-      p1.isHigh,
-      refCandles,
-      pointSize
-    );
-    const exact2 = resolveExactPivotOnCandles(
-      p2.timestampMs,
-      tf,
-      p2.price,
-      p2.isHigh,
-      refCandles,
-      pointSize
-    );
+    const canUseLegCache =
+      legCache !== undefined &&
+      segmentIdx === undefined &&
+      p1.timestampMs >= refFirstTs &&
+      p2.timestampMs >= refFirstTs &&
+      (useChartSeries || (p1.barIndex < refLen - 1 && p2.barIndex < refLen - 1));
+    const legKey = canUseLegCache ? packTfMinutePairKey(tf, p1.timestampMs, p2.timestampMs) : 0;
 
-    const idx1 = exact1.barIndex >= 0 ? exact1.barIndex : findBarIndexMs(refCandles, exact1.timestampMs);
-    const idx2 = exact2.barIndex >= 0 ? exact2.barIndex : findBarIndexMs(refCandles, exact2.timestampMs);
-    if (idx1 < 0 || idx2 < 0) continue;
+    let t1Ms: number;
+    let t2Ms: number;
+    let formationTimeMs: number;
+    let confirmationTimeMs: number;
+    let topPivotTimeMs: number;
+    let bottomPivotTimeMs: number;
+    let boxTop: number;
+    let boxBottom: number;
+    let isBullish: boolean;
+    let hitEntry: LegGeometryCacheEntry | undefined;
 
-    const exactP1 = exact1.exactPrice;
-    const exactP2 = exact2.exactPrice;
-    const boxTop = Math.max(exactP1, exactP2);
-    const boxBottom = Math.min(exactP1, exactP2);
-    if (boxTop <= boxBottom) continue;
-
-    const topPivotTimeMs = p1.isHigh ? exact1.timestampMs : exact2.timestampMs;
-    const bottomPivotTimeMs = p1.isHigh ? exact2.timestampMs : exact1.timestampMs;
-
-    const idxStart = Math.min(idx1, idx2);
-    const idxEnd = Math.max(idx1, idx2);
-
-    // Backward Extension
-    const leftIdx = settings.backwardExtension
-      ? extendBoxBackward(refCandles, idxStart, boxTop, boxBottom)
-      : idxStart;
-
-    // Forward Breakout Confirmation
-    const breakout = findBreakoutConfirmation(refCandles, idxEnd, boxTop, boxBottom);
-
-    // Pending node (spec 6.1 rule 2): both ends registered, neither edge broken yet. On an
-    // independent-pivot source TF its edges are independent pivots from now on; no box yet.
-    // A leg broken on the wrong side registers nothing (the pipeline recomputes every run).
-    // A deep historical segment ends before "now", so its unbroken legs are not pending.
-    if (!breakout.brokeUp && !breakout.brokeDown) {
-      if ((tfCfg.useAsIndepPivot || forceRegisterBoxEdgesAsIp) && segmentIdx === undefined) {
-        ipRegistry.registerBoxEdgesAsIndependentPivots({
-          tf,
-          topPivotTimeMs,
-          topPrice: boxTop,
-          bottomPivotTimeMs,
-          bottomPrice: boxBottom,
-          pending: true,
-        });
+    const cachedLeg = canUseLegCache ? legCache!.get(legKey) : undefined;
+    if (
+      cachedLeg &&
+      cachedLeg.useChartSeries === useChartSeries &&
+      cachedLeg.p1Ts === p1.timestampMs &&
+      cachedLeg.p1Price === p1.price &&
+      cachedLeg.p1IsHigh === p1.isHigh &&
+      cachedLeg.p2Ts === p2.timestampMs &&
+      cachedLeg.p2Price === p2.price &&
+      cachedLeg.p2IsHigh === p2.isHigh &&
+      cachedLeg.backwardExt === settings.backwardExtension &&
+      (cachedLeg.outcome === 'invalid' ||
+        (cachedLeg.t2Ms <= refLastTs &&
+          (!settings.backwardExtension || (cachedLeg.hasStopper && refFirstTs <= cachedLeg.t1Ms))))
+    ) {
+      if (cachedLeg.outcome === 'invalid') {
+        continue;
       }
-      continue;
+      hitEntry = cachedLeg;
+      t1Ms = cachedLeg.t1Ms;
+      t2Ms = cachedLeg.t2Ms;
+      formationTimeMs = cachedLeg.formationTimeMs;
+      confirmationTimeMs = cachedLeg.confirmationTimeMs;
+      topPivotTimeMs = cachedLeg.topPivotTimeMs;
+      bottomPivotTimeMs = cachedLeg.bottomPivotTimeMs;
+      boxTop = cachedLeg.boxTop;
+      boxBottom = cachedLeg.boxBottom;
+      isBullish = cachedLeg.isBullish;
+      if (cacheMeta && useChartSeries && settings.backwardExtension) {
+        cacheMeta.validUntilChartFirstTs = Math.min(cacheMeta.validUntilChartFirstTs, t1Ms);
+      }
+    } else {
+      const refRangeIdx = useChartSeries ? chartRangeIdx : tfRangeIdx;
+
+      const exact1 = resolveExactForIdx(i, useChartSeries);
+      const exact2 = resolveExactForIdx(i + 1, useChartSeries);
+
+      const idx1 = exact1.barIndex >= 0 ? exact1.barIndex : findBarIndexMs(refCandles, exact1.timestampMs);
+      const idx2 = exact2.barIndex >= 0 ? exact2.barIndex : findBarIndexMs(refCandles, exact2.timestampMs);
+      if (idx1 < 0 || idx2 < 0) continue;
+
+      const exactP1 = exact1.exactPrice;
+      const exactP2 = exact2.exactPrice;
+      boxTop = Math.max(exactP1, exactP2);
+      boxBottom = Math.min(exactP1, exactP2);
+      if (boxTop <= boxBottom) continue;
+
+      topPivotTimeMs = p1.isHigh ? exact1.timestampMs : exact2.timestampMs;
+      bottomPivotTimeMs = p1.isHigh ? exact2.timestampMs : exact1.timestampMs;
+
+      const idxStart = Math.min(idx1, idx2);
+      const idxEnd = Math.max(idx1, idx2);
+
+      // Backward Extension
+      const leftIdx = settings.backwardExtension
+        ? extendBoxBackward(refCandles, idxStart, boxTop, boxBottom, refRangeIdx)
+        : idxStart;
+
+      // Forward Breakout Confirmation
+      const breakout = findBreakoutConfirmation(refCandles, idxEnd, boxTop, boxBottom, refRangeIdx);
+
+      // Pending node (spec 6.1 rule 2): both ends registered, neither edge broken yet. On an
+      // independent-pivot source TF its edges are independent pivots from now on; no box yet.
+      // A leg broken on the wrong side registers nothing (the pipeline recomputes every run).
+      // A deep historical segment ends before "now", so its unbroken legs are not pending.
+      if (!breakout.brokeUp && !breakout.brokeDown) {
+        if (cacheMeta) {
+          if (useChartSeries) {
+            cacheMeta.maxSafeChartHigh = Math.min(cacheMeta.maxSafeChartHigh, boxTop);
+            cacheMeta.minSafeChartLow = Math.max(cacheMeta.minSafeChartLow, boxBottom);
+            if (settings.backwardExtension) {
+              const c0 = chartCandles[0].timestamp;
+              cacheMeta.validUntilChartFirstTs = Math.min(
+                cacheMeta.validUntilChartFirstTs,
+                leftIdx <= 1 ? c0 + 1 : refCandles[leftIdx].timestamp
+              );
+            }
+          } else {
+            cacheMeta.maxSafeTfHigh = Math.min(cacheMeta.maxSafeTfHigh, boxTop);
+            cacheMeta.minSafeTfLow = Math.max(cacheMeta.minSafeTfLow, boxBottom);
+          }
+        }
+        if ((tfCfg.useAsIndepPivot || forceRegisterBoxEdgesAsIp) && segmentIdx === undefined) {
+          ipRegistry.registerBoxEdgesAsIndependentPivots({
+            tf,
+            topPivotTimeMs,
+            topPrice: boxTop,
+            bottomPivotTimeMs,
+            bottomPrice: boxBottom,
+            pending: true,
+          });
+        }
+        continue;
+      }
+
+      if (cacheMeta && !useChartSeries && breakout.confirmIdx >= tfCandles.length - 1) {
+        cacheMeta.touchesFormingTfTail = true;
+      }
+
+      // Fundamental RTM / FlagPro Confirmation Rule:
+      // Drop (High -> Low) MUST break above `boxTop` to confirm Bullish Flag.
+      // Rally (Low -> High) MUST break below `boxBottom` to confirm Bearish Flag.
+      let wrongSide = false;
+      if (p1.isHigh && !p2.isHigh) {
+        if (!breakout.brokeUp) wrongSide = true;
+      } else if (!p1.isHigh && p2.isHigh) {
+        if (!breakout.brokeDown) wrongSide = true;
+      } else if (!breakout.brokeUp && !breakout.brokeDown) {
+        wrongSide = true;
+      }
+      if (wrongSide) {
+        if (canUseLegCache && breakout.confirmIdx >= 0 && breakout.confirmIdx < refLen - 2) {
+          legCache!.set(legKey, {
+            useChartSeries,
+            p1Ts: p1.timestampMs,
+            p1Price: p1.price,
+            p1IsHigh: p1.isHigh,
+            p2Ts: p2.timestampMs,
+            p2Price: p2.price,
+            p2IsHigh: p2.isHigh,
+            backwardExt: settings.backwardExtension,
+            hasStopper: false,
+            outcome: 'invalid',
+            t1Ms: 0,
+            t2Ms: 0,
+            formationTimeMs: 0,
+            confirmationTimeMs: 0,
+            topPivotTimeMs: 0,
+            bottomPivotTimeMs: 0,
+            boxTop: 0,
+            boxBottom: 0,
+            isBullish: false,
+            numKey: 0,
+            idPrefix: '',
+            boxNamePlain: '',
+            boxNamePreIp: '',
+            defaultDisplayLabel: '',
+            lastSwingIdx: -1,
+            lastId: '',
+          });
+        }
+        continue;
+      }
+
+      if (cacheMeta) {
+        if (useChartSeries) {
+          if (breakout.confirmIdx >= chartCandles.length - 1 || idxEnd >= chartCandles.length - 1) {
+            cacheMeta.cacheable = false;
+          }
+          const c0 = chartCandles[0].timestamp;
+          if (settings.backwardExtension) {
+            cacheMeta.validUntilChartFirstTs = Math.min(
+              cacheMeta.validUntilChartFirstTs,
+              leftIdx <= 1 ? c0 + 1 : refCandles[leftIdx].timestamp
+            );
+          }
+        } else if (breakout.confirmIdx >= tfCandles.length - 2 || idxEnd >= tfCandles.length - 2) {
+          cacheMeta.touchesFormingTfTail = true;
+        }
+      }
+
+      let rightIdx = breakout.confirmIdx >= 0 ? breakout.confirmIdx : idxEnd;
+      if (rightIdx <= leftIdx && leftIdx < refLen - 1) {
+        rightIdx = leftIdx + 1;
+      }
+      if (rightIdx < refLen - 1) {
+        rightIdx += 1;
+      }
+
+      t1Ms = refCandles[leftIdx].timestamp;
+      t2Ms = refCandles[rightIdx].timestamp;
+      formationTimeMs = refCandles[idxEnd].timestamp;
+      confirmationTimeMs =
+        breakout.confirmIdx >= 0
+          ? refCandles[breakout.confirmIdx].timestamp
+          : formationTimeMs;
+
+      isBullish = breakout.brokeUp ? true : breakout.brokeDown ? false : !p1.isHigh && p2.isHigh;
+
+      if (
+        canUseLegCache &&
+        breakout.confirmIdx >= 0 &&
+        breakout.confirmIdx < refLen - 2 &&
+        rightIdx < refLen - 1
+      ) {
+        const bKey = `${Math.floor(p1.timestampMs / 1000)}_${Math.floor(p2.timestampMs / 1000)}`;
+        const bType = p1.isHigh ? 'B' : 'R';
+        const idPref = `${tf}_${bKey}_`;
+        const entryObj: LegGeometryCacheEntry = {
+          useChartSeries,
+          p1Ts: p1.timestampMs,
+          p1Price: p1.price,
+          p1IsHigh: p1.isHigh,
+          p2Ts: p2.timestampMs,
+          p2Price: p2.price,
+          p2IsHigh: p2.isHigh,
+          backwardExt: settings.backwardExtension,
+          hasStopper: leftIdx > 0,
+          outcome: 'confirmed',
+          t1Ms,
+          t2Ms,
+          formationTimeMs,
+          confirmationTimeMs,
+          topPivotTimeMs,
+          bottomPivotTimeMs,
+          boxTop,
+          boxBottom,
+          isBullish,
+          numKey: packTfMinutePairKey(tf, topPivotTimeMs, bottomPivotTimeMs),
+          idPrefix: idPref,
+          boxNamePlain: `FLAGPRO_BOX_${tfTag}_${bType}_${bKey}`,
+          boxNamePreIp: `FLAGPRO_BOX_${tfTag}_PREIP_${bType}_${bKey}`,
+          defaultDisplayLabel: `${tfTag} ${isBullish ? '▲' : '▼'} Flag`,
+          lastSwingIdx: i,
+          lastId: `${idPref}${i}`,
+        };
+        legCache!.set(legKey, entryObj);
+        hitEntry = entryObj;
+      }
     }
 
-    // Fundamental RTM / FlagPro Confirmation Rule:
-    // Drop (High -> Low) MUST break above `boxTop` to confirm Bullish Flag.
-    // Rally (Low -> High) MUST break below `boxBottom` to confirm Bearish Flag.
-    if (p1.isHigh && !p2.isHigh) {
-      if (!breakout.brokeUp) continue;
-    } else if (!p1.isHigh && p2.isHigh) {
-      if (!breakout.brokeDown) continue;
-    } else if (!breakout.brokeUp && !breakout.brokeDown) {
-      continue;
+    const usePreIp = isPreIPBox[i] && settings.enableLS;
+    let boxId: string;
+    let boxName: string;
+    let defaultLabel: string;
+    let numKey: number;
+    if (hitEntry) {
+      if (hitEntry.lastSwingIdx !== i) {
+        hitEntry.lastSwingIdx = i;
+        hitEntry.lastId = `${hitEntry.idPrefix}${i}`;
+      }
+      boxId = hitEntry.lastId;
+      boxName = usePreIp ? hitEntry.boxNamePreIp : hitEntry.boxNamePlain;
+      defaultLabel = hitEntry.defaultDisplayLabel;
+      numKey = hitEntry.numKey;
+    } else {
+      const boxKey = `${Math.floor(p1.timestampMs / 1000)}_${Math.floor(p2.timestampMs / 1000)}`;
+      const boxType = p1.isHigh ? 'B' : 'R';
+      const preTag = usePreIp ? '_PREIP_' : '_';
+      const segPrefix = segmentIdx !== undefined ? `seg${segmentIdx}_` : '';
+      boxId = `${tf}_${segPrefix}${boxKey}_${i}`;
+      boxName = `FLAGPRO_BOX_${tfTag}${preTag}${boxType}_${boxKey}`;
+      defaultLabel = `${tfTag} ${isBullish ? '▲' : '▼'} Flag`;
+      numKey = packTfMinutePairKey(tf, topPivotTimeMs, bottomPivotTimeMs);
     }
 
-    let rightIdx = breakout.confirmIdx >= 0 ? breakout.confirmIdx : idxEnd;
-    if (rightIdx <= leftIdx && leftIdx < refCandles.length - 1) {
-      rightIdx = leftIdx + 1;
-    }
-    if (rightIdx < refCandles.length - 1) {
-      rightIdx += 1;
-    }
+    const rsTags: string[] = usePreIp ? ['LS'] : [];
 
-    const t1Ms = refCandles[leftIdx].timestamp;
-    const t2Ms = refCandles[rightIdx].timestamp;
-    const formationTimeMs = refCandles[idxEnd].timestamp;
-    const confirmationTimeMs =
-      breakout.confirmIdx >= 0
-        ? refCandles[breakout.confirmIdx].timestamp
-        : formationTimeMs;
-
-    const isBullish = breakout.brokeUp ? true : breakout.brokeDown ? false : !p1.isHigh && p2.isHigh;
-    const boxKey = `${Math.floor(p1.timestampMs / 1000)}_${Math.floor(p2.timestampMs / 1000)}`;
-    const boxType = p1.isHigh ? 'B' : 'R';
-    const preTag = isPreIPBox[i] && settings.enableLS ? '_PREIP_' : '_';
-    const boxName = `FLAGPRO_BOX_${tfTag}${preTag}${boxType}_${boxKey}`;
-
-    const rsTags: string[] = [];
-    if (isPreIPBox[i] && settings.enableLS) {
-      rsTags.push('LS');
-    }
-
-    const segPrefix = segmentIdx !== undefined ? `seg${segmentIdx}_` : '';
     const boxItem: FlagBoxItem = {
-      id: `${tf}_${segPrefix}${boxKey}_${i}`,
+      id: boxId,
       boxName,
       tf,
       tfTag,
@@ -496,16 +874,37 @@ export function detectTimeframeFlagBoxes(params: {
       rsTags,
       conciseRoleTag: '',
       fullChainRoleTag: '',
-      displayLabel: `${tfTag} ${isBullish ? '▲' : '▼'} Flag`,
+      displayLabel: defaultLabel,
       drawColor: tfCfg.color,
       drawWidth: tfCfg.lineWidth,
       drawStyle: tfCfg.lineStyle,
       isMacro: tf === '1W' || tf === '1D' || tf === '4h',
       hasTradeEntered: false,
       passesRoleFilter: true,
+      _numKey: numKey,
+      _keyNy: hitEntry ? (hitEntry.keyNy ?? (hitEntry.keyNy = `${tf}|${Math.min(Math.floor(topPivotTimeMs / tfMs) * tfMs, Math.floor(bottomPivotTimeMs / tfMs) * tfMs)}|${Math.max(Math.floor(topPivotTimeMs / tfMs) * tfMs, Math.floor(bottomPivotTimeMs / tfMs) * tfMs)}`)) : undefined,
     };
+    if (hitEntry && tfMs >= 14_400_000) {
+      // H4/D1/W1 ny_close uses bucketStartMs instead of epoch floor
+      boxItem._keyNy = hitEntry.keyNy && hitEntry.keyNy.startsWith('ny:')
+        ? hitEntry.keyNy.slice(3)
+        : (() => {
+            const k = stableBoxKey({ tf, topPivotTimeMs, bottomPivotTimeMs } as FlagBoxItem, 'ny_close');
+            hitEntry.keyNy = `ny:${k}`;
+            return k;
+          })();
+    }
 
     createdBoxes.push(boxItem);
+    if (cacheMeta && canMapToChart && chartCandles.length > 0) {
+      const c0 = chartCandles[0].timestamp;
+      if (confirmationTimeMs >= c0) {
+        cacheMeta.validUntilChartFirstTs = Math.min(
+          cacheMeta.validUntilChartFirstTs,
+          confirmationTimeMs + 1
+        );
+      }
+    }
   }
 
   // Step 4: Overlapping Box Deduplication (>80% vertical overlap within overlapping time span)
@@ -516,18 +915,34 @@ export function detectTimeframeFlagBoxes(params: {
 
     // A node whose far edge (top of a bearish node, bottom of a bullish one) was broken before the
     // newer node started is dead: the two are separate zones, neither absorbs the other.
-    const wasBrokenBefore = (b: FlagBoxItem, untilTs: number): boolean => {
-      const series =
-        canMapToChart && b.confirmationTimeMs >= chartCandles[0].timestamp ? chartCandles : tfCandles;
-      for (let k = Math.max(0, findBarIndexMs(series, b.confirmationTimeMs)); k < series.length; k++) {
-        const c = series[k];
-        if (c.timestamp <= b.confirmationTimeMs) continue;
-        if (c.timestamp >= untilTs) break;
-        if (b.isBullish ? c.low < b.bottom : c.high > b.top) return true;
+    const firstBreakCache = new Float64Array(survivingBoxes.length).fill(-1);
+    const wasBrokenBefore = (bIdx: number, b: FlagBoxItem, untilTs: number): boolean => {
+      let breakTs = firstBreakCache[bIdx];
+      if (breakTs === -1) {
+        const series =
+          canMapToChart && b.confirmationTimeMs >= chartCandles[0].timestamp ? chartCandles : tfCandles;
+        const rIdx = getOrBuildRangeIndex(series, localCache);
+        const { startIdx, stopIdx } = rIdx.findTimeWindowIndices(b.confirmationTimeMs);
+        const hitK =
+          stopIdx > startIdx
+            ? b.isBullish
+              ? rIdx.findFirstBelowLow(startIdx, stopIdx, b.bottom)
+              : rIdx.findFirstAboveHigh(startIdx, stopIdx, b.top)
+            : -1;
+        breakTs = hitK >= 0 ? series[hitK].timestamp : Number.POSITIVE_INFINITY;
+        firstBreakCache[bIdx] = breakTs;
       }
-      return false;
+      return breakTs < untilTs;
     };
 
+    // swingIdx increases, but backward extension can move a later t1 left
+    // of an earlier one. Only stop once the entire suffix is out of range.
+    const earliestStart = new Float64Array(survivingBoxes.length);
+    let earliest = Infinity;
+    for (let j = survivingBoxes.length - 1; j >= 0; j--) {
+      earliest = Math.min(earliest, survivingBoxes[j].t1Ms);
+      earliestStart[j] = earliest;
+    }
     for (let i = 0; i < survivingBoxes.length; i++) {
       if (removed.has(i)) continue;
       const b1 = survivingBoxes[i];
@@ -535,8 +950,9 @@ export function detectTimeframeFlagBoxes(params: {
       if (h1 <= 0) continue;
 
       for (let j = i + 1; j < survivingBoxes.length; j++) {
-        if (removed.has(j)) continue;
         const b2 = survivingBoxes[j];
+        if (b2.swingIdx - b1.swingIdx > 4 && earliestStart[j] > b1.t2Ms) break;
+        if (removed.has(j)) continue;
         // Opposite-polarity nodes (bullish Demand vs bearish Supply) must never absorb
         // or copy directional LS polarity from each other during overlap deduplication.
         if (b1.isBullish !== b2.isBullish) continue;
@@ -558,7 +974,7 @@ export function detectTimeframeFlagBoxes(params: {
 
         if (
           (r1 > thresh || r2 > thresh) &&
-          wasBrokenBefore(b1, Math.min(b2.topPivotTimeMs, b2.bottomPivotTimeMs))
+          wasBrokenBefore(i, b1, Math.min(b2.topPivotTimeMs, b2.bottomPivotTimeMs))
         ) {
           continue;
         }
@@ -579,9 +995,6 @@ export function detectTimeframeFlagBoxes(params: {
               if (!b2.rsTags.includes('LS') && settings.enableLS) {
                 b2.rsTags.push('LS');
               }
-            }
-            if (settings.backwardExtension && b1.t1Ms < b2.t1Ms) {
-              b2.t1Ms = b1.t1Ms;
             }
             removed.add(i);
             break;

@@ -25,7 +25,7 @@ describe('engineSettings & CPU auto-advisor', () => {
     expect(detectCpuAdvisor(4).recommendedWorkers).toBe(3);
     expect(detectCpuAdvisor(8).recommendedWorkers).toBe(6);
     const high = detectCpuAdvisor(20);
-    expect(high.recommendedWorkers).toBe(8);
+    expect(high.recommendedWorkers).toBe(16);
     expect(high.detectedCores).toBe(20);
     expect(high.maxAllowedWorkers).toBe(20);
     expect(high.reasonFa.length).toBeGreaterThan(0);

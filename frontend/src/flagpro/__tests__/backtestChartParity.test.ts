@@ -6,7 +6,12 @@ import { BacktestRunSpec, buildBacktestSettings } from '../backtest/runSettings'
 import { BacktestTrade } from '../backtest/tradePass';
 import { runFlagProPipeline } from '../engine/pipeline';
 import { applyTradeLedger, createTradeLedger, tradeLedgerScopeKey } from '../engine/tradeLedger';
-import { FlagProSettings, SimulatedTradeSetup, StopLossMode } from '../types';
+import {
+  DEFAULT_FLAGPRO_SETTINGS,
+  FlagProSettings,
+  SimulatedTradeSetup,
+  StopLossMode,
+} from '../types';
 import { buildOriginScenario, scenarioSettings } from './fixtures/originScenario';
 
 const M1_MS = 60_000;
@@ -22,7 +27,7 @@ function makeSpec(candles: Candle[]): BacktestRunSpec {
     symbol: 'XAUUSD',
     fromMs: candles[0].timestamp,
     toMs: candles[candles.length - 1].timestamp,
-    stepSec: 300,
+    stepSec: 60,
     spreadPips: SPREAD_PIPS,
     htfAlignment: 'epoch',
     warmupMs: 0,
@@ -180,4 +185,74 @@ describe('backtest == chart/replay parity (P-01)', () => {
     },
     900_000,
   );
+});
+
+describe('backtest == chart/replay parity under TV Standard ZigZag (depth=2, deviation=0, backstep=1)', () => {
+  const s = buildOriginScenario({
+    prependWarmupBars: 480,
+    pullbackBox1: 'after_reg',
+    pullbackBox2: 'after_break',
+    mouthAtBreak: true,
+  });
+  const candles: Candle[] = s.candles1m.map((c) => {
+    const { spread: _spread, ...rest } = c;
+    return rest as Candle;
+  });
+
+  const tvBaseSettings: FlagProSettings = {
+    ...scenarioSettings(),
+    zigzag: {
+      ...DEFAULT_FLAGPRO_SETTINGS.zigzag,
+      mode: 'tv_standard',
+      depth: 2,
+      deviationPct: 0,
+      deviationPoints: 0,
+      backstep: 1,
+      includeDevelopingLeg: true,
+    },
+  };
+
+  const tvSpec: BacktestRunSpec = {
+    ...makeSpec(candles),
+    settings: buildBacktestSettings(tvBaseSettings),
+  };
+
+  it('DEFAULT_FLAGPRO_SETTINGS uses exact TV Standard (depth=2, deviation=0, backstep=1)', () => {
+    expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.mode).toBe('tv_standard');
+    expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.depth).toBe(2);
+    expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.deviationPct).toBe(0);
+    expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.deviationPoints).toBe(0);
+    expect(DEFAULT_FLAGPRO_SETTINGS.zigzag.backstep).toBe(1);
+    expect(tvSpec.settings.zigzag).toMatchObject({
+      mode: 'tv_standard',
+      depth: 2,
+      deviationPct: 0,
+      deviationPoints: 0,
+      backstep: 1,
+    });
+  });
+
+  it('matches 1m candle-by-candle chart/replay tuple-for-tuple under TV Standard (2, 0, 1) including micro M1/M5 nodes', () => {
+    const btSettings: FlagProSettings = { ...structuredClone(tvSpec.settings), slMode: 'atr_buffer' };
+    const bt = runBacktestSync({ spec: { ...tvSpec, settings: btSettings }, m1: candles });
+    const inWindow = (t: { entryTimeMs: number }) => t.entryTimeMs >= s.box1.confirm;
+    const chartTrades = chartTradesForMode(candles, tvSpec, 'atr_buffer', M1_MS).filter(inWindow);
+    expectTradeParity(bt.trades.filter(inWindow), chartTrades);
+  }, 900_000);
+
+  it('produces identical trades under TV Standard (2, 0, 1) regardless of hidden swingBars value (1 vs 3 vs 6)', () => {
+    const runWithHiddenSwing = (swingBars: number) => {
+      const cfg: FlagProSettings = {
+        ...structuredClone(tvSpec.settings),
+        slMode: 'atr_buffer',
+        zigzag: { ...tvSpec.settings.zigzag, swingBars },
+      };
+      return runBacktestSync({ spec: { ...tvSpec, settings: cfg }, m1: candles }).trades.map(tradeKey);
+    };
+    const keys1 = runWithHiddenSwing(1);
+    const keys3 = runWithHiddenSwing(3);
+    const keys6 = runWithHiddenSwing(6);
+    expect(keys3).toEqual(keys1);
+    expect(keys6).toEqual(keys1);
+  }, 240_000);
 });

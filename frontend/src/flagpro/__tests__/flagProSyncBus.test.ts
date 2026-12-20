@@ -128,7 +128,7 @@ describe('flagProSyncBus atomic merge & persistent store timestamp', () => {
     ).toBe('scale_out_be');
     expect(
       mergeLoadedSettings({ ...DEFAULT_FLAGPRO_SETTINGS, exitModel: 'fixed_2r' }).exitModel
-    ).toBe('scale_out_be');
+    ).toBe('fixed_2r');
     expect(
       mergeLoadedSettings({ ...DEFAULT_FLAGPRO_SETTINGS, exitModel: 'be_tp1_full_tp2' }).exitModel
     ).toBe('scale_out_be');

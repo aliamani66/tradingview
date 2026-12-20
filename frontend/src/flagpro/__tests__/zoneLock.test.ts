@@ -430,13 +430,61 @@ describe('buildZoneLockFromSelection', () => {
     const normalized = normalizeZoneLock(withRuleMeta);
     expect(normalized?.rules?.[0]).toEqual(withRuleMeta.rules![0]);
     expect(normalizeZoneLock({ ...withRuleMeta, allowedTfs: [] })).toBeNull();
-    // Deprecated fixed/BE-only exit models are dropped cleanly when normalizing stored locks/rules
-    expect(normalizeZoneLock({ ...VALID_LOCK, exitModel: 'fixed_2r' })).toBeNull();
+    // Fixed R:R exit models are allowed in ZoneLock/rules for live execution; deprecated BE-only models remain dropped
+    expect(normalizeZoneLock({ ...VALID_LOCK, exitModel: 'fixed_2r' })?.exitModel).toBe('fixed_2r');
+    expect(normalizeZoneLock({ ...VALID_LOCK, exitModel: 'fixed_6r' })?.exitModel).toBe('fixed_6r');
     const deprecatedRule = normalizeZoneLock({
       ...VALID_LOCK,
       rules: [{ ...withRuleMeta.rules![0], exitModel: 'be_tp1_full_tp2' }],
     });
     expect(deprecatedRule?.rules?.[0]?.exitModel).toBeUndefined();
+  });
+
+  it('preserves selfCoreRole and ancestorRoleContains inside requiredMotif during normalizeZoneLock', () => {
+    const lockWithCoreMotif: ZoneLockSettings = {
+      ...VALID_LOCK,
+      exitModel: 'fixed_6r',
+      rules: [
+        {
+          id: 'r_core',
+          allowedTfs: ['M5'],
+          allowedHours: [10],
+          side: 'BUY',
+          selectedZoneKeys: [],
+          grouping: 'tf_role_family',
+          exitModel: 'fixed_2r',
+          requiredMotif: {
+            id: 'c1',
+            labelFa: 'جد علّی[LS] ⊃ M5 ▲ Origin',
+            selfCoreRole: 'Origin',
+            ancestorRoleContains: 'LS',
+          },
+        },
+        {
+          id: 'r_bad',
+          allowedTfs: ['M5'],
+          allowedHours: [10],
+          side: 'BUY',
+          selectedZoneKeys: [],
+          grouping: 'tf_role_family',
+          exitModel: 'be_tp1_full_tp2',
+          requiredMotif: {
+            id: 'c2',
+            labelFa: 'بد',
+            selfCoreRole: 'InvalidRole' as never,
+            ancestorRoleContains: 'Flag' as never,
+          },
+        },
+      ],
+    };
+    const normalized = normalizeZoneLock(lockWithCoreMotif);
+    expect(normalized?.exitModel).toBe('fixed_6r');
+    expect(normalized?.rules?.[0]?.exitModel).toBe('fixed_2r');
+    expect(normalized?.rules?.[0]?.requiredMotif?.selfCoreRole).toBe('Origin');
+    expect(normalized?.rules?.[0]?.requiredMotif?.ancestorRoleContains).toBe('LS');
+    expect(normalized?.rules?.[1]?.exitModel).toBeUndefined();
+    expect(normalized?.rules?.[1]?.requiredMotif?.selfCoreRole).toBeUndefined();
+    expect(normalized?.rules?.[1]?.requiredMotif?.ancestorRoleContains).toBeUndefined();
   });
 
   it('collectZoneLockRequiredTfs maps explicit allowedTfs into canonical FlagProTimeframe values including uppercase 1D and 1W', () => {

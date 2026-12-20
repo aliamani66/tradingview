@@ -61,4 +61,18 @@ describe('overlap deduplication on real XAUUSD 1m candles (2026-11-20)', () => {
     // The later node keeps its own left edge instead of inheriting the dead node's
     expect(b!.t1Ms).toBeGreaterThanOrEqual(at(5, 29));
   });
+
+  it('N-02: replacing a live earlier node never pulls t1Ms back over candles protruding outside the new box', () => {
+    const snap = run(true);
+    const b = earlier(snap);
+    expect(b).toBeDefined();
+    const pivotEndMs = Math.max(b!.topPivotTimeMs, b!.bottomPivotTimeMs);
+    expect(b!.t1Ms).toBeGreaterThan(at(5, 3));
+    for (const c of XAUUSD_1M_2026_11_20) {
+      if (c.timestamp > b!.t1Ms && c.timestamp <= pivotEndMs) {
+        expect(c.high).toBeLessThanOrEqual(b!.top);
+        expect(c.low).toBeGreaterThanOrEqual(b!.bottom);
+      }
+    }
+  });
 });

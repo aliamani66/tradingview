@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { resolveActivePillar } from '../dashboard/DashboardValidationTab';
 
 // Source verification: load the real dashboard sources as raw text (Vite ?raw).
 const rawSources = import.meta.glob('../dashboard/*.{ts,tsx}', {
@@ -25,18 +26,17 @@ describe('validation lab UI (source verification)', () => {
     expect(src).toContain('آزمون اعتبارسنجی');
   });
 
-  it('DashboardValidationTab.tsx uses formatWholeDollar and required controls', () => {
+  it('DashboardValidationTab.tsx uses formatWholeDollar, 4-pillar architecture, and config persistence', () => {
     const src = readSource('DashboardValidationTab.tsx');
     expect(src).toContain("from './dashboardFormat'");
     expect(src).toMatch(/formatWholeDollar/);
-    // No raw .toFixed on dollar values
     expect(src).not.toMatch(/\$\$\{[^}]*\.toFixed\(/);
-    expect(src).toContain('Walk-Forward');
-    expect(src).toContain('Purged K-Fold');
     for (const field of [
       'trainDays',
       'stepDays',
       'kFolds',
+      'embargoHours',
+      'extraSlippagePips',
       'minTrainTrades',
       'minTrainPf',
     ]) {
@@ -44,12 +44,38 @@ describe('validation lab UI (source verification)', () => {
     }
     expect(src).toMatch(/'rolling'/);
     expect(src).toMatch(/'anchored'/);
-    expect(src).toContain('ساخت سبد از نواحی پایدار');
-    expect(src).toContain('onApplyStableBasket');
+    expect(src).toContain('اعمال نواحی و زیرزنجیره‌های پایدار روی سبد و چارت');
+    expect(src).toContain('انتخاب فقط پایدارها');
     expect(src).toContain('saveValidationConfig');
     expect(src).toContain('loadValidationConfig');
     expect(src).toContain('summaryLinesFa');
     expect(src).toContain('EquityCurveCanvas');
+  });
+
+  it('DashboardValidationTab.tsx uses 4 clickable pillars + hidden technical drawer instead of legacy subtabs', () => {
+    const src = readSource('DashboardValidationTab.tsx');
+    for (const pillar of ['wf', 'cpcv', 'mc', 'regime']) {
+      expect(src).toContain(`'${pillar}'`);
+    }
+    expect(src).not.toContain("'truth_scan'");
+    expect(src).toContain('resolveActivePillar');
+  });
+
+  it('A-02: standalone DashboardTruthScanTab wires truthAuditEngine and NodeInspectorModal manually without auto-run', () => {
+    const src = readSource('DashboardTruthScanTab.tsx');
+    expect(src).toContain("from './truthAuditEngine'");
+    expect(src).toContain("from './NodeInspectorModal'");
+    expect(src).toContain('runFullTruthAudit');
+    expect(src).toContain('اجرای اسکن حقیقت‌سنج');
+    expect(src).toContain('ساخت سبد از بازماندگان انتخابی');
+    expect(src).not.toMatch(/useEffect\([\s\S]{0,160}runFullTruthAudit/);
+  });
+
+  it('resolveActivePillar: defaults cleanly to wf when omitted or invalid', () => {
+    expect(resolveActivePillar(undefined)).toBe('wf');
+    expect(resolveActivePillar('cpcv')).toBe('cpcv');
+    expect(resolveActivePillar('mc')).toBe('mc');
+    expect(resolveActivePillar('regime')).toBe('regime');
   });
 
   it('FlagProDashboardApp.tsx renders DashboardValidationTab when activeTab === validation', () => {
@@ -57,6 +83,7 @@ describe('validation lab UI (source verification)', () => {
     expect(src).toMatch(/activeTab === 'validation'/);
     expect(src).toMatch(/<DashboardValidationTab/);
     expect(src).toContain('baseValidationPool');
-    expect(src).toContain('onApplyStableBasket');
+    expect(src).toContain('onApplyStableBasketRules');
+    expect(src).toContain('onPreviewTradesOnChart={handlePreviewTradeIdsOnChart}');
   });
 });

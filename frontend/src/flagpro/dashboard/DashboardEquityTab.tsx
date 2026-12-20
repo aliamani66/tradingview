@@ -1,7 +1,7 @@
 import React from 'react';
 import { Save, Send, Trash2, TrendingUp } from 'lucide-react';
 import { SavedDashboardScenario } from '../types';
-import { EquityPoint } from './analyticsEngine';
+import { EquityPoint, StagnationMonthlyStats } from './analyticsEngine';
 import { formatWholeDollar } from './dashboardFormat';
 import { EquityCurveCanvas } from './EquityCurveCanvas';
 
@@ -23,6 +23,7 @@ export interface DashboardEquityTabProps {
     onRestorePerRule: () => void;
     onApplyBasketToChart?: () => void;
   };
+  stagnationStats?: StagnationMonthlyStats;
 }
 
 /**
@@ -41,6 +42,7 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
   onApplyScenario,
   onDeleteScenario,
   basketSummaryInfo,
+  stagnationStats,
 }) => {
   return (
     <div className="space-y-4">
@@ -98,6 +100,26 @@ export const DashboardEquityTab: React.FC<DashboardEquityTabProps> = ({
             </label>
           </div>
         </div>
+
+        {stagnationStats && stagnationStats.monthlyCells.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="fp-badge fp-badge-accent">
+              طولانی‌ترین درجا زدن اکوئیتی: {stagnationStats.maxStagnationDays.toLocaleString('fa-IR')} روز · ماه‌های
+              سودده: {stagnationStats.profitableMonths.toLocaleString('fa-IR')} از{' '}
+              {stagnationStats.totalMonths.toLocaleString('fa-IR')}
+            </span>
+            <span className="flex items-center gap-1">
+              {stagnationStats.monthlyCells.map((cell) => (
+                <span
+                  key={cell.monthKey}
+                  title={`${cell.monthKey}: ${formatWholeDollar(cell.netMoney, { signed: true })}`}
+                  className={`inline-block w-4 h-4 rounded-sm ${cell.state === 'profit' ? 'bg-[var(--fp-profit)]' : 'bg-[var(--fp-loss)]'}`}
+                  style={{ opacity: cell.state === 'profit' ? 0.9 : 0.55 }}
+                />
+              ))}
+            </span>
+          </div>
+        )}
 
         <EquityCurveCanvas
           curve={curve}

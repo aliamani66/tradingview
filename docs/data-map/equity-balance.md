@@ -21,8 +21,12 @@ Four independent worlds; they share names only.
 | `frontend/src/components/BottomTradingDock.tsx` | show, use | `paperAccount`, `floatingPnl` | Shows equity (paper or broker) and derives paper floating PnL as equity minus balance. |
 | `frontend/src/components/ReplayToolbar.tsx` | show, use | `paperAccount` | Shows paper equity, green when it is at least the starting balance. |
 | `frontend/src/components/TradingAnalyticsModal.tsx` | show | `equity_curve`, `current_balance` | Draws the journal balance curve and the current balance. |
+| `frontend/src/flagpro/dashboard/patternLab/research.ts` | use | `research` | Runs time-sliced discovery, frozen model replay and out-of-sample risk accounting. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computePortfolioSimulation`, `DEFAULT_STARTING_BALANCE`, `EquityPoint`, `PortfolioKpis`, `evBal`, `evHwm`, `floatingEquity`, `equityHwm`, `startingBalance`, `finalBalance`, `peakBalance` | Balance = start (default `DEFAULT_STARTING_BALANCE` 200) plus closed net money by exit time (commission included); high-water mark of that balance; floating equity = balance minus open MAE sum, min 0. |
+| `frontend/src/flagpro/backtest/headlessRunner.ts` | use, show | `executeHeadlessBacktest`, `DEFAULT_STARTING_BALANCE`, `startingBalance`, `maxEquityDdPct` | Passes `DEFAULT_STARTING_BALANCE` into `computePortfolioSimulation` and prints `maxEquityDdPct` in the headless CLI summary. |
 | `frontend/src/flagpro/dashboard/validationLab.ts` | use | `runWalkForwardValidation`, `emptySeries`, `startingBalance` | Walk-Forward validation passes the user money config (starting balance included) into `computePortfolioSimulation` for stitched OOS and baseline sims; no new balance math. |
+| `frontend/src/flagpro/dashboard/truthAuditEngine.ts` | use | `scanAllModelsTruthMatrix`, `maxEquityDdPct` | Reads `sim.kpis.maxEquityDdPct` for each survivor zone's drawdown. |
+| `frontend/src/flagpro/dashboard/setupDiscoveryEngine.ts` | use | `discoverContextualSetups`, `maxEquityDdPct` | Reads `sim.kpis.maxEquityDdPct` from `computePortfolioSimulation` for discovered contextual setups. |
 | `frontend/src/flagpro/dashboard/DashboardValidationTab.tsx` | use, show | `EquityCurveCanvas`, `EquityPoint`, `startingBalance` | Renders the multi-series OOS equity curves (rolling / anchored / baseline) over the account starting balance. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use, carry | `searchStrategies`, `maxEquityDdCapPct`, `startBal` | Runs the simulator per candidate with the user starting balance; uses 5 percent of it as the floor for the return-to-DD ratio. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | carry, show | `moneyCfg`, `maxEqDdCapPct`, `EquityCurveCanvas` | Passes starting balance into the analyzer and the curve, and the equity DD cap. |
@@ -46,7 +50,13 @@ Four independent worlds; they share names only.
 | `backend/cache_service.py` | define, carry | `backtest_sessions`, `save_backtest_session`, `starting_balance`, `final_balance` | DB columns and read/write of start and final balance per session. |
 | `backend/journal_service.py` | compute | `get_journal_analytics`, `initial_deposit`, `current_balance`, `equity_curve`, `_downsample_equity_curve` | Curve from initial deposit plus net PnL per deal; initial deposit from balance deals, else current balance minus total net (at least 100); curve downsampled to 300 points. |
 | `backend/models.py` | define | `AccountSummary`, `BacktestSessionSyncRequest`, `BacktestAnalyticsResponse`, `MyfxbookReportResponse`, `starting_balance`, `final_balance`, `current_balance`, `equity_curve` | Pydantic shapes for broker account, backtest sync and journal analytics. |
+| `frontend/src/flagpro/dashboard/monteCarloEngine.ts` | compute, define | `runMonteCarloStressTest`, `emptyEquityPoint`, `EquityPoint`, `startingBalance`, `finalBalance` | Builds resampled simulated equity curves starting from `startingBalance` across Monte Carlo runs. |
+| `frontend/src/flagpro/dashboard/validation.worker.ts` | carry | `executeCheckupCore`, `startingBalance` | Passes `moneyCfg.startingBalance` into `runMonteCarloStressTest` inside the background Web Worker. |
 | `backend/mt5_service.py` | compute, use | `get_account_and_positions`, `_calculate_risk_volume`, `_mock_balance`, `equity` | Reads equity and balance from MT5 account info (mock: balance plus open PnL); risk-percent lot size uses equity. |
+| `frontend/src/flagpro/dashboard/patternLab/contracts.ts` | define | `PatternLabMoneyConfig`, `startingBalance`, `maxEquityDrawdown` | Defines isolated Pattern Lab capital and equity-cap contracts. |
+| `frontend/src/flagpro/dashboard/patternLab/config.ts` | carry, use | `copyMoneyConfigForPatternLab`, `DEFAULT_STARTING_BALANCE`, `startingBalance`, `maxEquityDrawdown` | Copies starting balance and validates drawdown caps for `flagpro_pattern_lab_v1`. |
+| `frontend/src/flagpro/dashboard/patternLab/profile.ts` | carry | `buildResearchProfile`, `maxEquityDrawdown` | Freezes starting capital and drawdown cap inside the read-only research profile signature. |
+| `frontend/src/flagpro/dashboard/monthlyConsistentScreener.ts` | use | `evaluateCandidateOnTrack`, `maxEquityDdPct`, `maxEquityDdMoney` | Uses `computePortfolioSimulation` KPIs with the dashboard money config to score 80% monthly candidates. |
 
 ## Inconsistencies
 
@@ -54,3 +64,13 @@ Four independent worlds; they share names only.
 - Default starting balance differs: 200 in `FlagProDashboardApp` and the simulator (min 10), 10000 in `useChartStore` paper account and `BacktestSessionSyncRequest`, and `riskRewardOverlay` falls back to broker balance or 1000.
 - `compute_and_export_backtest` recomputes `final_balance` from `starting_balance` and closed PnL and ignores the posted `current_balance`, while `BacktestReportModal` falls back to `paperAccount.balance` when analytics are missing.
 - `get_journal_analytics` can only estimate `initial_deposit` when no balance deal exists (current balance minus total net, min 100), so its curve start is a guess; FlagPro and backtest start from a user-supplied value.
+| `frontend/src/flagpro/dashboard/patternLab/basket.ts` | use | `basket` | Pattern Lab (maxEquityDdMoney, startingBalance, maxEquityDd) |
+| `frontend/src/flagpro/dashboard/patternLab/modelGrid.ts` | use | `ExitPeerStatus` | Pattern Lab (exactMaxEquityDdMoney, exactMaxEquityDdPct) |
+| `frontend/src/flagpro/dashboard/patternLab/outcomes.ts` | use | `CompactOutcomeTrade` | Pattern Lab (exactMaxEquityDdMoney, exactMaxEquityDdPct, startingBalance) |
+| `frontend/src/flagpro/dashboard/patternLab/RunPanel.tsx` | show | `RunPanel` | Pattern Lab (maxEquityDdPct) |
+| `frontend/src/flagpro/dashboard/patternLab/selectStableModel.ts` | use | `selectStableModel` | Pattern Lab (exactMaxEquityDdPct, startingBalance, rawMaxEquityDdPct) |
+| `frontend/src/flagpro/dashboard/patternLab/train.ts` | use | `train` | Pattern Lab (maxEquityDd, maxEquityDrawdown, startingBalance) |
+| `frontend/src/flagpro/dashboard/patternLab/walkForward.ts` | use | `WalkForwardStepInput` | Pattern Lab (startingBalance, finalBalance, maxEquityDd) |
+| `frontend/src/flagpro/engine/patternRisk.ts` | use | `RiskCapSpec` | Pattern Lab (finalBalance, peakBalance, equityDdCapBreached) |
+| `frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` | use | `PatternLabWorkspace` | Pattern Lab (maxEquityDrawdown) |
+| `frontend/src/flagpro/dashboard/patternLab/headlessPatternLab.ts` | use | `runHeadlessPatternLabCli` | Apply CLI money and risk inputs and report frozen basket metrics. |

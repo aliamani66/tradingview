@@ -146,7 +146,9 @@ function goodMeta(): Record<string, unknown> {
     engineVersion: BACKTEST_ENGINE_VERSION,
     settingsFingerprint: computeSettingsFingerprint(settings),
     chunkDays: 14,
-    htfCarry: { 'W1|1': {} },
+    htfCarry: {},
+    nodeCarry: { timelines: [], spentNodeKeys: [] },
+    windowFromMs: fromMs + 14 * DAY_MS - DEFAULT_WARMUP_MS,
   };
 }
 
@@ -219,6 +221,21 @@ describe('K-03 resume safety checks', () => {
         api: makeApiMock({ done: false }) as never,
       }),
     ).rejects.toThrow(/HTF|تایم بالا/i);
+  });
+
+  it.each(['nodeCarry', 'windowFromMs'])('rejects a checkpoint missing %s', async key => {
+    const meta = goodMeta();
+    delete meta[key];
+    await expect(runChunkedBacktest({
+      spec: makeSpec(),
+      engineSettings: DEFAULT_ENGINE_SETTINGS,
+      resumeFromRun: makeResumeSummary(meta),
+      signal: new AbortController().signal,
+      onProgress: () => {},
+      loadM1: loadM1Mock,
+      executeChunk: executeChunkMock,
+      api: makeApiMock({ done: false }) as never,
+    })).rejects.toThrow(key);
   });
 
   it('proceeds when chunkDays, fingerprint and engine version all match', async () => {

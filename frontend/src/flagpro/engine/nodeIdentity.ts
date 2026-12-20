@@ -93,43 +93,53 @@ export function buildNodeIdentity(
   };
 }
 
+function cleanRefTag(ref: string): string {
+  return ref.includes('+') || ref.includes('/') ? ref.replace(/[+/]/g, ',') : ref;
+}
+
+function formatRoleToken(id: NodeIdentity, role: NodeRoleKind, showRef: boolean): string {
+  switch (role) {
+    case 'LS':
+      return showRef && id.lsRefTfTag ? `LS(${cleanRefTag(id.lsRefTfTag)})` : 'LS';
+    case 'Origin':
+      return showRef && id.originRefTfTag ? `Origin(${cleanRefTag(id.originRefTfTag)})` : 'Origin';
+    case 'DP':
+      return showRef && id.dpRefTfTag ? `DP(${cleanRefTag(id.dpRefTfTag)})` : 'DP';
+    case 'RS':
+      return 'RS';
+    case 'Mouth':
+      return id.mouthParentTfTag ? `Mouth(${cleanRefTag(id.mouthParentTfTag)})` : 'Mouth';
+    case 'Swap': {
+      const genNum = Math.max(1, id.swapGeneration);
+      const src = id.swapSourceRole;
+      const brokenLabel =
+        src === 'Swap'
+          ? genNum >= 2
+            ? `Swap${genNum - 1}`
+            : 'Flag'
+          : src || 'Flag';
+      return `Swap${genNum}[${brokenLabel}]`;
+    }
+  }
+}
+
 export function formatNodeName(
   id: NodeIdentity,
   opts: { showRefTf?: boolean; separator?: '/' | '+' | ' > ' } = {}
 ): string {
-  const showRef = opts.showRefTf !== false;
-  const cleanRef = (ref: string) => ref.replace(/[+/]/g, ',');
-  const withRef = (base: string, ref: string) =>
-    showRef && ref ? `${base}(${cleanRef(ref)})` : base;
-
-  const tokens = id.roles.map((role) => {
-    switch (role) {
-      case 'LS':
-        return withRef('LS', id.lsRefTfTag);
-      case 'Origin':
-        return withRef('Origin', id.originRefTfTag);
-      case 'DP':
-        return withRef('DP', id.dpRefTfTag);
-      case 'RS':
-        return 'RS';
-      case 'Mouth':
-        return id.mouthParentTfTag ? `Mouth(${cleanRef(id.mouthParentTfTag)})` : 'Mouth';
-      case 'Swap': {
-        const genNum = Math.max(1, id.swapGeneration);
-        const src = id.swapSourceRole;
-        const brokenLabel =
-          src === 'Swap'
-            ? genNum >= 2
-              ? `Swap${genNum - 1}`
-              : 'Flag'
-            : src || 'Flag';
-        return `Swap${genNum}[${brokenLabel}]`;
-      }
-    }
-  });
-
   const dir = id.isBullish ? '▲' : '▼';
-  return tokens.length === 0
-    ? `${id.tfTag} ${dir} Flag`
-    : `${id.tfTag} ${dir} ${tokens.join(opts.separator ?? '/')}`;
+  const roleCount = id.roles.length;
+  if (roleCount === 0) {
+    return `${id.tfTag} ${dir} Flag`;
+  }
+  const showRef = opts.showRefTf !== false;
+  if (roleCount === 1) {
+    return `${id.tfTag} ${dir} ${formatRoleToken(id, id.roles[0], showRef)}`;
+  }
+  const sep = opts.separator ?? '/';
+  let joined = formatRoleToken(id, id.roles[0], showRef);
+  for (let i = 1; i < roleCount; i++) {
+    joined += sep + formatRoleToken(id, id.roles[i], showRef);
+  }
+  return `${id.tfTag} ${dir} ${joined}`;
 }

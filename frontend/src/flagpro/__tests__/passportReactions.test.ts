@@ -555,4 +555,133 @@ describe('Box Passport Reaction Telemetry & Deduplication', () => {
       tBounce2,
     ]);
   });
+
+  it('N-22: merges multiple in-box ZigZag bounces on the same visit (without box departure) into 3 real visits instead of 6', () => {
+    const m15BullBox = makeBox({
+      id: 'm15-visit-box',
+      tf: '15m',
+      isBullish: true,
+      top: 2020,
+      bottom: 2010,
+      t1Ms: T,
+      t2Ms: T + 250 * MIN,
+      topPivotTimeMs: T + 2 * MIN,
+      bottomPivotTimeMs: T + 5 * MIN,
+      confirmationTimeMs: T + 10 * MIN,
+    });
+
+    // Default 1m bars range inside [2016..2020] so price does NOT exceed 2020 + 3.5 = 2023.5
+    const candles = makeCandles(200, 1, 2018);
+    // Visit 1: 4 separate 1m ZigZag lows (>15m apart so time-only dedup fails) inside box without clearing 2023.5
+    candles[20] = { timestamp: T + 20 * MIN, open: 2018, high: 2019, low: 2014, close: 2015, volume: 100 };
+    candles[30] = { timestamp: T + 30 * MIN, open: 2016, high: 2021, low: 2015, close: 2020, volume: 100 };
+    candles[40] = { timestamp: T + 40 * MIN, open: 2019, high: 2019, low: 2012, close: 2013, volume: 100 };
+    candles[50] = { timestamp: T + 50 * MIN, open: 2015, high: 2021.5, low: 2014, close: 2020.5, volume: 100 };
+    candles[60] = { timestamp: T + 60 * MIN, open: 2018, high: 2019, low: 2013, close: 2014, volume: 100 };
+    candles[70] = { timestamp: T + 70 * MIN, open: 2016, high: 2021, low: 2015, close: 2020, volume: 100 };
+    candles[80] = { timestamp: T + 80 * MIN, open: 2018, high: 2018, low: 2011.5, close: 2012, volume: 100 };
+    // Full departure above 2023.5 -> 2035
+    candles[95] = { timestamp: T + 95 * MIN, open: 2024, high: 2035, low: 2022, close: 2034, volume: 150 };
+    // Visit 2: return to 2015 and full departure -> 2032
+    candles[115] = { timestamp: T + 115 * MIN, open: 2020, high: 2021, low: 2015, close: 2016, volume: 120 };
+    candles[130] = { timestamp: T + 130 * MIN, open: 2024, high: 2032, low: 2023, close: 2031, volume: 140 };
+    // Visit 3: return to 2013 and bounce -> 2030
+    candles[150] = { timestamp: T + 150 * MIN, open: 2019, high: 2020, low: 2013, close: 2014, volume: 120 };
+    candles[165] = { timestamp: T + 165 * MIN, open: 2022, high: 2030, low: 2021, close: 2029, volume: 130 };
+
+    const zz: ZigZagPivot[] = [
+      { barIndex: 20, timestampMs: T + 20 * MIN, price: 2014, isHigh: false, label: 'HL', confirmed: true },
+      { barIndex: 30, timestampMs: T + 30 * MIN, price: 2021, isHigh: true, label: 'LH', confirmed: true },
+      { barIndex: 40, timestampMs: T + 40 * MIN, price: 2012, isHigh: false, label: 'LL', confirmed: true },
+      { barIndex: 50, timestampMs: T + 50 * MIN, price: 2021.5, isHigh: true, label: 'LH', confirmed: true },
+      { barIndex: 60, timestampMs: T + 60 * MIN, price: 2013, isHigh: false, label: 'HL', confirmed: true },
+      { barIndex: 70, timestampMs: T + 70 * MIN, price: 2021, isHigh: true, label: 'LH', confirmed: true },
+      { barIndex: 80, timestampMs: T + 80 * MIN, price: 2011.5, isHigh: false, label: 'LL', confirmed: true },
+      { barIndex: 95, timestampMs: T + 95 * MIN, price: 2035, isHigh: true, label: 'HH', confirmed: true },
+      { barIndex: 115, timestampMs: T + 115 * MIN, price: 2015, isHigh: false, label: 'HL', confirmed: true },
+      { barIndex: 130, timestampMs: T + 130 * MIN, price: 2032, isHigh: true, label: 'LH', confirmed: true },
+      { barIndex: 150, timestampMs: T + 150 * MIN, price: 2013, isHigh: false, label: 'HL', confirmed: true },
+      { barIndex: 165, timestampMs: T + 165 * MIN, price: 2030, isHigh: true, label: 'LH', confirmed: true },
+    ];
+
+    detectBoxStructuralReactions({
+      activeBoxes: [m15BullBox],
+      backgroundMicroBoxes: [],
+      chartZigZag: zz,
+      chartCandles: candles,
+      chartTf: '1m',
+      mtfCandles: {},
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      pointSize: 0.01,
+      pipSize: 0.1,
+    });
+
+    buildBoxPassportsAndChains({
+      activeBoxes: [m15BullBox],
+      allComputedBoxes: [m15BullBox],
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      digits: 2,
+    });
+
+    expect(m15BullBox.reactionCount).toBe(3);
+    expect(m15BullBox.passport?.reactionCount).toBe(3);
+    // Visit 1 keeps the deepest low (2011.5)
+    expect(m15BullBox.passport?.reactions[0].price).toBe(2011.5);
+  });
+
+  it('N-22: FlagProChartHud displays full reaction list matching header count in both hover and focus without .slice(-3)', () => {
+    const reactions = [1, 2, 3, 4].map((idx) => ({
+      timestampMs: T + idx * 30 * MIN,
+      price: 2010 + idx * 0.5,
+      pivotLabel: `HL#${idx}`,
+      movePips: 100 + idx,
+      isIp: false,
+    }));
+    const box = makeBox({
+      id: 'hud-4-reactions',
+      tf: '15m',
+      hasReaction: true,
+      reactionCount: 4,
+      reactions,
+    });
+    buildBoxPassportsAndChains({
+      activeBoxes: [box],
+      allComputedBoxes: [box],
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      digits: 2,
+    });
+
+    const noopFocus = Object.assign(() => {}, { __paneId: 'pane-1' });
+    const hoverHtml = renderToStaticMarkup(
+      React.createElement(FlagProChartHud, {
+        hoveredBox: { box, trade: null, x: 100, y: 100 },
+        focusedBoxId: null,
+        focusedBox: null,
+        onClearFocus: noopFocus,
+        digits: 2,
+        paneId: 'pane-1',
+      })
+    );
+    expect(hoverHtml).toContain('4 بار واکنش');
+    expect(hoverHtml).toContain('HL#1');
+    expect(hoverHtml).toContain('HL#2');
+    expect(hoverHtml).toContain('HL#3');
+    expect(hoverHtml).toContain('HL#4');
+
+    const focusHtml = renderToStaticMarkup(
+      React.createElement(FlagProChartHud, {
+        hoveredBox: null,
+        focusedBoxId: box.id,
+        focusedBox: box,
+        onClearFocus: noopFocus,
+        digits: 2,
+        paneId: 'pane-1',
+      })
+    );
+    expect(focusHtml).toContain('4 بار واکنش');
+    expect(focusHtml).toContain('HL#1');
+    expect(focusHtml).toContain('HL#2');
+    expect(focusHtml).toContain('HL#3');
+    expect(focusHtml).toContain('HL#4');
+  });
 });

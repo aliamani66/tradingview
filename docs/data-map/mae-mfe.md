@@ -19,7 +19,10 @@ Two independent worlds; they share names only.
 |---|---|---|---|
 | `frontend/src/components/BacktestReportModal.tsx` | show | `mfe_mae_diagnostics`, `mfe_pips`, `mae_pips` | Trade log columns MFE and MAE in pips; reads the diagnostics object only for average bars held. |
 | `frontend/src/components/BottomTradingDock.tsx` | show | `mfe_pips`, `mae_pips` | Shows MFE / MAE pips per paper trade row. |
+| `frontend/src/flagpro/dashboard/patternLab/researchTransport.ts` | use | `packResearch` | Transfers finite model data in Float64 columns and preserves missing values. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, carry, use | `resolveEffectiveRForExitModel`, `computePortfolioSimulation`, `buildPatternKingsLeaderboard`, `openMaeSum`, `tradeMaeMoney`, `tradeMaeR`, `avgMfeR`, `maxMfeR`, `mfeR`, `maeR` | Picks exit-model MAE (min 1R on a loss), converts to money, sums over open trades for floating equity; MFE per trade falls back to the TP level in R, Kings row averages and maxes it. |
+| `frontend/src/flagpro/dashboard/truthAuditEngine.ts` | use | `buildForensicDiagnostics`, `mfeGiveback`, `mfeR` | Reads `modeRes.mfeR ?? s.mfeR ?? tpLevelToR(rawHit)` to count +2R trades choked below +0.35R and losers that visited +0.5R. |
+| `frontend/src/flagpro/dashboard/DashboardTruthScanTab.tsx` | show | `truthAudit`, `mfeGiveback`, `MFE` | Displays the forensic MFE >= 2R choked-profit count and percentage in the standalone truth-scan tab. |
 | `frontend/src/flagpro/engine/exitModelEvaluator.ts` | compute, use | `resolveEffectiveRForExitModel`, `evaluateTradeWithExitModel`, `maeR`, `scaleOutMaeR`, `beOnlyMaeR` | Resolves the exit-model MAE R (clamped to >= 1R on losses) and exposes `maeR` on `EvaluatedTradeExecution`. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use | `bigMoverZones`, `avgMfeR`, `maxMfeR` | Big-mover recommendation keeps zones with average MFE of at least 2R (or TP4/TP5 hits) and sorts by MFE. |
 | `frontend/src/flagpro/dashboard/dataSource.ts` | carry | `normalizeStoredTrade`, `mfeR`, `mfeTimeMs` | Preserves MFE R and timestamp (alongside TP5/TP6 targets and times) when loading saved backtest runs. |
@@ -37,7 +40,10 @@ Two independent worlds; they share names only.
 | `frontend/src/types/chart.ts` | define | `PaperTrade`, `mfe_pips`, `mae_pips`, `mfe_mae_diagnostics`, `avg_mfe_pips_on_sl_trades`, `avg_mae_pips_on_tp_trades` | Paper trade fields and the analytics diagnostics object shape. |
 | `backend/backtest_service.py` | compute, show | `compute_and_export_backtest`, `mfe_mae_diagnostics`, `avg_mfe_on_sl`, `avg_mae_on_tp` | Average MFE over SL-closed trades and average MAE over TP-closed trades in pips (1 decimal); also printed in the markdown report and trade log. |
 | `backend/cache_service.py` | carry, define | `save_backtest_session`, `backtest_trades`, `mfe_pips`, `mae_pips` | DB column definitions and insert of per-trade MFE/MAE pips. |
+| `frontend/src/flagpro/dashboard/monteCarloEngine.ts` | define | `emptyEquityPoint`, `tradeMaeMoney`, `tradeMaeR` | Zeroes `tradeMaeMoney` and `tradeMaeR` on resampled sample curve `EquityPoint` nodes constructed from closed trades. |
+| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | show, carry | `buildJournalCsvRows`, `mfeR`, `slModeMfe` | Journal row and CSV export carry each trade's MFE in R (and its SL-mode variant) through the trade-journal columns. |
 | `backend/models.py` | define | `BacktestTradeModel`, `mfe_pips`, `mae_pips`, `mfe_mae_diagnostics` | Trade request fields (default 0.0) and diagnostics dict in the response. |
+| `frontend/src/flagpro/dashboard/patternLab/split.ts` | compute | `maskSlTrackAsOf`, `maeR`, `mfeR`, `scaleOutMaeR`, `beOnlyMaeR`, `maeTimeMs` | Zeroes/strips excursion fields on masked setup clones when any track crosses the cutoff. |
 
 ## Inconsistencies
 

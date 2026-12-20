@@ -19,7 +19,17 @@
 
 | File | Role | Where | Note |
 |---|---|---|---|
+| `frontend/src/flagpro/dashboard/patternLab/spreadExperiment.ts` | use | `compareSpread` | Replays fixed stop and exit ownership on the eligible discovery slice before comparing spread scenarios. |
+| `frontend/src/flagpro/dashboard/patternLab/research.ts` | use | `research` | Runs time-sliced discovery, frozen model replay and out-of-sample risk accounting. |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | compute, define | `TradeLedger`, `createTradeLedger`, `tradeLedgerScopeKey`, `LEDGER_LOCK_PART_SEPARATOR`, `applyTradeLedger`, `LedgerEntry`, `lockBlocked`, `ownStopOutcome`, `frozenBoxes` | Defines the ledger, records trades and builds the frozen boxes; keeps or clears it on a zone-lock / SL change by `zoneLockApplyMode`; stats are recomputed with `summarizeTradeStats` (closed trades only). |
 | `frontend/src/flagpro/overlay/flagProCanvasLayer.ts` | show | `isFrozenTradeBox` | Dims frozen boxes and prefixes their label. |
 | `frontend/src/flagpro/overlay/useFlagProChartMount.tsx` | carry, show | `tradeLedgerRef`, `applyTradeLedger`, `tradeLedgerScopeKey`, `FlagProChartHud` | Owns the ledger, applies it to every snapshot and explains frozen nodes in the HUD. |
 | `frontend/src/flagpro/types.ts` | define | `isFrozenTradeBox`, `FlagBoxItem`, `zoneLockApplyMode` | Declares the frozen flag, removedAtMs and nodeRemovedAtMs fields, and the setting that decides whether a zone-lock change clears the ledger. |
+| `frontend/src/flagpro/dashboard/patternLab/basket.ts` | use | `basket` | Pattern Lab (evaluateFrozenRules, ExecuteFrozenRulesResult, FrozenRuleEntry) |
+| `frontend/src/flagpro/dashboard/patternLab/execute.ts` | use | `FrozenRuleEntry` | Pattern Lab (FrozenRuleEntry, ExecuteFrozenRulesResult, evaluateFrozenRules) |
+| `frontend/src/flagpro/dashboard/patternLab/finalEvaluation.ts` | use | `VaultTradeInput` | Pattern Lab (FrozenBasketVersion) |
+| `frontend/src/flagpro/dashboard/patternLab/forward.ts` | use | `forward` | Pattern Lab (frozenAtMs) |
+| `frontend/src/flagpro/dashboard/patternLab/freeze.ts` | use | `freeze` | Pattern Lab (FrozenBasketVersion, frozenAtMs) |
+| `frontend/src/flagpro/dashboard/patternLab/train.ts` | use | `train` | Pattern Lab (onRegistryFrozen) |
+| `frontend/src/flagpro/dashboard/patternLab/trialRegistry.ts` | use | `SearchStageCounts` | Pattern Lab (frozenExecutionKeys, frozenHypotheses, frozenSet) |
+| `frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` | use | `PatternLabWorkspace` | Pattern Lab (frozenAtMs, frozen) |

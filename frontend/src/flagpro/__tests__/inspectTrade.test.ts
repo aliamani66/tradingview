@@ -2,7 +2,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BacktestTrade } from '../backtest/tradePass';
-import { AntiSlFilterId, PortfolioKpis } from '../dashboard/analyticsEngine';
 import { DashboardMonitoringTabs } from '../dashboard/DashboardMonitoringTabs';
 import {
   buildInspectOverlay,
@@ -552,34 +551,6 @@ describe('inspectTrade window, overlay and sync bus', () => {
 
   it('DashboardMonitoringTabs journal renders Show All on Chart button plus normal and replay row buttons', () => {
     const tr = makeTrade({ id: 'j_1' });
-    const kpis: PortfolioKpis = {
-      startingBalance: 200,
-      finalBalance: 220,
-      peakBalance: 220,
-      netProfit: 20,
-      netProfitPct: 10,
-      grossProfit: 20,
-      grossLoss: 0,
-      profitFactor: 99.9,
-      maxDdMoney: 0,
-      maxDdPct: 0,
-      maxEquityDdMoney: 0,
-      maxEquityDdPct: 0,
-      totalTrades: 1,
-      wins: 1,
-      losses: 0,
-      breakevenTrades: 0,
-      closedTrades: 1,
-      openTrades: 0,
-      winRate: 100,
-      avgTradeMoney: 20,
-      avgTradeR: 2,
-      totalNetR: 2,
-      maxConcurrent: 1,
-      avgConcurrent: 1,
-      maxConsecLosses: 0,
-      maxConsecWins: 1,
-    };
 
     const html = renderToStaticMarkup(
       React.createElement(DashboardMonitoringTabs, {
@@ -588,13 +559,6 @@ describe('inspectTrade window, overlay and sync bus', () => {
         weeklyTrades: [],
         onToggleSort: () => {},
         sortArrow: () => '',
-        filterAudit: [],
-        enabledAntiSlFilters: new Set<AntiSlFilterId>(),
-        onUpdateAntiSlFilters: () => {},
-        onToggleAntiSlFilter: () => {},
-        onEnableProfitableFilters: () => {},
-        kpis,
-        kingsRows: [],
         filteredJournal: [
           {
             setup: tr,

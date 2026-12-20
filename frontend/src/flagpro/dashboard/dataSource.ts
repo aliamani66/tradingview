@@ -18,6 +18,41 @@ function fmtUtcDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+export interface LineageAvailabilityReport {
+  totalCount: number;
+  withLineageCount: number;
+  missingLineageCount: number;
+  allComplete: boolean;
+  messageFa: string | null;
+}
+
+/**
+ * Assess per-row structural lineage availability without trusting a run-level flag on mixed resumes.
+ * Never fabricates missing parents for legacy records.
+ */
+export function assessLineageAvailability(
+  trades: readonly SimulatedTradeSetup[]
+): LineageAvailabilityReport {
+  let withLineageCount = 0;
+  let missingLineageCount = 0;
+  for (const t of trades) {
+    if (t.passport?.lineage && t.passport.lineage.version === 1) {
+      withLineageCount += 1;
+    } else {
+      missingLineageCount += 1;
+    }
+  }
+  const allComplete = trades.length > 0 && missingLineageCount === 0;
+  return {
+    totalCount: trades.length,
+    withLineageCount,
+    missingLineageCount,
+    allComplete,
+    messageFa:
+      missingLineageCount > 0 ? 'برای این رابطه بک‌تست تازه بگیرید' : null,
+  };
+}
+
 export function isBacktestSnapshot(s: FlagProComputedSnapshot | null): boolean {
   return s?.chartTf === 'backtest';
 }
@@ -26,9 +61,13 @@ export function describeRun(r: StoredRunSummary): string {
   const stepLabel = r.stepSec === 300 ? '5m' : `${Math.max(1, Math.round(r.stepSec / 60))}m`;
   const countStr = Number(r.tradesCount || 0).toLocaleString('en-US');
   const isIncomplete = r.status !== undefined && r.status !== 'completed';
+  const isPartialDone =
+    r.status === 'completed' &&
+    (r.meta?.partial === true ||
+      Boolean(r.chunksTotal && r.chunksTotal > 0 && (r.chunksDone ?? 0) < r.chunksTotal));
   const endMs =
     isIncomplete && (r.completedUntilMs ?? 0) > r.fromMs ? r.completedUntilMs! : r.toMs;
-  const suffix = isIncomplete ? ' · ناتمام' : '';
+  const suffix = isIncomplete ? ' · ناتمام' : isPartialDone ? ' · ناقص' : '';
   return `${r.symbol} · ${fmtUtcDate(r.fromMs)} → ${fmtUtcDate(endMs)} · ${stepLabel} · ${countStr} معامله${suffix}`;
 }
 
@@ -88,6 +127,8 @@ function normalizeStoredTrade(raw: Partial<BacktestTrade>, idx: number): Simulat
     // Keep `slModes` undefined when absent on older stored records so `buildFourSlModeBattle` skips them cleanly
     slModes: raw.slModes as SimulatedTradeSetup['slModes'],
     passport: raw.passport,
+    entryContext: raw.entryContext,
+    ...(raw.atrInsufficient !== undefined ? { atrInsufficient: Boolean(raw.atrInsufficient) } : {}),
     color: raw.color || (isBuy ? '#00e676' : '#ff5252'),
     nodeKey: raw.nodeKey,
     labelFirstSeenMs: raw.labelFirstSeenMs,

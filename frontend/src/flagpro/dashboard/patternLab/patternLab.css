@@ -1,0 +1,32 @@
+.pl-root {
+  direction: rtl;
+  text-align: right;
+}
+
+.pl-num {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-grid-scroll {
+  overflow-x: auto;
+}
+
+.pl-root button,.pl-root .fp-btn-secondary {display:inline-flex;align-items:center;gap:.35rem}
+.pl-root button:disabled {opacity:.55}
+.pl-root th,.pl-root td {padding:.6rem;white-space:nowrap}
+.pl-root td:first-child,.pl-root td:last-child {white-space:normal}
+.pl-root tr+tr {border-top:1px solid #94a3b822}
+.pl-root summary {cursor:pointer;font-weight:600;padding-block:.5rem}
+.pl-chips label,.pl-badge {display:inline-flex;gap:.4rem;align-items:center;border-radius:999px;padding:.3rem .65rem;background:#94a3b81a;font-weight:600}
+.pl-chips label {cursor:pointer;border:1px solid transparent}
+.pl-chips label:has(:checked) {background:#8b5cf622;border-color:#8b5cf688}
+.pl-root input {accent-color:#8b5cf6}
+.pl-risk select,.pl-risk input {border:1px solid #94a3b850;border-radius:.5rem;padding:.5rem;background:#64748b18;color:inherit}
+.pl-risk option {background:#182236;color:#e2e8f0}
+.pl-cell.pl-winner {border:1px solid #10b981;background:#10b98120}
+.pl-cell.pl-runnerUp {border:1px solid #f59e0b;background:#f59e0b1c}
+.pl-cell.pl-qualified {border:1px solid #14b8a688;background:#14b8a612}
+.pl-cell.pl-rejected {border:1px solid #ef444445;background:#ef44440d}
+.pl-cell.pl-missing_data {border:1px dashed #94a3b855;background:#94a3b812}

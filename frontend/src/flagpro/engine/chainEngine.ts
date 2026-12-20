@@ -5,7 +5,10 @@ import {
   FlagBoxItem,
   FlagProSettings,
   FractalParentNode,
+  LineageEdgeKind,
+  LineageNodeRefV1,
   MtfAlignmentStatus,
+  PatternLineageV1,
 } from '../types';
 import { buildNodeIdentity, formatNodeName, resolveTradeDirection } from './nodeIdentity';
 
@@ -50,26 +53,86 @@ export function refreshBoxIdentitiesWithSwapGen(params: {
   activeBoxes: FlagBoxItem[];
   allComputedBoxes: FlagBoxItem[];
   settings: FlagProSettings;
+  primaryPool?: FlagBoxItem[];
 }): void {
-  const { activeBoxes, allComputedBoxes, settings } = params;
+  const { activeBoxes, allComputedBoxes, settings, primaryPool } = params;
   if (activeBoxes.length === 0) return;
 
-  const boxById = new Map<string, FlagBoxItem>();
-  for (const b of allComputedBoxes) boxById.set(b.id, b);
-  for (const b of activeBoxes) boxById.set(b.id, b);
+  let boxById: Map<string, FlagBoxItem> | null = null;
+  let fullIndexed = false;
 
-  for (const box of activeBoxes) {
+  const lookupBox = (id: string): FlagBoxItem | undefined => {
+    if (!boxById) {
+      boxById = new Map<string, FlagBoxItem>();
+      const seedPool = primaryPool ?? allComputedBoxes;
+      for (let i = 0; i < seedPool.length; i++) {
+        const b = seedPool[i];
+        boxById.set(b.id, b);
+      }
+      for (let i = 0; i < activeBoxes.length; i++) {
+        const b = activeBoxes[i];
+        boxById.set(b.id, b);
+      }
+      if (!primaryPool) fullIndexed = true;
+    }
+    const hit = boxById.get(id);
+    if (hit || fullIndexed) return hit;
+    fullIndexed = true;
+    for (let i = 0; i < allComputedBoxes.length; i++) {
+      const b = allComputedBoxes[i];
+      if (!boxById.has(b.id)) boxById.set(b.id, b);
+    }
+    return boxById.get(id);
+  };
+
+  for (let i = 0; i < activeBoxes.length; i++) {
+    const box = activeBoxes[i];
     if (box.rsTags.includes('FTR')) continue;
-    const ancestors = box.swapParentBoxId ? resolveSwapAncestors(box, boxById) : [];
-    const rootBonus = ancestors.length > 0 && ancestors[0].isSwap ? 1 : 0;
-    const gen = ancestors.length + rootBonus;
+    let count = 0;
+    let rootIsSwap = false;
+    let curBox: FlagBoxItem = box;
+    let curParentId = box.swapParentBoxId;
+    if (curParentId) {
+      // Max 8 hops; stack of visited IDs avoids allocating a Set per swap box
+      let v0 = box.id, v1 = '', v2 = '', v3 = '', v4 = '', v5 = '', v6 = '', v7 = '';
+      while (curParentId && count < 8) {
+        if (
+          curParentId === v0 || curParentId === v1 || curParentId === v2 || curParentId === v3 ||
+          curParentId === v4 || curParentId === v5 || curParentId === v6 || curParentId === v7
+        ) {
+          break;
+        }
+        const directParent = curBox._swapParentRef;
+        const parent: FlagBoxItem | undefined =
+          directParent && directParent.id === curParentId
+            ? directParent
+            : lookupBox(curParentId);
+        if (!parent) break;
+        rootIsSwap = parent.isSwap;
+        count++;
+        if (count === 1) v1 = curParentId;
+        else if (count === 2) v2 = curParentId;
+        else if (count === 3) v3 = curParentId;
+        else if (count === 4) v4 = curParentId;
+        else if (count === 5) v5 = curParentId;
+        else if (count === 6) v6 = curParentId;
+        else if (count === 7) v7 = curParentId;
+        curBox = parent;
+        curParentId = parent.swapParentBoxId;
+      }
+      void v0;
+    }
+    const gen = count + (count > 0 && rootIsSwap ? 1 : 0);
     const identity = buildNodeIdentity(box, settings, gen);
     box.identity = identity;
     box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
-    box.displayLabel = formatNodeName(identity, {
-      showRefTf: settings.showOriginSourceTag,
-      separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
-    });
+    box.displayLabel =
+      settings.showOriginSourceTag && settings.labelFormat !== 'full_chain'
+        ? box.nodeTypeKey
+        : formatNodeName(identity, {
+            showRefTf: settings.showOriginSourceTag,
+            separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
+          });
   }
 }
 
@@ -83,8 +146,10 @@ export function buildBoxPassportsAndChains(params: {
   allComputedBoxes: FlagBoxItem[]; // Includes background HTF boxes (e.g. H4, H1 even when `showBoxes` is off!)
   settings: FlagProSettings;
   digits: number;
+  /** Optional decision timestamp (ms); lineage omits edges/evolution steps known only after this time. */
+  decisionTimeMs?: number;
 }): void {
-  const { activeBoxes, allComputedBoxes, settings, digits } = params;
+  const { activeBoxes, allComputedBoxes, settings, digits, decisionTimeMs } = params;
   if (activeBoxes.length === 0) return;
 
   const boxById = new Map<string, FlagBoxItem>();
@@ -428,6 +493,172 @@ export function buildBoxPassportsAndChains(params: {
       );
     }
 
+    const buildNodeRolesAndRefs = (
+      item: FlagBoxItem
+    ): { roles: string[]; refTfs: string[]; direction: 'bull' | 'bear' | 'unknown' } => {
+      const roles = new Set<string>();
+      const refTfs = new Set<string>();
+      if (item.isOInner) roles.add('Origin');
+      if (item.isPreIP) roles.add('LS');
+      if (item.isBOFlag) roles.add('RS');
+      if (item.isSwap) roles.add('Swap');
+      if (item.dpLinks && item.dpLinks.length > 0) {
+        roles.add('DP');
+        for (const l of item.dpLinks) refTfs.add(l.parentTfTag);
+      }
+      if (item.mouthLinks && item.mouthLinks.length > 0) {
+        roles.add('Mouth');
+        for (const l of item.mouthLinks) refTfs.add(l.parentTfTag);
+      }
+      for (const rawTf of [item.originSourceTfTag, item.lsSourceTfTag]) {
+        if (!rawTf) continue;
+        for (const part of String(rawTf).split(/[+/,\s]+/)) {
+          if (part) refTfs.add(part);
+        }
+      }
+      if (roles.size === 0) roles.add('Flag');
+      const dirBool = item.isSwap
+        ? item.isSwapBull
+        : item.isBOFlag
+          ? item.isRSBull
+          : item.isBullish;
+      const direction: 'bull' | 'bear' | 'unknown' =
+        dirBool === true ? 'bull' : dirBool === false ? 'bear' : 'unknown';
+      return {
+        roles: Array.from(roles).sort(),
+        refTfs: Array.from(refTfs).sort(),
+        direction,
+      };
+    };
+
+    const resolveKnownAtMs = (item: FlagBoxItem): number | null => {
+      const ts = item.isSwap
+        ? item.swapBreakTimeMs || item.confirmationTimeMs
+        : item.isBOFlag
+          ? item.rsBreakTimeMs || item.confirmationTimeMs
+          : item.confirmationTimeMs || item.formationTimeMs;
+      return typeof ts === 'number' && Number.isFinite(ts) && ts > 0 ? ts : null;
+    };
+
+    const resolveParentEdge = (
+      item: FlagBoxItem
+    ): { parentId: string | null; edge: LineageEdgeKind; edgeKnownAtMs: number | null } => {
+      if (item.isSwap && item.swapParentBoxId) {
+        return {
+          parentId: item.swapParentBoxId,
+          edge: 'swap_parent',
+          edgeKnownAtMs:
+            typeof item.swapBreakTimeMs === 'number' && item.swapBreakTimeMs > 0
+              ? item.swapBreakTimeMs
+              : resolveKnownAtMs(item),
+        };
+      }
+      if (item.isBOFlag && item.rsParentBoxId) {
+        return {
+          parentId: item.rsParentBoxId,
+          edge: 'rs_break',
+          edgeKnownAtMs:
+            typeof item.rsBreakTimeMs === 'number' && item.rsBreakTimeMs > 0
+              ? item.rsBreakTimeMs
+              : resolveKnownAtMs(item),
+        };
+      }
+      return { parentId: null, edge: 'unknown', edgeKnownAtMs: null };
+    };
+
+    const selfMeta = buildNodeRolesAndRefs(box);
+    const selfKnownAt = resolveKnownAtMs(box);
+    const selfEdge = resolveParentEdge(box);
+    const selfRef: LineageNodeRefV1 = {
+      nodeId: box.id,
+      tfTag: box.tfTag,
+      roles: selfMeta.roles,
+      refTfs: selfMeta.refTfs,
+      direction: selfMeta.direction,
+      swapGeneration: box.isSwap ? Math.max(1, swapInfo.gen) : 0,
+      edgeFromChild: 'self',
+      knownAtMs: selfKnownAt,
+      parentNodeId: selfEdge.parentId,
+    };
+
+    const lineageAncestors: LineageNodeRefV1[] = [];
+    const visitedIds = new Set<string>([box.id]);
+    let complete = true;
+    let cycleDetected = false;
+    let truncated = false;
+    const maxLineageDepth = 8;
+    let curr: FlagBoxItem = box;
+
+    for (let depth = 0; depth < maxLineageDepth; depth += 1) {
+      const { parentId, edge, edgeKnownAtMs } = resolveParentEdge(curr);
+      if (!parentId) break;
+      if (
+        decisionTimeMs !== undefined &&
+        (edgeKnownAtMs === null || edgeKnownAtMs > decisionTimeMs)
+      ) {
+        complete = false;
+        break;
+      }
+      if (visitedIds.has(parentId)) {
+        cycleDetected = true;
+        complete = false;
+        break;
+      }
+      const parentBox = boxById.get(parentId);
+      if (!parentBox) {
+        complete = false;
+        break;
+      }
+      const parentKnownAt = resolveKnownAtMs(parentBox);
+      if (
+        decisionTimeMs !== undefined &&
+        parentKnownAt !== null &&
+        parentKnownAt > decisionTimeMs
+      ) {
+        complete = false;
+        break;
+      }
+      visitedIds.add(parentId);
+      const pMeta = buildNodeRolesAndRefs(parentBox);
+      const pNext = resolveParentEdge(parentBox);
+      const pSwapGen = parentBox.isSwap ? Math.max(1, resolveSwapLineage(parentBox).gen) : 0;
+      lineageAncestors.push({
+        nodeId: parentBox.id,
+        tfTag: parentBox.tfTag,
+        roles: pMeta.roles,
+        refTfs: pMeta.refTfs,
+        direction: pMeta.direction,
+        swapGeneration: pSwapGen,
+        edgeFromChild: edge,
+        knownAtMs: parentKnownAt,
+        edgeKnownAtMs,
+        parentNodeId: pNext.parentId,
+      });
+      curr = parentBox;
+      if (depth === maxLineageDepth - 1 && pNext.parentId) {
+        truncated = true;
+        complete = false;
+      }
+    }
+
+    const evolutionLineage = evoSteps
+      .filter((s) => decisionTimeMs === undefined || s.timestampMs <= decisionTimeMs)
+      .map((s) => ({
+        role: s.role,
+        knownAtMs: Number.isFinite(s.timestampMs) && s.timestampMs > 0 ? s.timestampMs : null,
+      }));
+
+    const lineage: PatternLineageV1 = {
+      version: 1,
+      decisionTimeMs: decisionTimeMs ?? null,
+      self: selfRef,
+      ancestors: lineageAncestors,
+      evolution: evolutionLineage,
+      complete,
+      cycleDetected,
+      truncated,
+    };
+
     box.passport = {
       boxTfTag: box.tfTag,
       primaryRole: box.conciseRoleTag,
@@ -448,6 +679,7 @@ export function buildBoxPassportsAndChains(params: {
       fractalParents,
       fractalChainText,
       mtfAlignment,
+      lineage,
     };
   }
 }

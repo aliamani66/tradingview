@@ -14,7 +14,7 @@ backtest_router = APIRouter(prefix="/api/backtest", tags=["backtest"])
 
 DEFAULT_CANDLE_LIMIT = 50_000
 MAX_CANDLE_LIMIT = 100_000
-MAX_IMPORT_DAYS = 3 * 365 + 1  # online downloads (dukascopy/yahoo) limited to 3 years per job
+MAX_IMPORT_DAYS = 3 * 365 + 1  # online downloads (dukascopy) limited to 3 years per job
 MAX_LOCAL_IMPORT_DAYS = 25 * 365 + 7  # local MT5 .hcc + terminal history supports multi-decade archives
 HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
@@ -205,8 +205,16 @@ def list_runs(symbol: Optional[str] = Query(None)) -> List[Dict[str, Any]]:
 
 
 @backtest_router.get("/runs/{run_id}")
-def get_run(run_id: str) -> Dict[str, Any]:
-    run = flagpro_service.get_backtest_run(run_id)
+def get_run(
+    run_id: str,
+    include_carry: bool = Query(True),
+    include_trades: bool = Query(True),
+) -> Dict[str, Any]:
+    run = flagpro_service.get_backtest_run(
+        run_id,
+        include_carry=include_carry,
+        include_trades=include_trades,
+    )
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found")
     return run
@@ -215,6 +223,32 @@ def get_run(run_id: str) -> Dict[str, Any]:
 @backtest_router.delete("/runs/{run_id}")
 def delete_run(run_id: str) -> Dict[str, bool]:
     return {"deleted": flagpro_service.delete_backtest_run(run_id)}
+
+
+@backtest_router.get("/presets")
+def list_presets() -> List[Dict[str, Any]]:
+    return flagpro_service.list_backtest_presets()
+
+
+@backtest_router.get("/presets/{preset_ref}")
+def get_preset(preset_ref: str) -> Dict[str, Any]:
+    preset = flagpro_service.get_backtest_preset(preset_ref)
+    if preset is None:
+        raise HTTPException(status_code=404, detail="Preset not found")
+    return preset
+
+
+@backtest_router.post("/presets")
+def save_preset(payload: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        return flagpro_service.save_backtest_preset(payload)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid preset: {exc}")
+
+
+@backtest_router.delete("/presets/{preset_ref}")
+def delete_preset(preset_ref: str) -> Dict[str, bool]:
+    return {"deleted": flagpro_service.delete_backtest_preset(preset_ref)}
 
 
 @backtest_router.post("/inspect-window")
@@ -248,3 +282,38 @@ def inspect_window(payload: Dict[str, Any]) -> Dict[str, Any]:
     cache.upsert_candles(symbol, "1m", bars)
     rebuilt = cache.rebuild_window_from_1m(symbol, from_rounded, to_rounded, INSPECT_REBUILD_TFS)
     return {"copied_m1": len(bars), "rebuilt": rebuilt}
+
+
+_LAB = "/pattern-lab/runs"
+backtest_router.get(_LAB)(flagpro_service.list_pattern_lab_runs)
+backtest_router.get(_LAB + "/{pl_run_id}")(flagpro_service.get_pattern_lab_run)
+
+
+@backtest_router.post(_LAB)
+def save_lab(payload: Dict[str, Any]):
+    return flagpro_service.save_pattern_lab_run(payload)
+
+
+@backtest_router.delete(_LAB + "/{pl_run_id}")
+def delete_lab(pl_run_id: str):
+    return {"deleted": flagpro_service.delete_pattern_lab_run(pl_run_id)}
+
+
+@backtest_router.post(_LAB + "/start")
+def start_lab(payload: Dict[str, Any]):
+    return flagpro_service.start_pattern_lab_run(payload)
+
+
+@backtest_router.post(_LAB + "/{pl_run_id}/unit")
+def lab_unit(pl_run_id: str, payload: Dict[str, Any]):
+    return flagpro_service.change_pattern_lab_run(pl_run_id, "unit", payload)
+
+
+@backtest_router.post(_LAB + "/{pl_run_id}/finalize")
+def lab_finalize(pl_run_id: str, payload: Dict[str, Any]):
+    return flagpro_service.change_pattern_lab_run(pl_run_id, "finalize", payload)
+
+
+@backtest_router.patch(_LAB + "/{pl_run_id}/status")
+def lab_status(pl_run_id: str, payload: Dict[str, Any]):
+    return flagpro_service.change_pattern_lab_run(pl_run_id, "status", payload)

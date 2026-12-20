@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Candle } from '../../types/chart';
 import { buildAlternatingPivots } from '../engine/zigzagEngine';
 import { measureRegisteredPivotStability } from '../engine/pivotStability';
+import { resolveExactPivotOnCandles } from '../engine/pivotTimeMapper';
 import { runFlagProPipeline } from '../engine/pipeline';
 import { resampleCandles } from '../engine/mtfDataManager';
 import { buildOriginScenario, runScenarioAt, scenarioSettings } from './fixtures/originScenario';
@@ -380,5 +381,123 @@ describe('pending node -> independent pivots (spec 6.1 rule 2)', () => {
       expect(snap.independentPivots.some((p) => p.pending), name).toBe(false);
       expect(roleDigest(snap), name).toEqual(FINAL_STATE_BASELINE[name as keyof typeof FINAL_STATE_BASELINE]);
     }
+  });
+});
+
+describe('HTF box extreme preservation on gapped/offset lower-TF charts', () => {
+  it('resolveExactPivotOnCandles never shrinks a low/high pivot price when sub-candles miss the extreme', () => {
+    const t4h = Date.UTC(2026, 11, 14, 22, 0);
+    const sub15m: Candle[] = [
+      { timestamp: t4h - 900_000, open: 3661.5, high: 3662.0, low: 3661.0, close: 3661.8, volume: 10 },
+      { timestamp: t4h + 3_600_000, open: 3657.24, high: 3664.92, low: 3657.24, close: 3659.88, volume: 10 },
+      { timestamp: t4h + 4_500_000, open: 3660.11, high: 3662.07, low: 3658.32, close: 3659.97, volume: 10 },
+    ];
+    const lowRes = resolveExactPivotOnCandles(t4h, '4h', 3652.72, false, sub15m, 0.01);
+    expect(lowRes.barIndex).toBe(1);
+    expect(lowRes.exactPrice).toBe(3652.72);
+
+    const highRes = resolveExactPivotOnCandles(t4h, '4h', 3684.86, true, sub15m, 0.01);
+    expect(highRes.barIndex).toBe(1);
+    expect(highRes.exactPrice).toBe(3684.86);
+  });
+
+  it('keeps the H4 node bottom edge identical between 4h and 15m charts when 15m has missing sub-candles', () => {
+    const h4Step = 4 * 3_600_000;
+    const m15Step = 900_000;
+    const tBase = Date.UTC(2026, 11, 13, 2, 0);
+    // Clean H4 swing matching XAUUSD Dec 13-16: High 3747.74 -> Low 3652.72 (with 3654.27 earlier wick) -> High 3726.60 -> Drop 3613.58
+    const h4Ohlc: Array<[number, number, number, number]> = [
+      [3710, 3720, 3700, 3712],
+      [3712, 3725, 3705, 3718],
+      [3718, 3732, 3710, 3727],
+      [3727, 3747.74, 3710.47, 3712.11], // HH pivot bar (idx 3)
+      [3712.11, 3722.75, 3699.99, 3708.76],
+      [3708.76, 3718.10, 3675.51, 3708.27],
+      [3708.27, 3709.61, 3654.27, 3663.19], // idx 6: contains 17:15 L=3654.27 wick
+      [3663.19, 3672.17, 3659.60, 3661.80],
+      [3657.24, 3684.86, 3652.72, 3670.88], // idx 8: LL pivot bar 22:00 L=3652.72
+      [3670.77, 3708.24, 3670.46, 3696.78],
+      [3696.36, 3712.89, 3673.52, 3674.97],
+      [3675.03, 3719.71, 3672.35, 3719.68],
+      [3719.56, 3726.60, 3702.50, 3702.91], // idx 12: LH pivot bar H=3726.60
+      [3702.91, 3705.74, 3677.30, 3687.14],
+      [3687.14, 3694.54, 3670.48, 3684.64],
+      [3684.64, 3686.86, 3648.22, 3663.87], // breaks below 3652.72
+      [3663.87, 3669.62, 3625.36, 3641.85],
+      [3642.31, 3649.92, 3613.58, 3622.34], // deeper break
+      [3622.34, 3659.79, 3614.88, 3658.60],
+      [3655.42, 3677.35, 3652.89, 3672.02],
+    ];
+    const c4h: Candle[] = h4Ohlc.map(([open, high, low, close], i) => ({
+      timestamp: tBase + i * h4Step,
+      open,
+      high,
+      low,
+      close,
+      volume: 1000,
+    }));
+    // Build 15m series: inside bar 6 (17:15) create L=3654.27; inside bar 8 skip 23:30..01:00 so 15m only shows 23:00 L=3657.24
+    const c15m: Candle[] = [];
+    for (let i = 0; i < c4h.length; i++) {
+      const b = c4h[i];
+      for (let s = 0; s < 16; s++) {
+        const ts = b.timestamp + s * m15Step;
+        if (i === 8 && s >= 6 && s <= 12) continue; // missing 15m bars around the 3652.72 wick
+        const first = s === 0;
+        const last = s === 15;
+        let low = Math.max(b.low, Math.min(b.open, b.close) - 1);
+        let high = Math.min(b.high, Math.max(b.open, b.close) + 1);
+        if (i === 6 && s === 13) low = 3654.27; // lower-left wick below 3657.24
+        else if (i === 8 && first) low = 3657.24; // shallowest low visible in 15m inside bar 8
+        else if (i !== 8 && s === 8) low = b.low;
+        if (s === 8 || (i === 8 && first)) high = b.high;
+        c15m.push({
+          timestamp: ts,
+          open: first ? b.open : b.close,
+          high: Math.max(high, b.open, b.close),
+          low: Math.min(low, b.open, b.close),
+          close: last ? b.close : b.open,
+          volume: 60,
+        });
+      }
+    }
+
+    const base = scenarioSettings();
+    const settings: FlagProSettings = {
+      ...base,
+      historyDaysBack: 0,
+      zigzag: { ...base.zigzag, mode: 'flagpro_swing', depth: 2, swingBars: 3 },
+      timeframes: {
+        ...base.timeframes,
+        '4h': { ...base.timeframes['4h'], showBoxes: true, useAsIndepPivot: true },
+        '15m': { ...base.timeframes['15m'], showBoxes: false, useAsIndepPivot: false },
+      },
+    };
+    const mtf = { '4h': c4h, '15m': c15m };
+    const snap4h = runFlagProPipeline({
+      symbol: 'XAUUSD',
+      chartTf: '4h',
+      chartCandles: c4h,
+      mtfCandles: mtf,
+      settings,
+      pointSize: 0.01,
+      digits: 2,
+    });
+    const snap15m = runFlagProPipeline({
+      symbol: 'XAUUSD',
+      chartTf: '15m',
+      chartCandles: c15m,
+      mtfCandles: mtf,
+      settings,
+      pointSize: 0.01,
+      digits: 2,
+    });
+    const box4h = snap4h.boxes.find((b) => b.tf === '4h' && Math.abs(b.top - 3726.6) < 0.1)!;
+    const box15m = snap15m.boxes.find((b) => b.tf === '4h' && Math.abs(b.top - 3726.6) < 0.1)!;
+    expect(box4h).toBeDefined();
+    expect(box15m).toBeDefined();
+    expect(box4h.bottom).toBe(3652.72);
+    expect(box15m.bottom).toBe(3652.72);
+    expect(box15m.bottom).toBeLessThanOrEqual(3654.27);
   });
 });

@@ -6,7 +6,7 @@
 ## Flow
 
 `classifyOutcome(netMoney, effectiveR)` is defined once in `analyticsEngine.ts` and returns `TradeOutcome`.
-`computePortfolioSimulation` calls it per trade to drive wins, losses, the break-even count and the streaks; the aggregators `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns`, `buildChainAnalytics` and `buildAntiSlFilterAudit` call it per grouped trade.
+`computePortfolioSimulation` calls it per trade to drive wins, losses, the break-even count and the streaks; the aggregators `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns` and `buildChainAnalytics` call it per grouped trade.
 `analyzeBacktestRun`, `searchStrategies`, `buildTimeframeSummary`, `buildNodeTypeTable` and `buildMouthDpTable` call it to count wins and losses for win rate and profit factor; the label itself is not stored, only the counts.
 Not covered by this rule (own R-sign rule via `summarizeTradeStats`, see win-rate): `runFlagProPipeline`, `applyTradeLedger`, `runToSnapshot`, and the Python backend.
 Since E-02 a stopped trade can realize below -1R (candle gapping through the stop fills at the bar open), but the label is unaffected: anything below 0 is still a loss.
@@ -15,11 +15,12 @@ Since E-02 a stopped trade can realize below -1R (candle gapping through the sto
 
 | File | Role | Where | Note |
 |---|---|---|---|
-| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use | `classifyOutcome`, `TradeOutcome`, `computePortfolioSimulation`, `buildPatternKingsLeaderboard`, `buildAntiSlFilterAudit`, `buildPeriodBreakdowns`, `buildChainAnalytics` | Re-exports and applies the rule in the portfolio simulation, kings, anti-SL audit (saved stops = loss, missed wins = win), period and chain breakdowns. |
+| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use | `classifyOutcome`, `TradeOutcome`, `computePortfolioSimulation`, `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns`, `buildChainAnalytics` | Re-exports and applies the rule in the portfolio simulation, kings, period and chain breakdowns. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use | `classifyOutcome`, `analyzeBacktestRun`, `searchStrategies` | Counts wins and losses in the analyzer report, what-if block, hour and direction summaries, and the optimizer. |
 | `frontend/src/flagpro/dashboard/mouthDpTable.ts` | use | `classifyOutcome`, `addTrade` | Counts wins and losses per mouth-DP bucket for closed trades only. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | use | `classifyOutcome`, `buildTimeframeSummary`, `buildNodeTypeTable` | Counts wins and losses per timeframe, zone and 70/30 split bucket for closed trades only. |
 | `frontend/src/flagpro/engine/exitModelEvaluator.ts` | define | `classifyOutcome`, `TradeOutcome`, `evaluateTradeWithExitModel` | Defines `TradeOutcome` and `classifyOutcome` once as the single shared win/loss/breakeven rule. |
+| `frontend/src/flagpro/dashboard/truthAuditEngine.ts` | use | `buildBucketRow`, `classifyOutcome` | Classifies wins/losses in single-zone inspection buckets using `classifyOutcome`. |
 
 ## Inconsistencies
 

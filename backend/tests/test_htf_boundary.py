@@ -6,7 +6,8 @@ from htf_boundary import (
     ny_bucket_start_ms,
     ny_offset_ms,
 )
-from mt5_service import _resample_candles
+from mt5_service import MT5Service, _resample_candles
+import mt5_service as mt5_mod
 
 H_MS = 3_600_000
 DAY_MS = 86_400_000
@@ -124,3 +125,49 @@ def test_cache_resample_window_from_finer_uses_ny_close(tmp_path):
     ).fetchall()
     stamps = [r[0] for r in rows]
     assert stamps[0] == _ts(2024, 3, 10, 21)
+
+
+def test_mt5_offset_rejects_stale_tick_when_fresh_symbol_exists_and_drops_future_bars(monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+
+    svc = MT5Service()
+    svc.connected = True
+    svc._cached_broker_offset_sec = None
+    svc._cached_broker_offset_at = 0.0
+
+    # Real UTC now = 2026-12-18 05:30:00Z; broker clock is UTC+2 (07:30:00)
+    now_sec = float(_ts(2026, 12, 18, 5, 30) // 1000)
+    monkeypatch.setattr(mt5_mod.time, "time", lambda: now_sec)
+    monkeypatch.setattr(svc, "resolve_broker_symbol", lambda s: s)
+
+    # Simulate EURUSD having a 5.5h stale tick (-19800s diff) while XAUUSD has the live tick (+7200s diff)
+    stale_eurusd_tick = SimpleNamespace(time=int(now_sec - 19800))
+    live_xauusd_tick = SimpleNamespace(time=int(now_sec + 7200))
+
+    class FakeMt5:
+        @staticmethod
+        def symbol_info_tick(sym):
+            return stale_eurusd_tick if sym == "EURUSD" else live_xauusd_tick
+
+    monkeypatch.setattr(mt5_mod, "MT5_IMPORTED", True)
+    monkeypatch.setattr(mt5_mod, "mt5", FakeMt5())
+
+    assert svc._get_broker_utc_offset_sec() == 7200
+
+    # Even if ALL symbols had a stale -19800 tick, _rates_to_dicts must not project recent broker bars +7h30m into the future
+    svc._cached_broker_offset_sec = -19800
+    svc._cached_broker_offset_at = now_sec
+    broker_bar_sec = int(now_sec + 7200) - 3600  # true UTC 04:30, broker 06:30
+    dt_type = np.dtype([
+        ("time", "i8"),
+        ("open", "f8"),
+        ("high", "f8"),
+        ("low", "f8"),
+        ("close", "f8"),
+        ("tick_volume", "i8"),
+        ("spread", "i4"),
+    ])
+    rates = np.array([(broker_bar_sec, 3670.0, 3680.0, 3665.0, 3675.0, 100, 15)], dtype=dt_type)
+    converted = svc._rates_to_dicts(rates, 2)
+    assert all(c["timestamp"] <= int(now_sec * 1000) + 300_000 for c in converted)

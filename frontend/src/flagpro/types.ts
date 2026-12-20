@@ -1,5 +1,6 @@
 import { Candle } from '../types/chart';
 import type { NodeIdentity } from './engine/nodeIdentity';
+import type { PatternRuleV1 } from './engine/patternRule';
 import type { NodeGroupingMode } from './dashboard/nodeTypeTable';
 
 export type ExitStrategyModel =
@@ -22,7 +23,30 @@ export type ExitStrategyModel =
   | 'fixed_6r'
   | 'fixed_10r';
 
+export interface SubChainParentConstraint {
+  tfTag: string; // e.g. 'H1', 'M15', 'M5', 'H4'
+  aligned?: boolean; // true = aligned with entry node, false = counter
+  roleContains?: string; // e.g. 'Origin', 'LS', 'RS', 'DP', 'Swap'
+}
+
+export type CoreNodeRole = 'Origin' | 'DP' | 'Swap' | 'RS' | 'LS' | 'Mouth' | 'Flag';
+
+export interface SubChainMotifSpec {
+  id: string;
+  labelFa: string;
+  selfCoreRole?: CoreNodeRole;
+  ancestorRoleContains?: 'Origin' | 'LS' | 'DP' | 'Swap' | 'RS' | 'Mouth';
+  parentConstraints?: SubChainParentConstraint[];
+  anchorIpTfTag?: string;
+  exactSwapGen?: number;
+  swapSourceRole?: string;
+  mouthParentTfTag?: string;
+  dpParentTfTag?: string;
+}
+
 export interface ZoneFilterRule {
+  /** Simulation only. All rules in a frozen basket carry the same policy. */
+  patternRisk?: import('./engine/patternRisk').PatternRiskPolicy;
   id: string;
   label?: string;
   allowedTfs: string[]; // tfTag values, e.g. 'M5'
@@ -33,6 +57,18 @@ export interface ZoneFilterRule {
   slMode?: StopLossMode;
   exitModel?: ExitStrategyModel;
   profileKeys?: string[];
+  /** حداقل فضای باز تا اولین باکس مخالف روبرو بر حسب R (مثلاً 2 یعنی اگر دیوار مخالف زیر 2R بود وارد نشو) */
+  minRoomToWallR?: number;
+  /** الزام هم‌جهت بودن با موج زندهٔ H1/M15 ('aligned_only') یا حذف خلاف جهت ('no_counter') */
+  trendFilter?: 'any' | 'aligned_only' | 'no_counter';
+  /** الزام پرتاب شدن موج از یک باکس هم‌جهت تایم بالاتر (M15/H1/H4/D1) */
+  requireLaunchedFromHtf?: boolean;
+  /** ممنوعیت ورود وقتی قیمت با کندل اسپایک شدید روی گره کوبیده شده ('sharp_spike') */
+  forbidSharpSpike?: boolean;
+  /** قید زیرزنجیرهٔ علّی/تودرتوی موردنیاز این قانون سبد */
+  requiredMotif?: SubChainMotifSpec;
+  /** قید ساختاری نسخه‌دار کشف‌شده در Pattern Lab (PL-40). */
+  patternRule?: PatternRuleV1;
 }
 
 export interface ZoneFilterFields {
@@ -43,6 +79,18 @@ export interface ZoneFilterFields {
   grouping: NodeGroupingMode;
   /** Optional independent rules (OR'd); each keeps its own hours, TFs, side, and zones without cross-leaking. */
   rules?: ZoneFilterRule[];
+  /** حداقل فضای باز تا اولین باکس مخالف روبرو بر حسب R */
+  minRoomToWallR?: number;
+  /** الزام هم‌جهت بودن با موج زندهٔ H1/M15 ('aligned_only') یا حذف خلاف جهت ('no_counter') */
+  trendFilter?: 'any' | 'aligned_only' | 'no_counter';
+  /** الزام پرتاب شدن موج از یک باکس هم‌جهت تایم بالاتر (M15/H1/H4/D1) */
+  requireLaunchedFromHtf?: boolean;
+  /** ممنوعیت ورود وقتی قیمت با کندل اسپایک شدید روی گره کوبیده شده */
+  forbidSharpSpike?: boolean;
+  /** قید زیرزنجیرهٔ علّی/تودرتوی اختیاری */
+  requiredMotif?: SubChainMotifSpec;
+  /** قید ساختاری نسخه‌دار کشف‌شده در Pattern Lab (PL-40). */
+  patternRule?: PatternRuleV1;
 }
 
 export interface ZoneLockSettings extends ZoneFilterFields {
@@ -107,6 +155,7 @@ export const FLAG_LINE_STYLES_ORDER: FlagLineStyle[] = [
 ];
 
 export type BoxDisplayFilter = 'all' | 'setups_only' | 'traded_only' | 'none';
+export type EntryExecutionTimeframe = '1m' | '5m';
 export type BoxExtensionMode = 'until_mitigated' | 'confirm_only' | 'live_infinite';
 export type LabelFormatMode = 'concise' | 'full_chain';
 export type IndepMarkerStyle = 'triangle' | 'stemmed' | 'chevron' | 'badge';
@@ -266,6 +315,41 @@ export type MtfAlignmentStatus = 'aligned' | 'counter' | 'mixed' | 'standalone';
 /**
  * Complete Two-Layer Structural Identity & 3-Dimensional Chain Passport for every Flag Box.
  */
+export type LineageEdgeKind =
+  | 'swap_parent'
+  | 'ls_before_ip'
+  | 'origin_after_ip'
+  | 'rs_break'
+  | 'dp_link'
+  | 'mouth_link'
+  | 'unknown';
+
+export interface LineageNodeRefV1 {
+  nodeId: string;
+  tfTag: string;
+  roles: string[];
+  refTfs: string[];
+  direction: 'bull' | 'bear' | 'unknown';
+  swapGeneration: number;
+  edgeFromChild: LineageEdgeKind | 'self';
+  knownAtMs: number | null;
+  edgeKnownAtMs?: number | null;
+  parentNodeId: string | null;
+  truncated?: boolean;
+  cycleDetected?: boolean;
+}
+
+export interface PatternLineageV1 {
+  version: 1;
+  decisionTimeMs: number | null;
+  self: LineageNodeRefV1;
+  ancestors: LineageNodeRefV1[];
+  evolution: Array<{ role: string; knownAtMs: number | null }>;
+  complete: boolean;
+  cycleDetected: boolean;
+  truncated: boolean;
+}
+
 export interface BoxNodePassport {
   boxTfTag: string;
   primaryRole: string;
@@ -302,6 +386,8 @@ export interface BoxNodePassport {
   fractalParents: FractalParentNode[];
   fractalChainText: string;
   mtfAlignment: MtfAlignmentStatus;
+  /** Optional versioned decision-time structural lineage for Pattern Lab (PL-07). */
+  lineage?: PatternLineageV1;
 }
 
 /** A break of one edge of a higher-timeframe box that a lower-timeframe node is linked to. */
@@ -408,6 +494,11 @@ export interface FlagBoxItem {
   /** Independent Pivots (`IP-H` / `IP-L`) that directly bounced off THIS node */
   reactedByIps?: IpReactionLink[];
   passport?: BoxNodePassport;
+  /** Memoized `stableBoxKey` strings & numeric cache key (since `tf`, `topPivotTimeMs`, `bottomPivotTimeMs` are immutable). */
+  _keyNy?: string;
+  _keyEpoch?: string;
+  _numKey?: number;
+  _swapParentRef?: FlagBoxItem;
 }
 
 export interface RSOriginLineItem {
@@ -429,10 +520,10 @@ export const TP_R_MULTIPLIERS = [1, 2, 3, 4, 6, 10] as const;
 export const TP_COUNT = 6;
 
 /**
- * 6-tranche scale-out weights (25% TP1, 25% TP2, 15% TP3, 15% TP4, 10% TP5, 10% TP6).
+ * 6-tranche equal scale-out weights (1/6 at each of TP1..TP6; 0.01 lot each at 0.06 standard lot).
  * Sum = 1.00.
  */
-export const SCALE_OUT_WEIGHTS = [0.25, 0.25, 0.15, 0.15, 0.1, 0.1] as const;
+export const SCALE_OUT_WEIGHTS = [1 / 6, 1 / 6, 1 / 6, 1 / 6, 1 / 6, 1 / 6] as const;
 
 export function tpLevelToR(level: number): number {
   if (level <= 0) return 0;
@@ -504,6 +595,35 @@ export interface SingleSlModeOutcome {
   stoppedOut?: boolean;
 }
 
+export type SwingTrendDir = 'up' | 'down' | 'range';
+export type EntryTrendAlignment = 'aligned' | 'counter' | 'neutral';
+export type ApproachSpeedKind = 'gentle_pullback' | 'normal' | 'sharp_spike';
+export type RoomToWallBucket = 'blocked_lt_1r' | 'tight_1_to_2r' | 'good_2_to_3r' | 'open_3r_plus';
+
+export interface EntryMarketContext {
+  /** جهت موج زنده در تایم H1 و M15 (صرفاً از کندل‌های بسته‌شده تا لحظه ورود) */
+  h1Trend: SwingTrendDir;
+  m15Trend: SwingTrendDir;
+  /** آیا جهت معامله (BUY/SELL) با موج زندهٔ H1 (و در صورت رنج بودن H1، با M15) هم‌جهت است؟ */
+  trendAlignment: EntryTrendAlignment;
+  /** سرعت نزدیک شدن ۳ کندل آخر قبل از ورود به لبهٔ باکس */
+  approachSpeed: ApproachSpeedKind;
+  /** خاستگاه حرکت: آیا موج فعلی در ۴۸ ساعت گذشته از برخورد به یک باکس زندهٔ هم‌جهت تایم بالاتر (M15/H1/H4/D1) پرتاب شده است؟ */
+  launchedFromHtfTf: string | null;
+  launchedFromHtfRole: string | null;
+  /** نزدیک‌ترین باکس زندهٔ مخالف در مسیر سود معامله (M5 و بالاتر، و هم‌تایم یا بالاتر از خود گره) */
+  opposingWallTf: string | null;
+  opposingWallRole: string | null;
+  /** فاصلهٔ قیمتی خام تا لبهٔ ورود باکس مخالف روبرو (۰ اگر نقطهٔ ورود داخل باکس مخالف باشد؛ null اگر هیچ مانعی جلو نباشد) */
+  wallDistPrice: number | null;
+  roomPips: number | null;
+  /** نسبت فاصله تا مانع به ریسک پایهٔ معامله (برای ۴ مدل استاپ هم می‌توان wallDistPrice را بر slModes[m].riskPrice تقسیم کرد) */
+  roomR: number | null;
+  roomBucket: RoomToWallBucket;
+  /** خلاصهٔ کوتاه فارسی برای نمایش در ژورنال و اکسل */
+  summaryFa: string;
+}
+
 export interface SimulatedTradeSetup {
   id: string;
   boxId: string;
@@ -558,6 +678,8 @@ export interface SimulatedTradeSetup {
   slModes: Record<StopLossMode, SingleSlModeOutcome>;
   /** Complete Node Passport & 3-Dimensional Chains attached to this setup */
   passport?: BoxNodePassport;
+  /** Causal entry-time market context (room-to-wall, live H1/M15 trend, approach speed, HTF launch origin) */
+  entryContext?: EntryMarketContext;
   color: string;
   /** Set when the trade's node was removed by the engine after the trade had entered (market time of the removal) */
   nodeRemovedAtMs?: number;
@@ -654,6 +776,8 @@ export interface FlagProSettings {
 
   // 5. Phase 6: Trade Simulation, Stop Loss & Golden Kings
   enableTradeSimulation: boolean;
+  /** Execution / entry resolution timeframe ('1m' or '5m'); when '5m', excludes 1m completely matching 5m+ backtest. */
+  entryTimeframe?: EntryExecutionTimeframe;
   autoDrawTrades: boolean;
   showTradeShading: boolean;
   uniqueTradeColors: boolean;
@@ -847,6 +971,7 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   originHighColor: '#ff00ff',
 
   enableTradeSimulation: true,
+  entryTimeframe: '1m',
   autoDrawTrades: false,
   showTradeShading: true,
   uniqueTradeColors: true,

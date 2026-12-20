@@ -78,6 +78,28 @@ export const ZONE_LOCK_APPLY_MODE_LABELS_FA: Record<ZoneLockApplyMode, string> =
   keep: 'نگه داشتن قبلی‌ها',
 };
 
+export function describeContextFiltersFa(
+  f: Pick<ZoneFilterRule, 'minRoomToWallR' | 'trendFilter' | 'requireLaunchedFromHtf' | 'forbidSharpSpike' | 'requiredMotif' | 'patternRule'>
+): string {
+  const parts: string[] = [];
+  if (f.patternRule) {
+    const r=f.patternRule;
+    parts.push('شرط ساختاری '+(r.exactNodeTypeKey || r.nodeRoles?.join(' + ') || 'مشترک'));
+    if (r.ancestors?.length) parts.push(r.ancestors.length+' گام نسب');
+    if (r.nestedParents?.length) parts.push('والد '+r.nestedParents.map(p=>p.tfTag).join('، '));
+    if (r.context) parts.push('زمینه '+Object.keys(r.context).join('، '));
+  }
+  if (f.requiredMotif?.labelFa) parts.push(`زنجیره: ${f.requiredMotif.labelFa}`);
+  if (typeof f.minRoomToWallR === 'number' && f.minRoomToWallR > 0) {
+    parts.push(`فضا≥${f.minRoomToWallR}R`);
+  }
+  if (f.trendFilter === 'aligned_only') parts.push('هم‌جهت موج');
+  else if (f.trendFilter === 'no_counter') parts.push('بدون خلاف‌موج');
+  if (f.requireLaunchedFromHtf) parts.push('خاستگاه HTF');
+  if (f.forbidSharpSpike) parts.push('بدون اسپایک');
+  return parts.join(' · ');
+}
+
 /**
  * Lines for the lock card, in order: zones, timeframes, hours (Iran time), side, exit model, source,
  * and the apply mode when given.
@@ -96,7 +118,9 @@ export function describeZoneLockFa(
       const exitPart = r.exitModel
         ? ` · ${EXIT_MODEL_SHORT_LABELS[r.exitModel] ?? r.exitModel}`
         : '';
-      return `${tag}: ${zCnt} · ${r.allowedTfs.join('، ')} · ${describeHoursFa(r.allowedHours)} · ${SIDE_LABEL_FA[r.side]}${slPart}${exitPart}`;
+      const ctxPart = describeContextFiltersFa(r);
+      const ctxStr = ctxPart ? ` · ${ctxPart}` : '';
+      return `${tag}: ${zCnt} · ${r.allowedTfs.join('، ')} · ${describeHoursFa(r.allowedHours)} · ${SIDE_LABEL_FA[r.side]}${slPart}${exitPart}${ctxStr}`;
     });
     const exitLine = `خروج: ${EXIT_MODEL_SHORT_LABELS[effectiveExit] ?? effectiveExit}`;
     const lines = [...ruleLines, exitLine];
@@ -112,7 +136,8 @@ export function describeZoneLockFa(
   const hoursLine = `ساعت (ایران): ${describeHoursFa(lock.allowedHours)}`;
   const sideLine = `جهت: ${SIDE_LABEL_FA[lock.side]}`;
   const exitLine = `خروج: ${EXIT_MODEL_SHORT_LABELS[effectiveExit] ?? effectiveExit}`;
-  const lines = [zoneLine, tfLine, hoursLine, sideLine, exitLine];
+  const ctxSummary = describeContextFiltersFa(lock);
+  const lines = [zoneLine, tfLine, hoursLine, sideLine, ...(ctxSummary ? [`زمینه: ${ctxSummary}`] : []), exitLine];
   if (lock.sourceLabel !== undefined) lines.push(`منبع: ${lock.sourceLabel}`);
   if (applyMode) lines.push(`معامله‌های قبلی: ${ZONE_LOCK_APPLY_MODE_LABELS_FA[applyMode]}`);
   return lines;
@@ -128,10 +153,11 @@ export function buildZoneLockSummaryModel(
     const zCnt = r.selectedZoneKeys.length === 0 ? 'همه نواحی' : `${r.selectedZoneKeys.length} ناحیه`;
     const label = r.label || `قانون ${i + 1}`;
     const effExit = r.exitModel ?? lock.exitModel ?? fallbackExitModel;
+    const ctxSummary = describeContextFiltersFa(r);
     return {
       id: r.id,
       label,
-      summary: `${zCnt} · ${r.allowedTfs.join('، ')} · ${describeHoursFa(r.allowedHours)} · ${SIDE_LABEL_FA[r.side]}`,
+      summary: `${zCnt} · ${r.allowedTfs.join('، ')} · ${describeHoursFa(r.allowedHours)} · ${SIDE_LABEL_FA[r.side]}${ctxSummary ? ` · ${ctxSummary}` : ''}`,
       slLabel: r.slMode ? `SL: ${SL_MODE_SHORT_LABELS_FA[r.slMode]}` : null,
       exitLabel: EXIT_MODEL_SHORT_LABELS[effExit] ?? effExit,
     };
@@ -159,6 +185,7 @@ export function extractZoneLockRules(
   return [
     {
       id: 'lock-rule-1',
+      ...(lock.patternRule ? {patternRule:lock.patternRule} : {}),
       label: lock.sourceLabel || 'قانون ۱',
       allowedTfs: [...lock.allowedTfs],
       allowedHours: [...lock.allowedHours].sort((a, b) => a - b),

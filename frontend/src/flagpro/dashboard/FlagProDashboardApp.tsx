@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2 } from 'lucide-react';
 import {
   backtestApi,
+  type StoredRun,
   StoredRunSummary,
 } from '../backtest/backtestApi';
 import { BacktestTrade } from '../backtest/tradePass';
@@ -11,6 +12,7 @@ import {
   tradeMatchesZoneFilter,
 } from '../engine/zoneLock';
 import { EXIT_STRATEGY_MODELS } from '../engine/exitModelEvaluator';
+import { formatEntryContextSummaryFa, resolveRoomRForSlMode } from '../engine/entryContextEngine';
 import {
   deleteScenarioFromDb,
   fetchFlagProSnapshotFromDb,
@@ -33,9 +35,6 @@ import {
   ZoneLockSettings,
 } from '../types';
 import {
-  AntiSlFilterId,
-  buildAntiSlFilterAudit,
-  buildChainAnalytics,
   buildFourSlModeBattle,
   buildPatternKingsLeaderboard,
   buildPeriodBreakdowns,
@@ -43,40 +42,64 @@ import {
   computePortfolioSimulation,
   DashboardMoneyConfig,
   DEFAULT_LOT_SIZE,
+  DEFAULT_RISK_PER_TRADE_USD,
   DEFAULT_STARTING_BALANCE,
   defaultPipValuePerStdLot,
   EvaluatedMoneyTrade,
   ExitStrategyModel,
-  setupMatchesAnyAntiSlFilter,
+  PositionSizingMode,
+  computeStagnationStats,
+  StagnationMonthlyStats,
 } from './analyticsEngine';
 import {
-  buildSmartAuditLines,
-  extractStrategyCategories,
+  RecurringSubChainHit,
+  upsertRuleSortedBySpecificity,
+} from '../engine/subChainMotifEngine';
+import {
+  isUnidentifiedSimpleFlag,
   loadAnalyzerRules,
-  pickDefaultCategory,
   saveAnalyzerRules,
-  STRATEGY_CATEGORY_LABELS_FA,
-  StrategyCategories,
-  StrategyCategoryId,
-  StrategyRankSortBy,
 } from './backtestAnalyzer';
 import {
   AnalyzerDashboardFilter,
   BacktestAnalyzerView,
   BasketOverrideMode,
-  buildAnalyzerDatasetSig,
-  buildAnalyzerEvalSig,
-  buildRuleFromProfile,
   deriveUnionFromRules,
-  profileSelectionKey,
-  SelectedStrategyRef,
   ZoneSourceTag,
 } from './BacktestAnalyzerView';
 import { describeHoursFa, extractZoneLockRules } from '../ui/zoneLockSummary';
 import { BacktestPanel, BacktestRunLiveStatus } from './BacktestPanel';
-import { DashboardChainsTab } from './DashboardChainsTab';
+import {
+  findExternalRunningJobs,
+  formatExternalRunSummary,
+  resolveRequestedSymbolOnRunLoad,
+  shouldPollStoredRuns,
+} from './backtestPanelLogic';
 import { DashboardReactionTab } from './DashboardReactionTab';
-import { DashboardValidationTab } from './DashboardValidationTab';
+import { DashboardTruthScanTab } from './DashboardTruthScanTab';
+import { DashboardPatternLabTab } from './DashboardPatternLabTab';
+import { DashboardMonthlyScreenerTab } from './DashboardMonthlyScreenerTab';
+import type {
+  MonthlyScreenerResult,
+  MonthlyScreenerVaultReport,
+} from './monthlyConsistentScreener';
+import { splitPatternLabDataset } from './patternLab/split';
+import { canonicalJson } from './patternLab/profile';
+import { buildLabSource } from './patternLab/source';
+import { checkVaultExposure, recordVaultExposure } from './patternLab/exposure';
+import { DashboardValidationTab, ValidationCachedResult } from './DashboardValidationTab';
+import {
+  evaluateBasketOnLockbox,
+  loadLockboxEnabled,
+  LockboxUiReport,
+  partitionBacktestLockboxPool,
+  saveLockboxEnabled,
+} from './validationLab';
+import {
+  DashboardBusyProvider,
+  useDashboardBusy,
+  yieldForPaint,
+} from './DashboardLoadingOverlay';
 import { buildReactionTable } from './reactionTable';
 import { DashboardEquityTab } from './DashboardEquityTab';
 import { DashboardHeaderKpis } from './DashboardHeaderKpis';
@@ -101,6 +124,7 @@ import { buildMouthDpTable } from './mouthDpTable';
 import {
   buildNodeTypeTable,
   splitTimeMs,
+  NodeGroupingMode,
 } from './nodeTypeTable';
 import { TableSortState } from './tableSort';
 import './dashboard.css';
@@ -291,6 +315,29 @@ export function resolveUniformChartSyncModels(params: {
   };
 }
 
+const H4_PLUS_TF_TAGS = new Set(['H4', 'D1', 'W1']);
+
+/** True when the active manual basket filter explicitly includes any H4/D1/W1 timeframe. */
+export function filterExplicitlyAllowsH4Plus(filter: AnalyzerDashboardFilter | null): boolean {
+  if (!filter) return false;
+  if (filter.allowedTfs?.some((tf) => H4_PLUS_TF_TAGS.has(tf))) return true;
+  return Boolean(filter.rules?.some((r) => r.allowedTfs?.some((tf) => H4_PLUS_TF_TAGS.has(tf))));
+}
+
+/**
+ * Excludes macro H4/D1/W1 setups from dashboard header `activeSetups` when `excludeH4Plus` is on
+ * and the user has not explicitly picked H4+ inside a basket filter.
+ */
+export function resolveHeaderActiveSetups(params: {
+  pool: SimulatedTradeSetup[];
+  analyzerFilter: AnalyzerDashboardFilter | null;
+  excludeH4Plus: boolean;
+}): SimulatedTradeSetup[] {
+  const { pool, analyzerFilter, excludeH4Plus } = params;
+  if (!excludeH4Plus || filterExplicitlyAllowsH4Plus(analyzerFilter)) return pool;
+  return pool.filter((t) => !H4_PLUS_TF_TAGS.has(t.tfTag ?? ''));
+}
+
 export function resolveActiveSetupPool(params: {
   snapshot: FlagProComputedSnapshot | null;
   isRunSource: boolean;
@@ -318,7 +365,6 @@ export function buildScenarioSettingsPatch(params: {
   sourceLabel?: string;
   isBacktestSnapshot?: boolean;
   basketOverrideMode?: BasketOverrideMode;
-  enabledAntiSlFilters?: Set<AntiSlFilterId>;
 }): Partial<FlagProSettings> {
   const {
     activeSettings,
@@ -329,7 +375,6 @@ export function buildScenarioSettingsPatch(params: {
     sourceLabel,
     isBacktestSnapshot = false,
     basketOverrideMode = 'per_rule',
-    enabledAntiSlFilters,
   } = params;
   const rawLock = analyzerFilter
     ? buildZoneLockFromSelection({
@@ -362,20 +407,8 @@ export function buildScenarioSettingsPatch(params: {
       }
     : { ...activeSettings };
 
-  const antiSlPatch: Partial<FlagProSettings> = enabledAntiSlFilters
-    ? {
-        filterNightHours: enabledAntiSlFilters.has('night'),
-        filterPreLondonHunt: enabledAntiSlFilters.has('pre_london'),
-        filterToxicPatterns: enabledAntiSlFilters.has('toxic'),
-        filterSingleLS: enabledAntiSlFilters.has('single_ls'),
-        filterPureFlags: enabledAntiSlFilters.has('pure_flag'),
-        filterLowRewardVsFriction: enabledAntiSlFilters.has('friction'),
-      }
-    : {};
-
   return {
     ...basePatch,
-    ...antiSlPatch,
     slMode: slModeOverride,
     exitModel,
     ...(typeof minStopPips === 'number' && Number.isFinite(minStopPips)
@@ -393,16 +426,8 @@ export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): 
   analyzerFilter: AnalyzerDashboardFilter | null;
   basketRules: ZoneFilterRule[];
   tablesUseActiveFilter: boolean;
-  enabledAntiSlFilters: Set<AntiSlFilterId>;
 } {
   const patch = sc.settingsPatch ?? {};
-  const enabledAntiSlFilters = new Set<AntiSlFilterId>();
-  if (patch.filterNightHours) enabledAntiSlFilters.add('night');
-  if (patch.filterPreLondonHunt) enabledAntiSlFilters.add('pre_london');
-  if (patch.filterToxicPatterns) enabledAntiSlFilters.add('toxic');
-  if (patch.filterSingleLS) enabledAntiSlFilters.add('single_ls');
-  if (patch.filterPureFlags) enabledAntiSlFilters.add('pure_flag');
-  if (patch.filterLowRewardVsFriction) enabledAntiSlFilters.add('friction');
 
   const normalizedLock = normalizeZoneLock(patch.zoneLock);
   const slModeOverride =
@@ -426,7 +451,6 @@ export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): 
       analyzerFilter: null,
       basketRules: [],
       tablesUseActiveFilter: false,
-      enabledAntiSlFilters,
     };
   }
   const rules = extractZoneLockRules(normalizedLock).map((r) => ({
@@ -450,7 +474,6 @@ export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): 
     analyzerFilter,
     basketRules: rules,
     tablesUseActiveFilter: true,
-    enabledAntiSlFilters,
   };
 }
 
@@ -458,18 +481,41 @@ export interface JournalCsvRow {
   symbol: string;
   tfTag: string;
   nodeName: string;
+  roleTag: string;
+  passportDescriptionFa: string;
+  causalChain: string;
+  fractalChain: string;
   side: 'BUY' | 'SELL';
   entryTimeUtc: string;
   entryPrice: string;
+  riskPips: string;
   appliedSlMode: string;
   appliedExitModel: string;
   resolvedSlPrice: string;
   resolvedExitPrice: string;
   resolvedR: string;
+  mfeR: string;
   netMoney: string;
   exitReason: string;
   matchedRuleLabel: string;
+  matchedRuleId: string;
+  h1Trend: string;
+  m15Trend: string;
+  trendAlignment: string;
+  approachSpeed: string;
+  launchedFromHtf: string;
+  launchedFromRole: string;
+  opposingWallTf: string;
+  opposingWallRole: string;
+  roomPips: string;
+  roomR: string;
+  roomBucket: string;
+  entryContextFa: string;
+  appliedLot: string;
+  oversizedRisk: string;
 }
+
+const csvCell = (v: string): string => `"${v.replace(/[\r\n]+/g, ' ').replace(/"/g, '""')}"`;
 
 export function buildJournalCsvRows(
   symbol: string,
@@ -481,21 +527,47 @@ export function buildJournalCsvRows(
     const slPrice = row.resolvedSlPrice ?? t.slPrice;
     const exitPrice = row.resolvedExitPrice ?? 0;
     const rVal = row.resolvedR ?? row.effectiveR;
+    const slModeMfe = row.appliedSlMode ? t.slModes?.[row.appliedSlMode]?.mfeR : undefined;
+    const mfeVal = row.mfeR ?? slModeMfe ?? t.mfeR;
+    const ec = t.entryContext;
+    const resolvedRoom = ec ? resolveRoomRForSlMode(t, row.appliedSlMode ?? 'atr_buffer') : null;
+    const roomRVal = resolvedRoom ? resolvedRoom.roomR : ec?.roomR ?? null;
     return {
       symbol,
       tfTag: t.tfTag,
       nodeName: t.nodeName || t.conciseRole,
+      roleTag: t.roleTag || t.conciseRole || '',
+      passportDescriptionFa: t.passport?.descriptionFa ?? '',
+      causalChain: t.passport?.causalChainText ?? '',
+      fractalChain: t.passport?.fractalChainText ?? '',
       side: t.isBuy ? 'BUY' : 'SELL',
       entryTimeUtc: new Date(t.entryTimeMs).toISOString(),
       entryPrice: t.entryPrice.toFixed(digits),
+      riskPips: Number.isFinite(row.riskPips) ? row.riskPips.toFixed(1) : '',
       appliedSlMode: row.appliedSlMode ?? 'atr_buffer',
       appliedExitModel: row.appliedExitModel ?? 'scale_out_be',
       resolvedSlPrice: slPrice.toFixed(digits),
       resolvedExitPrice: exitPrice > 0 ? exitPrice.toFixed(digits) : '',
       resolvedR: String(rVal),
+      mfeR: typeof mfeVal === 'number' && Number.isFinite(mfeVal) ? mfeVal.toFixed(2) : '',
       netMoney: String(roundWholeDollar(row.netMoney)),
       exitReason: row.resolvedExitReason ?? row.outcomeLabel,
       matchedRuleLabel: row.matchedRuleLabel ?? '',
+      matchedRuleId: row.matchedRuleId ?? row.setup.matchedRuleId ?? '',
+      h1Trend: ec?.h1Trend ?? '',
+      m15Trend: ec?.m15Trend ?? '',
+      trendAlignment: ec?.trendAlignment ?? '',
+      approachSpeed: ec?.approachSpeed ?? '',
+      launchedFromHtf: ec?.launchedFromHtfTf ?? '',
+      launchedFromRole: ec?.launchedFromHtfRole ?? '',
+      opposingWallTf: ec?.opposingWallTf ?? '',
+      opposingWallRole: ec?.opposingWallRole ?? '',
+      roomPips: ec?.roomPips != null ? ec.roomPips.toFixed(1) : '',
+      roomR: roomRVal != null ? roomRVal.toFixed(2) : '',
+      roomBucket: resolvedRoom ? resolvedRoom.roomBucket : ec?.roomBucket ?? '',
+      entryContextFa: formatEntryContextSummaryFa(t, row.appliedSlMode ?? 'atr_buffer') ?? '',
+      appliedLot: row.appliedLot != null ? row.appliedLot.toFixed(2) : '',
+      oversizedRisk: row.isOversizedForRisk ? 'OVERSIZED_MIN_LOT' : '',
     };
   });
 }
@@ -520,12 +592,33 @@ export function buildDashboardJournalCsv(
     'NetMoney',
     'MatchedRule',
     'ExitReason',
+    'RoleTag',
+    'PassportDescriptionFa',
+    'CausalChain',
+    'FractalChain',
+    'RiskPips',
+    'MfeR',
+    'H1_Trend',
+    'M15_Trend',
+    'TrendAlignment',
+    'ApproachSpeed',
+    'LaunchedFromHTF',
+    'LaunchedFromRole',
+    'OpposingWallTF',
+    'OpposingWallRole',
+    'RoomPips',
+    'RoomR',
+    'RoomBucket',
+    'EntryContextFa',
+    'AppliedLot',
+    'OversizedRisk',
+    'MatchedRuleId',
   ].join(',');
   const rows = buildJournalCsvRows(symbol, evaluatedTrades, digits).map((r) =>
     [
       r.symbol,
       r.tfTag,
-      `"${r.nodeName.replace(/"/g, '""')}"`,
+      csvCell(r.nodeName),
       r.side,
       r.entryTimeUtc,
       r.entryPrice,
@@ -535,8 +628,29 @@ export function buildDashboardJournalCsv(
       r.resolvedExitPrice,
       r.resolvedR,
       r.netMoney,
-      `"${r.matchedRuleLabel.replace(/"/g, '""')}"`,
-      `"${r.exitReason.replace(/"/g, '""')}"`,
+      csvCell(r.matchedRuleLabel),
+      csvCell(r.exitReason),
+      csvCell(r.roleTag),
+      csvCell(r.passportDescriptionFa),
+      csvCell(r.causalChain),
+      csvCell(r.fractalChain),
+      r.riskPips,
+      r.mfeR,
+      r.h1Trend,
+      r.m15Trend,
+      r.trendAlignment,
+      r.approachSpeed,
+      r.launchedFromHtf,
+      csvCell(r.launchedFromRole),
+      r.opposingWallTf,
+      csvCell(r.opposingWallRole),
+      r.roomPips,
+      r.roomR,
+      r.roomBucket,
+      csvCell(r.entryContextFa),
+      r.appliedLot,
+      r.oversizedRisk,
+      csvCell(r.matchedRuleId),
     ].join(',')
   );
   return [header, ...rows].join('\n');
@@ -592,11 +706,47 @@ function toInspectableBacktestTrade(
   };
 }
 
-export const FlagProDashboardApp: React.FC = () => {
+export const FlagProDashboardApp: React.FC = () => (
+  <DashboardBusyProvider>
+    <FlagProDashboardInner />
+  </DashboardBusyProvider>
+);
+
+const FlagProDashboardInner: React.FC = () => {
+  const busy = useDashboardBusy();
+  const busySeqRef = useRef(0);
+  const pendingRenderBusyIdsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    if (pendingRenderBusyIdsRef.current.length === 0) return;
+    const ids = pendingRenderBusyIdsRef.current.splice(0, pendingRenderBusyIdsRef.current.length);
+    for (const id of ids) busy.endBusy(id);
+  });
+
+  const runDeferredUiUpdate = async (titleFa: string, detailFa: string, applyFn: () => void) => {
+    if (rawPool.length < 250) {
+      applyFn();
+      return;
+    }
+    const id = `ui_recalc_${++busySeqRef.current}`;
+    busy.beginBusy({ id, titleFa, detailFa });
+    await yieldForPaint();
+    pendingRenderBusyIdsRef.current.push(id);
+    applyFn();
+  };
+
   const initialSymbol =
     new URLSearchParams(window.location.search).get('symbol') || '';
 
+  const [labVisited,setLabVisited]=useState(false);
   const [activeTab, setActiveTab] = useState<DashboardTabId>('analyzer');
+  const dashboardMain = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('tab') === 'pattern_lab') setActiveTab('pattern_lab');
+  }, []);
+  useEffect(() => {
+    if (activeTab === 'pattern_lab' && dashboardMain.current) dashboardMain.current.scrollTop = 0;
+  }, [activeTab]);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [themeId, setThemeIdState] = useState<DashboardThemeId>(() => loadDashboardTheme());
   const handleChangeTheme = (next: DashboardThemeId) => {
@@ -604,8 +754,11 @@ export const FlagProDashboardApp: React.FC = () => {
     saveDashboardTheme(next);
   };
   const [selectedSymbol, setSelectedSymbol] = useState<string>(initialSymbol);
+  const pendingUrlSymbolRef = useRef<string>(initialSymbol);
   const [storedSymbols, setStoredSymbols] = useState<StoredSymbolSummary[]>([]);
   const [storedRuns, setStoredRuns] = useState<StoredRunSummary[]>([]);
+  const [labLoadError, setLabLoadError] = useState('');
+  const [labLoading, setLabLoading] = useState(true);
   const [dataSource, setDataSourceState] = useState<DashboardSource>(
     loadInitialDashboardSource
   );
@@ -619,9 +772,12 @@ export const FlagProDashboardApp: React.FC = () => {
   const [analyzerMinSample, setAnalyzerMinSample] = useState<number>(
     () => loadAnalyzerRules().minSample
   );
-  const [analyzerAutoAuditLines, setAnalyzerAutoAuditLines] = useState<string[] | null>(null);
-  const [categoriesEvalSig, setCategoriesEvalSig] = useState<string>('');
   const [filterResetSeq, setFilterResetSeq] = useState<number>(0);
+  const [lockedAnalyzerZoneScope, setLockedAnalyzerZoneScope] = useState<{
+    zoneKeys: string[];
+    grouping: NodeGroupingMode;
+    sourceLabel: string;
+  } | null>(null);
   const basketSourceRef = useRef<'auto' | 'manual'>(
     initialBasket.basketRules.length > 0 ? 'manual' : 'auto'
   );
@@ -632,14 +788,6 @@ export const FlagProDashboardApp: React.FC = () => {
   const [basketOverrideMode, setBasketOverrideModeState] = useState<BasketOverrideMode>(
     initialBasket.basketOverrideMode
   );
-  const [analyzerCategories, setAnalyzerCategories] = useState<StrategyCategories | null>(null);
-  const [analyzerActiveCategory, setAnalyzerActiveCategory] =
-    useState<StrategyCategoryId | null>(null);
-  const [analyzerSelectedStrategy, setAnalyzerSelectedStrategy] =
-    useState<SelectedStrategyRef | null>(null);
-  const [analyzerMaxEqDdCapPct, setAnalyzerMaxEqDdCapPct] = useState<number>(0);
-  const [analyzerRankSortBy, setAnalyzerRankSortBy] =
-    useState<StrategyRankSortBy>('category_default');
   const [analyzerFilter, setAnalyzerFilter] = useState<AnalyzerDashboardFilter | null>(() =>
     filterFromBasketRules(initialBasket.basketRules)
   );
@@ -662,33 +810,6 @@ export const FlagProDashboardApp: React.FC = () => {
   };
   const setZoneSources = (next: Record<string, ZoneSourceTag[]>) => setZoneSourcesState(next);
   const setBasketOverrideMode = (next: BasketOverrideMode) => setBasketOverrideModeState(next);
-  const [enabledAntiSlFilters, setEnabledAntiSlFilters] = useState<Set<AntiSlFilterId>>(() => {
-    try {
-      const raw = localStorage.getItem('flagpro_antisl_filters_v1');
-      if (raw) {
-        const arr = JSON.parse(raw);
-        if (Array.isArray(arr)) return new Set(arr as AntiSlFilterId[]);
-      }
-    } catch {}
-    return new Set();
-  });
-
-  const updateAntiSlFilters = (next: Set<AntiSlFilterId>) => {
-    setEnabledAntiSlFilters(next);
-    try {
-      localStorage.setItem(
-        'flagpro_antisl_filters_v1',
-        JSON.stringify(Array.from(next))
-      );
-    } catch {}
-  };
-
-  const toggleAntiSlFilter = (id: AntiSlFilterId) => {
-    const next = new Set(enabledAntiSlFilters);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    updateAntiSlFilters(next);
-  };
 
   const [tableSorts, setTableSorts] = useState<Record<string, TableSortState>>({});
   const toggleTblSort = (tbl: string, key: string) => {
@@ -705,7 +826,74 @@ export const FlagProDashboardApp: React.FC = () => {
     return cur && cur.key === key ? (cur.desc ? ' ↓' : ' ↑') : '';
   };
 
-  const [snapshot, setSnapshot] = useState<FlagProComputedSnapshot | null>(null);
+  const [rawSnapshot, setSnapshot] = useState<FlagProComputedSnapshot | null>(null);
+  const [lockboxEnabled, setLockboxEnabled] = useState<boolean>(() => loadLockboxEnabled(false));
+  const [revealedLockboxBasketSig, setRevealedLockboxBasketSig] = useState<string | null>(null);
+  const isRunSource = isBacktestSnapshot(rawSnapshot) || dataSource.kind === 'run';
+
+  const labGeneration=useRef(0);
+  const [loadedLab,setLoadedLab]=useState<{run:StoredRun; snapshot:FlagProComputedSnapshot; generation:number}|null>(null);
+  const labSource=dataSource.kind==='run' && loadedLab?.run.id===dataSource.runId &&
+    loadedLab.snapshot===rawSnapshot ? loadedLab : null;
+  useEffect(()=>{ if(activeTab === 'pattern_lab') setLabVisited(true); },[activeTab]);
+  const labData=useMemo(()=>{
+    if(!labSource || (!labVisited && activeTab!=='pattern_lab')) return null;
+    const {snapshot:raw,run,generation}=labSource;
+    const split=splitPatternLabDataset({
+      pool:raw.allEvaluatedTrades?.length?raw.allEvaluatedTrades:raw.trades,
+      minTimeMs:raw.minTimeMs,maxTimeMs:raw.maxTimeMs,
+    });
+    const check=buildLabSource({run,rawSnapshot:raw,sourceKind:'run',loadGeneration:generation,
+      activeRunId:run.id,activeLoadGeneration:labGeneration.current,requestId:String(generation),
+      allowedMaxTimeMs:split.cutoffMs});
+    return {split,check};
+  },[labSource,labVisited || activeTab === 'pattern_lab']);
+  const labStorage=useMemo(()=>{try{return typeof window==='undefined'?null:window.localStorage;}catch{return null;}},[]);
+  const [exposureRevision,refreshExposure]=React.useReducer(n=>n+1,0);
+  useEffect(()=>{
+    if(!labSource || lockboxEnabled || !labStorage) return;
+    const {run,snapshot:raw}=labSource;
+    if(recordVaultExposure({storage:labStorage,entry:{sourceMarket:String(run.meta?.sourceMarket || 'mt5'),
+      symbol:raw.symbol,runId:run.id,rangeStartMs:raw.minTimeMs,rangeEndMs:raw.maxTimeMs+1,
+      reason:'unlocked_view',recordedAtMs:Date.now(),versionId:null}})) refreshExposure();
+  },[labSource,lockboxEnabled,labStorage]);
+
+  const rawSnapshotPartition = useMemo(() => {
+    if (
+      !lockboxEnabled ||
+      !isRunSource ||
+      !rawSnapshot ||
+      !(rawSnapshot.maxTimeMs > rawSnapshot.minTimeMs)
+    ) {
+      return null;
+    }
+    const baseEval =
+      rawSnapshot.allEvaluatedTrades && rawSnapshot.allEvaluatedTrades.length > 0
+        ? rawSnapshot.allEvaluatedTrades
+        : rawSnapshot.trades || [];
+    return partitionBacktestLockboxPool({
+      pool: baseEval,
+      minTimeMs: rawSnapshot.minTimeMs,
+      maxTimeMs: rawSnapshot.maxTimeMs,
+    });
+  }, [lockboxEnabled, isRunSource, rawSnapshot]);
+
+  const snapshot: FlagProComputedSnapshot | null = useMemo(() => {
+    if (!rawSnapshotPartition || !rawSnapshot) return rawSnapshot;
+    const devRefSet = new Set(rawSnapshotPartition.devPool);
+    const devIdSet = new Set(rawSnapshotPartition.devPool.map((t) => t.id));
+    const maskedTrades = (rawSnapshot.trades || []).filter(
+      (t) => devRefSet.has(t) || devIdSet.has(t.id)
+    );
+    return {
+      ...rawSnapshot,
+      trades: maskedTrades,
+      allEvaluatedTrades:
+        rawSnapshot.allEvaluatedTrades.length > 0 ? rawSnapshotPartition.devPool : [],
+      maxTimeMs: Math.max(rawSnapshot.minTimeMs, rawSnapshotPartition.cutoffMs - 1),
+    };
+  }, [rawSnapshot, rawSnapshotPartition]);
+
   const [savedScenarios, setSavedScenarios] = useState<SavedDashboardScenario[]>([]);
   const [syncPulseAt, setSyncPulseAt] = useState<number>(Date.now());
   const [toast, setToast] = useState<string | null>(null);
@@ -713,6 +901,8 @@ export const FlagProDashboardApp: React.FC = () => {
   // Money & Simulation Controls
   const [scopeMode, setScopeMode] = useState<DatasetScopeMode>('chart_filtered');
   const [startingBalance, setStartingBalance] = useState<number>(DEFAULT_STARTING_BALANCE);
+  const [sizingMode, setSizingMode] = useState<PositionSizingMode>('fixed_risk_usd');
+  const [riskPerTradeUsd, setRiskPerTradeUsd] = useState<number>(DEFAULT_RISK_PER_TRADE_USD);
   const [lotSize, setLotSize] = useState<number>(DEFAULT_LOT_SIZE);
   const [pipValuePerStdLot, setPipValuePerStdLot] = useState<number>(10);
   const [commissionPerLot, setCommissionPerLot] = useState<number>(6);
@@ -722,7 +912,6 @@ export const FlagProDashboardApp: React.FC = () => {
   const [slModeOverride, setSlModeOverride] = useState<StopLossMode>('atr_buffer');
   const [minStopPips, setMinStopPips] = useState<number>(() => loadAnalyzerRules().minStopPips);
   const [analyzerSubTab, setAnalyzerSubTab] = useState<AnalyzerSubTabId>('output');
-  const [isAutoAnalyzing, setIsAutoAnalyzing] = useState<boolean>(false);
   const [backtestLiveStatus, setBacktestLiveStatus] = useState<BacktestRunLiveStatus | null>(null);
   const [showDrawdown, setShowDrawdown] = useState<boolean>(true);
   // Kings/node/mouth tables switch to active-filter pool automatically when a basket/filter is active.
@@ -757,14 +946,20 @@ export const FlagProDashboardApp: React.FC = () => {
       (next.kind === 'run' &&
         dataSource.kind === 'run' &&
         next.runId !== dataSource.runId);
-    setDataSourceState(next);
-    persistDashboardSource(next);
-    if (next.kind === 'run') {
-      setScopeMode('raw_unfiltered');
-    }
-    if (changed) {
-      setAutoSmartPaused(false);
-    }
+    void runDeferredUiUpdate(
+      'در حال تغییر منبع داده‌های داشبورد...',
+      next.kind === 'run' ? 'بارگذاری اجرای بک‌تست انتخاب‌شده...' : 'بازگشت به اسنپ‌شات زندهٔ چارت...',
+      () => {
+        setDataSourceState(next);
+        persistDashboardSource(next);
+        if (next.kind === 'run') {
+          setScopeMode('raw_unfiltered');
+        }
+        if (changed) {
+          setAutoSmartPaused(false);
+        }
+      }
+    );
   };
 
   const refreshRunsList = async (selectNewRunId?: string) => {
@@ -772,7 +967,9 @@ export const FlagProDashboardApp: React.FC = () => {
       const runs = await backtestApi.listRuns();
       runs.sort((a, b) => b.createdAtMs - a.createdAtMs);
       setStoredRuns(runs);
-      if (selectNewRunId) {
+      if (
+        selectNewRunId
+      ) {
         setDataSource({ kind: 'run', runId: selectNewRunId });
       } else if (
         dataSource.kind === 'run' &&
@@ -785,6 +982,56 @@ export const FlagProDashboardApp: React.FC = () => {
     }
   };
 
+  const pollingStoredRuns = shouldPollStoredRuns(
+    activeTab,
+    storedRuns,
+    backtestLiveStatus?.running ? '__in_tab__' : null,
+  );
+
+  useEffect(() => {
+    if (!pollingStoredRuns) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const runs = await backtestApi.listRuns();
+        if (cancelled) return;
+        runs.sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setStoredRuns(runs);
+      } catch {
+        // Keep current list on transient polling errors.
+      }
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [pollingStoredRuns]);
+
+  const effectiveBacktestLiveStatus: BacktestRunLiveStatus | null = useMemo(() => {
+    if (backtestLiveStatus?.running) return backtestLiveStatus;
+    const ext = findExternalRunningJobs(storedRuns, null)[0];
+    if (!ext) return null;
+    const span = Math.max(1, ext.toMs - ext.fromMs);
+    const doneMs = Math.max(0, (ext.completedUntilMs ?? ext.fromMs) - ext.fromMs);
+    const pct = Math.max(0, Math.min(99, Math.round((doneMs / span) * 100)));
+    const chunkText =
+      ext.chunksTotal && ext.chunksTotal > 0 ? `تکه ${ext.chunksDone ?? 0}/${ext.chunksTotal}` : '';
+    return {
+      running: true,
+      external: true,
+      symbol: ext.symbol,
+      pct,
+      chunkText,
+      stageText: formatExternalRunSummary(ext),
+      savedCount: ext.tradesCount,
+      onPause: () => {},
+      onCancel: () => {},
+    };
+  }, [backtestLiveStatus, storedRuns]);
+
   const activateSymbol = useCallback((nextSym: string) => {
     if (!nextSym) return;
     const hydrated = resolveBasketHydrationOnSymbolChange(
@@ -794,7 +1041,6 @@ export const FlagProDashboardApp: React.FC = () => {
     if (hydrated) {
       basketOwnerSymbolRef.current = hydrated.nextOwnerSymbol;
       basketSourceRef.current = hydrated.basketRules.length > 0 ? 'manual' : 'auto';
-      lastAutoSmartKeyRef.current = '';
       setBasketOwnerSymbol(hydrated.nextOwnerSymbol);
       setBasketRulesState(hydrated.basketRules);
       setZoneSourcesState(hydrated.zoneSources);
@@ -802,60 +1048,108 @@ export const FlagProDashboardApp: React.FC = () => {
       setAnalyzerFilter(hydrated.analyzerFilter);
       setTablesUseActiveFilter(hydrated.tablesUseActiveFilter);
       setAutoSmartPaused(false);
-      setAnalyzerCategories(null);
-      setAnalyzerActiveCategory(null);
-      setAnalyzerSelectedStrategy(null);
-      setAnalyzerAutoAuditLines(null);
-      setCategoriesEvalSig('');
       setFilterResetSeq((n) => n + 1);
     }
+    setLockedAnalyzerZoneScope(null);
     selectedSymbolRef.current = nextSym;
     setSelectedSymbol(nextSym);
   }, []);
 
   const reloadFromDatabase = async (symOverride?: string, isCancelled?: () => boolean) => {
-    const targetSym = symOverride ?? selectedSymbol;
-    const [syms, scenarios, runs] = await Promise.all([
-      fetchFlagProSymbols(),
-      fetchSavedScenariosFromDb(),
-      backtestApi.listRuns().catch(() => [] as StoredRunSummary[]),
-    ]);
-    if (isCancelled?.()) return;
-    runs.sort((a, b) => b.createdAtMs - a.createdAtMs);
-    setStoredSymbols(syms);
-    setSavedScenarios(scenarios);
-    setStoredRuns(runs);
+    const taskId = `db_reload_${++busySeqRef.current}`;
+    const isRunMode = dataSource.kind === 'run';
+    const matchedRunMeta = isRunMode
+      ? storedRuns.find((r) => r.id === dataSource.runId)
+      : undefined;
+    busy.beginBusy({
+      id: taskId,
+      titleFa: isRunMode
+        ? 'در حال بارگذاری بک‌تست ذخیره‌شده...'
+        : 'در حال بارگذاری داده‌های چارت زنده...',
+      detailFa: isRunMode
+        ? matchedRunMeta
+          ? `${matchedRunMeta.symbol} — خواندن معاملات ذخیره‌شده...`
+          : 'خواندن معاملات ذخیره‌شده...'
+        : symOverride
+          ? `نماد: ${symOverride}`
+          : 'دریافت آخرین وضعیت...',
+    });
+    try {
+      const targetSym = symOverride ?? selectedSymbol;
+      const runGeneration = isRunMode ? ++labGeneration.current : 0;
+      if (isRunMode) setLoadedLab(null);
+      const runPromise = isRunMode
+        ? backtestApi.getRun(dataSource.runId, { includeCarry: false })
+        : null;
+      const [syms, scenarios, runs] = await Promise.all([
+        fetchFlagProSymbols(),
+        fetchSavedScenariosFromDb(),
+        backtestApi.listRuns().catch(() => {
+          if (!isCancelled?.()) setLabLoadError('فهرست بک‌تست‌ها دریافت نشد. اتصال به بک‌اند را بررسی کنید.');
+          return [] as StoredRunSummary[];
+        }),
+      ]);
+      if (isCancelled?.()) return;
+      runs.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      setStoredSymbols(syms);
+      setSavedScenarios(scenarios);
+      setStoredRuns(runs);
 
-    if (dataSource.kind === 'run') {
-      try {
-        const run = await backtestApi.getRun(dataSource.runId);
-        if (isCancelled?.()) return;
-        setSnapshot(runToSnapshot(run));
-        activateSymbol(run.symbol);
-        setScopeMode('raw_unfiltered');
-        setSyncPulseAt(Date.now());
-        return;
-      } catch {
-        if (isCancelled?.()) return;
-        setDataSource({ kind: 'live' });
+      if (isRunMode && runPromise) {
+        try {
+          const run = await runPromise;
+          if (isCancelled?.() || runGeneration !== labGeneration.current) return;
+          const urlOverride = resolveRequestedSymbolOnRunLoad(pendingUrlSymbolRef.current, run.symbol);
+          pendingUrlSymbolRef.current = '';
+          if (urlOverride.useLiveForSymbol) {
+            setDataSourceState({ kind: 'live' });
+            persistDashboardSource({ kind: 'live' });
+            activateSymbol(urlOverride.useLiveForSymbol);
+            const urlSnap = await fetchFlagProSnapshotFromDb(urlOverride.useLiveForSymbol);
+            if (isCancelled?.()) return;
+            if (urlSnap) {
+              setSnapshot(urlSnap);
+              setSyncPulseAt(Date.now());
+            }
+            return;
+          }
+          const loadedSnapshot = runToSnapshot(run);
+          setLabLoadError('');
+          setLoadedLab({ run, snapshot: loadedSnapshot, generation: runGeneration });
+          setSnapshot(loadedSnapshot);
+          activateSymbol(run.symbol);
+          setScopeMode('raw_unfiltered');
+          setSyncPulseAt(Date.now());
+          return;
+        } catch {
+          if (isCancelled?.()) return;
+          setLabLoadError('بارگذاری بک‌تست ناموفق بود. اجرای دیگری انتخاب کنید یا دوباره تلاش کنید.');
+          setDataSource({ kind: 'live' });
+        }
       }
-    }
+      pendingUrlSymbolRef.current = '';
 
-    const snap = await fetchFlagProSnapshotFromDb(targetSym || undefined);
-    if (isCancelled?.()) return;
-    if (snap) {
-      setSnapshot(snap);
-      if (!targetSym && !selectedSymbolRef.current) activateSymbol(snap.symbol);
-      setSyncPulseAt(Date.now());
+      const snap = await fetchFlagProSnapshotFromDb(targetSym || undefined);
+      if (isCancelled?.()) return;
+      if (snap) {
+        setSnapshot(snap);
+        if (!targetSym && !selectedSymbolRef.current) activateSymbol(snap.symbol);
+        setSyncPulseAt(Date.now());
+      }
+    } finally {
+      busy.endBusy(taskId);
     }
   };
 
   useEffect(() => {
     let cancelled = false;
+    setLabLoading(true);
     void reloadFromDatabase(
       selectedSymbolRef.current || initialSymbol,
       () => cancelled
-    );
+    ).catch(() => {
+      if (!cancelled) setLabLoadError('دریافت اطلاعات داشبورد ناموفق بود.');
+    }).finally(() => { if (!cancelled) setLabLoading(false); });
     return () => {
       cancelled = true;
     };
@@ -883,6 +1177,8 @@ export const FlagProDashboardApp: React.FC = () => {
     () => ({
       startingBalance,
       lotSize,
+      sizingMode,
+      riskPerTradeUsd,
       pipValuePerStdLot,
       commissionPerLot,
       swapBuyPerLotPerNight,
@@ -891,7 +1187,7 @@ export const FlagProDashboardApp: React.FC = () => {
       slModeOverride,
       minStopPips,
     }),
-    [startingBalance, lotSize, pipValuePerStdLot, commissionPerLot, swapBuyPerLotPerNight, swapSellPerLotPerNight, exitModel, slModeOverride, minStopPips]
+    [startingBalance, lotSize, sizingMode, riskPerTradeUsd, pipValuePerStdLot, commissionPerLot, swapBuyPerLotPerNight, swapSellPerLotPerNight, exitModel, slModeOverride, minStopPips]
   );
 
   const handleMinStopPipsChange = useCallback((nextVal: number) => {
@@ -901,14 +1197,125 @@ export const FlagProDashboardApp: React.FC = () => {
     saveAnalyzerRules({ ...cur, minStopPips: clean });
   }, []);
 
+  const [excludeSimpleFlags, setExcludeSimpleFlags] = useState<boolean>(
+    () => Boolean(loadAnalyzerRules().excludeSimpleFlags)
+  );
+
+  const unmaskedRawPool: SimulatedTradeSetup[] = useMemo(() => {
+    if (!rawSnapshot) return [];
+    const pool =
+      rawSnapshot.allEvaluatedTrades && rawSnapshot.allEvaluatedTrades.length > 0
+        ? rawSnapshot.allEvaluatedTrades
+        : rawSnapshot.trades || [];
+    return excludeSimpleFlags ? pool.filter((t) => !isUnidentifiedSimpleFlag(t)) : pool;
+  }, [rawSnapshot, excludeSimpleFlags]);
+
+  const lockboxPartition = useMemo(() => {
+    if (!rawSnapshotPartition || !rawSnapshot) return null;
+    if (!excludeSimpleFlags) return rawSnapshotPartition;
+    return partitionBacktestLockboxPool({
+      pool: unmaskedRawPool,
+      minTimeMs: rawSnapshot.minTimeMs,
+      maxTimeMs: rawSnapshot.maxTimeMs,
+    });
+  }, [rawSnapshotPartition, rawSnapshot, excludeSimpleFlags, unmaskedRawPool]);
+
+  const activeRunSpanInfo = useMemo(() => {
+    if (!lockboxPartition || !rawSnapshot) return null;
+    return {
+      minTimeMs: rawSnapshot.minTimeMs,
+      cutoffMs: lockboxPartition.cutoffMs,
+      maxTimeMs: rawSnapshot.maxTimeMs,
+      devCount: lockboxPartition.devPool.length,
+      vaultCount: lockboxPartition.vaultPool.length,
+      purgedCount: lockboxPartition.purgedBoundaryCount,
+    };
+  }, [lockboxPartition, rawSnapshot]);
+
   const rawPool: SimulatedTradeSetup[] = useMemo(() => {
     if (!snapshot) return [];
-    return snapshot.allEvaluatedTrades && snapshot.allEvaluatedTrades.length > 0
-      ? snapshot.allEvaluatedTrades
-      : snapshot.trades || [];
-  }, [snapshot]);
+    const pool =
+      snapshot.allEvaluatedTrades && snapshot.allEvaluatedTrades.length > 0
+        ? snapshot.allEvaluatedTrades
+        : snapshot.trades || [];
+    return excludeSimpleFlags ? pool.filter((t) => !isUnidentifiedSimpleFlag(t)) : pool;
+  }, [snapshot, excludeSimpleFlags]);
 
-  const isRunSource = isBacktestSnapshot(snapshot) || dataSource.kind === 'run';
+  const currentBasketSig = useMemo(() => JSON.stringify(basketRules), [basketRules]);
+  const lockboxRevealed = revealedLockboxBasketSig !== null;
+  const basketModifiedAfterReveal =
+    revealedLockboxBasketSig !== null && revealedLockboxBasketSig !== currentBasketSig;
+
+  const lockboxReport: LockboxUiReport | null = useMemo(() => {
+    if (!lockboxRevealed || !lockboxPartition || !rawSnapshot || !analyzerFilter) return null;
+    return evaluateBasketOnLockbox({
+      vaultPool: lockboxPartition.vaultPool,
+      cutoffMs: lockboxPartition.cutoffMs,
+      maxTimeMs: rawSnapshot.maxTimeMs,
+      moneyCfg,
+      zoneFilter: analyzerFilter,
+      usePerRuleModels: basketOverrideMode === 'per_rule',
+      visibleTradesCount: lockboxPartition.devPool.length,
+      purgedBoundaryCount: lockboxPartition.purgedBoundaryCount,
+    });
+  }, [
+    lockboxRevealed,
+    lockboxPartition,
+    rawSnapshot,
+    analyzerFilter,
+    moneyCfg,
+    basketOverrideMode,
+  ]);
+
+  const handleToggleLockbox = (next: boolean) => {
+    void runDeferredUiUpdate(
+      next
+        ? 'در حال قفل‌سازی ۲۰٪ پایانی و پاک‌سازی مرزی...'
+        : 'در حال بازگرداندن کل بازهٔ بک‌تست...',
+      next ? 'مخفی‌سازی ۲۰٪ آخر از همهٔ تب‌های داشبورد' : 'نمایش مجدد ۱۰۰٪ داده‌ها',
+      () => {
+        setLockboxEnabled(next);
+        saveLockboxEnabled(next);
+        setRevealedLockboxBasketSig(null);
+        if (!next && rawSnapshot && rawSnapshot.maxTimeMs > rawSnapshot.minTimeMs && typeof window !== 'undefined' && window.localStorage) {
+          recordVaultExposure({
+            storage: window.localStorage,
+            entry: {
+              sourceMarket: String(labSource?.run.meta?.sourceMarket || 'mt5'),
+              symbol: rawSnapshot.symbol || selectedSymbol,
+              runId: dataSource.kind === 'run' ? dataSource.runId : 'unknown',
+              rangeStartMs: rawSnapshot.minTimeMs,
+              rangeEndMs: rawSnapshot.maxTimeMs + 1,
+              reason: 'unlocked_view',
+              recordedAtMs: Date.now(),
+              versionId: null,
+            },
+          });
+        }
+      }
+    );
+  };
+
+  const handleRevealLockbox = () => {
+    if (basketRules.length === 0) return;
+    setRevealedLockboxBasketSig(currentBasketSig);
+    if (rawSnapshot && rawSnapshot.maxTimeMs > rawSnapshot.minTimeMs && typeof window !== 'undefined' && window.localStorage) {
+      refreshExposure();
+      recordVaultExposure({
+        storage: window.localStorage,
+        entry: {
+          sourceMarket: String(labSource?.run.meta?.sourceMarket || 'mt5'),
+          symbol: rawSnapshot.symbol || selectedSymbol,
+          runId: dataSource.kind === 'run' ? dataSource.runId : 'unknown',
+          rangeStartMs: rawSnapshot.minTimeMs,
+          rangeEndMs: rawSnapshot.maxTimeMs + 1,
+          reason: 'legacy_reveal',
+          recordedAtMs: Date.now(),
+          versionId: null,
+        },
+      });
+    }
+  };
 
   const activeSetups: SimulatedTradeSetup[] = useMemo(() => {
     let base = resolveActiveSetupPool({
@@ -923,21 +1330,17 @@ export const FlagProDashboardApp: React.FC = () => {
       base = base.filter((t) => tradeMatchesZoneFilter(t, analyzerFilter));
     }
 
-    if (enabledAntiSlFilters.size > 0) {
-      base = base.filter(
-        (t) => !setupMatchesAnyAntiSlFilter(t, enabledAntiSlFilters, moneyCfg.slModeOverride)
-      );
-    }
-
-    return base;
+    return resolveHeaderActiveSetups({
+      pool: base,
+      analyzerFilter,
+      excludeH4Plus: loadAnalyzerRules().excludeH4Plus,
+    });
   }, [
     snapshot,
     isRunSource,
     scopeMode,
     rawPool,
     analyzerFilter,
-    enabledAntiSlFilters,
-    moneyCfg.slModeOverride,
   ]);
 
   const sim = useMemo(
@@ -950,168 +1353,52 @@ export const FlagProDashboardApp: React.FC = () => {
     [activeSetups, moneyCfg, analyzerFilter, basketOverrideMode]
   );
 
-  const rawAntiSlPool: SimulatedTradeSetup[] = useMemo(() => {
-    return enabledAntiSlFilters.size > 0
-      ? rawPool.filter(
-          (t) => !setupMatchesAnyAntiSlFilter(t, enabledAntiSlFilters, moneyCfg.slModeOverride)
-        )
-      : rawPool;
-  }, [rawPool, enabledAntiSlFilters, moneyCfg.slModeOverride]);
+  const stagnationStats: StagnationMonthlyStats = useMemo(
+    () =>
+      computeStagnationStats(
+        sim.evaluatedTrades,
+        snapshot?.minTimeMs ?? 0,
+        snapshot?.maxTimeMs ?? 0
+      ),
+    [sim.evaluatedTrades, snapshot?.minTimeMs, snapshot?.maxTimeMs]
+  );
 
-  // Pool for the validation lab: same anti-sl filter, plus the owner's excludeH4Plus rule.
+  // Pool for the validation lab: rawPool plus the owner's excludeH4Plus rule.
   const baseValidationPool = useMemo(() => {
     const freshRules = loadAnalyzerRules();
     return freshRules.excludeH4Plus
-      ? rawAntiSlPool.filter((t) => !['H4', 'D1', 'W1'].includes(t.tfTag ?? ''))
-      : rawAntiSlPool;
-  }, [rawAntiSlPool]);
+      ? rawPool.filter((t) => !['H4', 'D1', 'W1'].includes(t.tfTag ?? ''))
+      : rawPool;
+  }, [rawPool]);
+
+  // Cache of the last validation-lab run so switching tabs restores results instantly (V-07).
+  const validationRunKey = `${dataSource.kind === 'run' ? dataSource.runId : ''}|${rawSnapshot?.symbol || ''}|lb:${lockboxEnabled && isRunSource ? '20' : '0'}`;
+  const [validationCachedResult, setValidationCachedResult] = useState<ValidationCachedResult | null>(null);
+  const [truthAuditCachedResult, setTruthAuditCachedResult] = useState<import('./truthAuditEngine').FullTruthAuditResult | null>(null);
+  const [subChainsCachedResult, setSubChainsCachedResult] = useState<RecurringSubChainHit[] | null>(null);
+  const [discoveryCachedResult, setDiscoveryCachedResult] = useState<import('./setupDiscoveryEngine').SetupDiscoveryResult | null>(null);
+  const [monthlyScreenerCachedResult, setMonthlyScreenerCachedResult] = useState<MonthlyScreenerResult | null>(null);
+  const [monthlyScreenerVaultReport, setMonthlyScreenerVaultReport] = useState<MonthlyScreenerVaultReport | null>(null);
+  const [monthlyScreenerSelectedIds, setMonthlyScreenerSelectedIds] = useState<string[]>([]);
+  const [monthlyScreenerVaultRevealed, setMonthlyScreenerVaultRevealed] = useState<boolean>(false);
+  const [monthlyScreenerModifiedAfterReveal, setMonthlyScreenerModifiedAfterReveal] = useState<boolean>(false);
+  useEffect(() => {
+    setValidationCachedResult(null);
+    setTruthAuditCachedResult(null);
+    setSubChainsCachedResult(null);
+    setDiscoveryCachedResult(null);
+    setMonthlyScreenerCachedResult(null);
+    setMonthlyScreenerVaultReport(null);
+    setMonthlyScreenerSelectedIds([]);
+    setMonthlyScreenerVaultRevealed(false);
+    setMonthlyScreenerModifiedAfterReveal(false);
+    setRevealedLockboxBasketSig(null);
+  }, [validationRunKey]);
 
   const rawLeaderboardSim = useMemo(
-    () => computePortfolioSimulation(rawAntiSlPool, moneyCfg),
-    [rawAntiSlPool, moneyCfg]
+    () => computePortfolioSimulation(rawPool, moneyCfg),
+    [rawPool, moneyCfg]
   );
-
-  // Auto-apply Smart Analyzer preset on load / run change when `autoRunSmart` is enabled
-  const lastAutoSmartKeyRef = React.useRef<string>('');
-  useEffect(() => {
-    const rules = loadAnalyzerRules();
-    if (
-      !shouldRunAutoSmartOnLoad({
-        autoRunSmart: rules.autoRunSmart,
-        autoSmartPaused,
-        basketRulesCount: basketRules.length,
-        hasAnalyzerFilter: analyzerFilter !== null,
-        basketOwnerSymbol,
-        snapshotSymbol: snapshot?.symbol || '',
-        rawPoolCount: rawAntiSlPool.length,
-      })
-    ) {
-      return;
-    }
-    const dsKey = `${dataSource.kind === 'run' ? dataSource.runId : snapshot?.symbol || ''}:${rawPool.length}:${enabledAntiSlFilters.size}`;
-    if (lastAutoSmartKeyRef.current === dsKey) return;
-
-    let cancelled = false;
-    let rafId = 0;
-    let timerId = 0;
-    setIsAutoAnalyzing(true);
-
-    const exec = () => {
-      if (cancelled) return;
-      try {
-        lastAutoSmartKeyRef.current = dsKey;
-        const freshRules = loadAnalyzerRules();
-        const lockedSlMode = freshRules.lockOptimizerToSelectedModels ? moneyCfg.slModeOverride : undefined;
-        const lockedExitModel = freshRules.lockOptimizerToSelectedModels ? moneyCfg.exitModel : undefined;
-        const cats = extractStrategyCategories({
-          rawSetups: rawAntiSlPool,
-          moneyCfg,
-          excludeH4AndAbove: freshRules.excludeH4Plus,
-          minSample: analyzerMinSample,
-          maxEquityDdCapPct: analyzerMaxEqDdCapPct > 0 ? analyzerMaxEqDdCapPct : undefined,
-          lockedSlMode,
-          lockedExitModel,
-          riskThresholds: freshRules.risk,
-          topNPerCategory: 20,
-        });
-        const evalSig = buildAnalyzerEvalSig({
-          startingBalance: moneyCfg.startingBalance,
-          lotSize: moneyCfg.lotSize,
-          pipValuePerStdLot: moneyCfg.pipValuePerStdLot,
-          commissionPerLot: moneyCfg.commissionPerLot,
-          minStopPips: moneyCfg.minStopPips ?? 0,
-          excludeH4Plus: freshRules.excludeH4Plus,
-          minSample: analyzerMinSample,
-          maxEqDdCapPct: analyzerMaxEqDdCapPct,
-          riskThresholds: freshRules.risk,
-          datasetSig: buildAnalyzerDatasetSig(rawAntiSlPool),
-          lockOptimizerModels: Boolean(freshRules.lockOptimizerToSelectedModels),
-          slModeOverride: moneyCfg.slModeOverride,
-          exitModel: moneyCfg.exitModel,
-        });
-        const chosenCat = pickDefaultCategory(cats);
-        const profiles = chosenCat ? cats[chosenCat] : [];
-        setCategoriesEvalSig(evalSig);
-        setAnalyzerCategories(cats);
-        setAnalyzerActiveCategory(chosenCat);
-        // Profiles flagged accountWiped (floating drawdown 100%) are never applied automatically.
-        const picked = profiles.find((p) => !p.accountWiped);
-        if (picked) {
-          const catLabel = chosenCat ? `${STRATEGY_CATEGORY_LABELS_FA[chosenCat]} #${picked.rank}` : `رتبه #${picked.rank}`;
-          if (chosenCat) {
-            setAnalyzerSelectedStrategy({
-              category: chosenCat,
-              profileKey: profileSelectionKey(picked),
-              rank: picked.rank,
-            });
-          }
-          const rule = buildRuleFromProfile(picked, catLabel);
-          const nextFilter: AnalyzerDashboardFilter = {
-            allowedTfs: rule.allowedTfs,
-            allowedHours: rule.allowedHours,
-            side: rule.side,
-            selectedZoneKeys: rule.selectedZoneKeys,
-            grouping: 'exact',
-            rules: [rule],
-          };
-          basketSourceRef.current = 'auto';
-          setBasketRulesState([rule]);
-          setBasketOverrideModeState('per_rule');
-          const nextSources: Record<string, ZoneSourceTag[]> = {};
-          const srcTag: ZoneSourceTag = {
-            label: rule.label ?? catLabel,
-            hoursIran: describeHoursFa(picked.allowedHours),
-          };
-          for (const zk of picked.selectedZoneKeys) nextSources[zk] = [srcTag];
-          setZoneSourcesState(nextSources);
-          setAnalyzerFilter(nextFilter);
-          setTablesUseActiveFilter(true);
-        }
-        setAnalyzerAutoAuditLines(
-          buildSmartAuditLines({
-            cats,
-            chosenCategory: chosenCat,
-            rawSetups: rawAntiSlPool,
-            moneyCfg,
-            excludeH4Plus: freshRules.excludeH4Plus,
-            minSample: analyzerMinSample,
-            applied: Boolean(picked),
-            baseEvaluatedTrades: rawLeaderboardSim.evaluatedTrades,
-          })
-        );
-      } finally {
-        if (!cancelled) setIsAutoAnalyzing(false);
-      }
-    };
-
-    if (typeof requestAnimationFrame === 'function') {
-      rafId = requestAnimationFrame(() => {
-        timerId = window.setTimeout(exec, 0);
-      });
-    } else {
-      timerId = window.setTimeout(exec, 0);
-    }
-
-    return () => {
-      cancelled = true;
-      if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
-      if (timerId) window.clearTimeout(timerId);
-      setIsAutoAnalyzing(false);
-    };
-  }, [
-    rawAntiSlPool,
-    rawLeaderboardSim.evaluatedTrades,
-    dataSource,
-    snapshot?.symbol,
-    basketOwnerSymbol,
-    enabledAntiSlFilters.size,
-    autoSmartPaused,
-    basketRules.length,
-    analyzerFilter,
-    analyzerMaxEqDdCapPct,
-    analyzerMinSample,
-    moneyCfg,
-  ]);
 
   const tablePoolTrades = tablesUseActiveFilter
     ? sim.evaluatedTrades
@@ -1184,33 +1471,164 @@ export const FlagProDashboardApp: React.FC = () => {
     [activeSetups, moneyCfg]
   );
 
-  const filterAudit = useMemo(
-    () => buildAntiSlFilterAudit(rawPool, moneyCfg),
-    [rawPool, moneyCfg]
-  );
-
   const breakdowns = useMemo(
     () => buildPeriodBreakdowns(sim.evaluatedTrades),
     [sim.evaluatedTrades]
   );
 
-  const chainAnalytics = useMemo(
-    () => buildChainAnalytics(sim.evaluatedTrades),
-    [sim.evaluatedTrades]
-  );
-
-  const handleManualSlModeChange = (nextSl: StopLossMode) => {
-    setSlModeOverride(nextSl);
-    if (basketRules.length > 0) {
-      setBasketOverrideMode('global_override');
+  const previewEvaluatedRowsOnChart = async (rows: EvaluatedMoneyTrade[], label?: string) => {
+    if (rows.length === 0) {
+      notify('معامله‌ای برای نمایش وجود ندارد.');
+      return;
+    }
+    const taskId = `preview_chart_${++busySeqRef.current}`;
+    busy.beginBusy({
+      id: taskId,
+      titleFa: 'در حال آماده‌سازی معاملات برای نمایش روی چارت...',
+      detailFa: label ? `${rows.length} معامله (${label})` : `${rows.length} معامله`,
+    });
+    await yieldForPaint();
+    try {
+      const open = await isChartTabOpen();
+      if (!open) {
+        notify('تب چارت باز نیست');
+        return;
+      }
+      const boxMap = new Map((rawSnapshot?.boxes ?? []).map((b) => [b.id, b]));
+      const tradesPayload = rows.map((row) =>
+        toInspectableBacktestTrade(row, boxMap.get(row.setup.boxId), slModeOverride, exitModel)
+      );
+      sendDashboardCommandToChart({
+        type: 'show_journal_trades_on_chart',
+        symbol: rawSnapshot?.symbol || '',
+        trades: tradesPayload,
+      });
+      try {
+        window.opener?.focus?.();
+      } catch {}
+      notify(
+        label
+          ? `${tradesPayload.length} معامله (${label}) روی تب چارت نمایش داده شد (◀ / ▶).`
+          : `${tradesPayload.length} معاملهٔ ژورنال روی تب چارت (حالت عادی) نمایش داده شد.`
+      );
+    } finally {
+      busy.endBusy(taskId);
     }
   };
 
-  const handleManualExitModelChange = (nextExit: ExitStrategyModel) => {
-    setExitModel(nextExit);
-    if (basketRules.length > 0) {
-      setBasketOverrideMode('global_override');
+  const handlePreviewTradeIdsOnChart = (
+    tradeIds: string[],
+    sourceLabel?: string,
+    slModeArg?: StopLossMode,
+    exitModelArg?: ExitStrategyModel
+  ) => {
+    const idSet = new Set(tradeIds);
+    const matched = unmaskedRawPool.filter((t) => idSet.has(t.id));
+    if (matched.length === 0) {
+      notify('معامله‌ای مطابق این ردیف برای نمایش روی چارت یافت نشد.');
+      return;
     }
+    const useBasketModels = !slModeArg && !exitModelArg && Boolean(analyzerFilter);
+    const taskId = `preview_ids_${++busySeqRef.current}`;
+    busy.beginBusy({
+      id: taskId,
+      titleFa: 'در حال شبیه‌سازی و آماده‌سازی معاملات روی چارت...',
+      detailFa: sourceLabel ? `${matched.length} معامله (${sourceLabel})` : `${matched.length} معامله`,
+    });
+    void (async () => {
+      try {
+        await yieldForPaint();
+        const previewSim = computePortfolioSimulation(matched, {
+          ...moneyCfg,
+          ...(slModeArg ? { slModeOverride: slModeArg } : {}),
+          ...(exitModelArg ? { exitModel: exitModelArg } : {}),
+          zoneFilter: useBasketModels ? analyzerFilter : null,
+          usePerRuleModels: useBasketModels ? basketOverrideMode === 'per_rule' : false,
+        });
+        await previewEvaluatedRowsOnChart(previewSim.evaluatedTrades, sourceLabel);
+      } finally {
+        busy.endBusy(taskId);
+      }
+    })();
+  };
+
+  const handleAddRulesToBasketWithPriority = (rules: ZoneFilterRule[]) => {
+    if (rules.length === 0) return;
+    const summaryLabel =
+      rules.length === 1
+        ? rules[0].label ?? rules[0].id
+        : `${rules.length} قانون انتخابی`;
+    void runDeferredUiUpdate(
+      'در حال افزودن قوانین به سبد و بازمحاسبهٔ داشبورد...',
+      summaryLabel,
+      () => {
+        basketSourceRef.current = 'manual';
+        let nextRules = basketRules;
+        for (const rule of rules) {
+          nextRules = upsertRuleSortedBySpecificity(nextRules, rule);
+        }
+        setBasketRulesState(nextRules);
+        setBasketOverrideModeState('per_rule');
+        const nextSources: Record<string, ZoneSourceTag[]> = { ...zoneSources };
+        for (const rule of rules) {
+          const srcTag: ZoneSourceTag = {
+            label: rule.label ?? 'قانون پیشنهادی',
+            hoursIran: describeHoursFa(rule.allowedHours),
+          };
+          for (const zk of rule.selectedZoneKeys) {
+            nextSources[zk] = [...(nextSources[zk] ?? []), srcTag];
+          }
+        }
+        setZoneSourcesState(nextSources);
+        const nextFilter = filterFromBasketRules(nextRules);
+        setAnalyzerFilter(nextFilter);
+        setTablesUseActiveFilter(true);
+        if (nextFilter) {
+          const lock = buildZoneLockFromSelection({
+            filter: nextFilter,
+            exitModel: rules[rules.length - 1]?.exitModel ?? exitModel,
+            nowMs: Date.now(),
+            sourceLabel: nextRules.map((r) => r.label).filter(Boolean).join(' + '),
+          });
+          if (lock) void handleApplyZoneLockToChart(lock);
+        }
+        notify(
+          rules.length === 1
+            ? `قانون «${rules[0].label ?? rules[0].id}» به سبد و چارت اضافه شد.`
+            : `${rules.length} قانون انتخابی به سبد و چارت اضافه شد.`
+        );
+      }
+    );
+  };
+
+  const handleAddRuleToBasketWithPriority = (rule: ZoneFilterRule) => {
+    handleAddRulesToBasketWithPriority([rule]);
+  };
+
+  const handleManualSlModeChange = (nextSl: StopLossMode) => {
+    void runDeferredUiUpdate(
+      'در حال تغییر مدل استاپ و بازمحاسبهٔ کل آمار...',
+      `مدل جدید: ${nextSl}`,
+      () => {
+        setSlModeOverride(nextSl);
+        if (basketRules.length > 0) {
+          setBasketOverrideMode('global_override');
+        }
+      }
+    );
+  };
+
+  const handleManualExitModelChange = (nextExit: ExitStrategyModel) => {
+    void runDeferredUiUpdate(
+      'در حال تغییر مدل خروج و بازمحاسبهٔ کل آمار...',
+      `مدل جدید: ${nextExit}`,
+      () => {
+        setExitModel(nextExit);
+        if (basketRules.length > 0) {
+          setBasketOverrideMode('global_override');
+        }
+      }
+    );
   };
 
   const handleApplyZoneLockToChart = async (lock: ZoneLockSettings) => {
@@ -1231,12 +1649,20 @@ export const FlagProDashboardApp: React.FC = () => {
         ? { ...materializedLock, exitModel: resolvedModels.exitModel }
         : materializedLock;
 
+    const activeRun =
+      dataSource.kind === 'run'
+        ? storedRuns.find((r) => r.id === dataSource.runId)
+        : undefined;
+    const isRunFiveMin =
+      activeRun?.stepSec === 300 || snapshot?.activeSettings?.entryTimeframe === '5m';
+
     sendDashboardCommandToChart({
       type: 'apply_settings_to_chart',
       settingsPatch: {
         zoneLock: chartLock,
         exitModel: resolvedModels.exitModel,
         minStopPips,
+        ...(isRunSource ? { entryTimeframe: isRunFiveMin ? '5m' : '1m' } : {}),
         ...(resolvedModels.slMode ? { slMode: resolvedModels.slMode } : {}),
       },
     });
@@ -1268,7 +1694,6 @@ export const FlagProDashboardApp: React.FC = () => {
       sourceLabel: title,
       isBacktestSnapshot: isRunSource,
       basketOverrideMode,
-      enabledAntiSlFilters,
     });
     const item: SavedDashboardScenario = {
       id: `sc_${Date.now()}`,
@@ -1348,6 +1773,9 @@ export const FlagProDashboardApp: React.FC = () => {
           item.setup.passport?.descriptionFa || '',
           item.setup.passport?.causalChainText || '',
           item.setup.passport?.fractalChainText || '',
+          item.setup.entryContext?.summaryFa || '',
+          item.setup.entryContext?.launchedFromHtfRole || '',
+          item.setup.entryContext?.opposingWallRole || '',
         ]
           .join(' ')
           .toLowerCase();
@@ -1375,14 +1803,21 @@ export const FlagProDashboardApp: React.FC = () => {
       {/* Right Grouped Sidebar / Mini-Rail */}
       <DashboardSidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(tab) => {
+          if (tab === activeTab) return;
+          void runDeferredUiUpdate(
+            'در حال بازکردن و آماده‌سازی تب...',
+            'بارگذاری نمودارها و جداول این بخش...',
+            () => setActiveTab(tab)
+          );
+        }}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         syncPulseAt={syncPulseAt}
       />
 
       {/* Main Content Workspace */}
-      <main className="flex-1 min-w-0 h-full overflow-y-auto p-3.5 space-y-3">
+      <main ref={dashboardMain} className="flex-1 min-w-0 h-full overflow-y-auto p-2.5 space-y-2">
         <DashboardHeaderKpis
           snapshot={snapshot}
           dataSource={dataSource}
@@ -1396,31 +1831,50 @@ export const FlagProDashboardApp: React.FC = () => {
           }}
           isRunSource={isRunSource}
           scopeMode={scopeMode}
-          onChangeScopeMode={setScopeMode}
+          onChangeScopeMode={(nextScope) => {
+            void runDeferredUiUpdate(
+              'در حال تغییر محدودهٔ معاملات داشبورد...',
+              'بازمحاسبهٔ آمار و جدول‌ها...',
+              () => setScopeMode(nextScope)
+            );
+          }}
           rawPoolCount={rawPool.length}
           activeSetupsCount={activeSetups.length}
           onReloadFromDb={() => void reloadFromDatabase()}
-          backtestLiveStatus={backtestLiveStatus}
+          backtestLiveStatus={effectiveBacktestLiveStatus}
           onJumpToBacktest={() => setActiveTab('backtest')}
           analyzerFilter={analyzerFilter}
           onClearAnalyzerFilter={() => {
-            basketSourceRef.current = 'manual';
-            setAnalyzerFilter(null);
-            setBasketRulesState([]);
-            setZoneSourcesState({});
-            setBasketOverrideModeState('per_rule');
-            setAnalyzerSelectedStrategy(null);
-            setAnalyzerAutoAuditLines(null);
-            setTablesUseActiveFilter(false);
-            setAutoSmartPaused(true);
-            setFilterResetSeq((n) => n + 1);
+            void runDeferredUiUpdate(
+              'در حال پاک‌سازی فیلتر و بازمحاسبهٔ کل معاملات...',
+              'بروزرسانی همهٔ جداول و نمودارها...',
+              () => {
+                basketSourceRef.current = 'manual';
+                setAnalyzerFilter(null);
+                setBasketRulesState([]);
+                setZoneSourcesState({});
+                setBasketOverrideModeState('per_rule');
+                setTablesUseActiveFilter(false);
+                setAutoSmartPaused(true);
+                setFilterResetSeq((n) => n + 1);
+                setLockedAnalyzerZoneScope(null);
+              }
+            );
           }}
-          enabledAntiSlFilters={enabledAntiSlFilters}
-          onClearAntiSlFilters={() => updateAntiSlFilters(new Set())}
           startingBalance={startingBalance}
           onChangeStartingBalance={setStartingBalance}
           lotSize={lotSize}
           onChangeLotSize={setLotSize}
+          sizingMode={sizingMode}
+          onChangeSizingMode={(nextMode) => {
+            void runDeferredUiUpdate(
+              'در حال تغییر نحوهٔ محاسبهٔ حجم (لات/ریسک ثابت)...',
+              'بازمحاسبهٔ سود، افت سرمایه و جداول...',
+              () => setSizingMode(nextMode)
+            );
+          }}
+          riskPerTradeUsd={riskPerTradeUsd}
+          onChangeRiskPerTradeUsd={setRiskPerTradeUsd}
           commissionPerLot={commissionPerLot}
           onChangeCommissionPerLot={setCommissionPerLot}
           swapBuyPerLotPerNight={swapBuyPerLotPerNight}
@@ -1459,18 +1913,46 @@ export const FlagProDashboardApp: React.FC = () => {
         {/* Kept mounted across tab switches so running deep backtest progress, dates, and cancel ref stay intact */}
         <div className={activeTab === 'backtest' ? '' : 'hidden'}>
           <BacktestPanel
-            defaultSymbol={snapshot?.symbol || selectedSymbol || 'XAUUSD'}
+            defaultSymbol={selectedSymbol || snapshot?.symbol || 'XAUUSD'}
+            knownSymbol={snapshot?.symbol}
             knownPointSize={snapshot?.pointSize}
             knownDigits={snapshot?.digits}
             storedRuns={storedRuns}
             activeRunId={dataSource.kind === 'run' ? dataSource.runId : null}
+            onSymbolChange={(nextSym) => {
+              const clean = nextSym.trim().toUpperCase();
+              if (!clean) return;
+              activateSymbol(clean);
+              if (dataSource.kind === 'run' && snapshot?.symbol?.toUpperCase() !== clean) {
+                setDataSource({ kind: 'live' });
+              } else {
+                void reloadFromDatabase(clean);
+              }
+            }}
             onSelectRun={(runId) => {
-              setDataSource({ kind: 'run', runId });
-              setActiveTab('kings');
+              void runDeferredUiUpdate(
+                'در حال بازکردن اجرای بک‌تست...',
+                'انتقال به جدول تحلیل گره‌ها و دهانه...',
+                () => {
+                  setDataSource({ kind: 'run', runId });
+                  setActiveTab('kings');
+                }
+              );
             }}
             onRunsChanged={refreshRunsList}
             onNotify={notify}
             onRunStatusChange={setBacktestLiveStatus}
+            lockboxEnabled={lockboxEnabled}
+            onToggleLockbox={handleToggleLockbox}
+            activeRunSpanInfo={activeRunSpanInfo}
+            basketRuleCount={basketRules.length}
+            lockboxRevealed={lockboxRevealed}
+            basketModifiedAfterReveal={basketModifiedAfterReveal}
+            lockboxReport={lockboxReport}
+            onRevealLockbox={handleRevealLockbox}
+            onPreviewLockboxOnChart={(ids) =>
+              handlePreviewTradeIdsOnChart(ids, 'صندوق نهایی ۲۰٪')
+            }
           />
         </div>
 
@@ -1478,7 +1960,7 @@ export const FlagProDashboardApp: React.FC = () => {
           <BacktestAnalyzerView
             key={selectedSymbol || 'default'}
             trades={rawLeaderboardSim.evaluatedTrades}
-            rawSetups={rawAntiSlPool}
+            rawSetups={rawPool}
             moneyCfg={moneyCfg}
             minTimeMs={snapshot?.minTimeMs}
             maxTimeMs={snapshot?.maxTimeMs}
@@ -1487,20 +1969,23 @@ export const FlagProDashboardApp: React.FC = () => {
             onResumeAutoSmart={() => setAutoSmartPaused(false)}
             onPauseAutoSmart={() => setAutoSmartPaused(true)}
             filterResetSeq={filterResetSeq}
-            categoriesEvalSig={categoriesEvalSig}
-            onCategoriesEvalSigChange={setCategoriesEvalSig}
-            isCalculating={isAutoAnalyzing}
             onApplyToDashboard={(f) => {
-              basketSourceRef.current = 'manual';
-              setAnalyzerFilter(f);
-              if (f) {
-                setTablesUseActiveFilter(true);
-                setAutoSmartPaused(false);
-                setActiveTab('equity');
-              } else {
-                setTablesUseActiveFilter(false);
-                setAutoSmartPaused(true);
-              }
+              void runDeferredUiUpdate(
+                'در حال اعمال سبد و بازمحاسبهٔ کل داشبورد...',
+                'بروزرسانی منحنی رشد، KPI و جدول‌ها...',
+                () => {
+                  basketSourceRef.current = 'manual';
+                  setAnalyzerFilter(f);
+                  if (f) {
+                    setTablesUseActiveFilter(true);
+                    setAutoSmartPaused(false);
+                    setActiveTab('equity');
+                  } else {
+                    setTablesUseActiveFilter(false);
+                    setAutoSmartPaused(true);
+                  }
+                }
+              );
             }}
             onSyncFilter={(f) => {
               const prevJson = analyzerFilter ? JSON.stringify(analyzerFilter) : null;
@@ -1517,10 +2002,9 @@ export const FlagProDashboardApp: React.FC = () => {
             onNotify={notify}
             minStopPips={minStopPips}
             onMinStopPipsChange={handleMinStopPipsChange}
+            onExcludeSimpleFlagsChange={setExcludeSimpleFlags}
             minSample={analyzerMinSample}
             onMinSampleChange={setAnalyzerMinSample}
-            autoAuditLines={analyzerAutoAuditLines}
-            onAutoAuditLinesChange={setAnalyzerAutoAuditLines}
             subTab={analyzerSubTab}
             onSubTabChange={setAnalyzerSubTab}
             basketRules={basketRules}
@@ -1529,22 +2013,15 @@ export const FlagProDashboardApp: React.FC = () => {
             onZoneSourcesChange={setZoneSources}
             basketOverrideMode={basketOverrideMode}
             onBasketOverrideModeChange={setBasketOverrideMode}
-            categories={analyzerCategories}
-            onCategoriesChange={setAnalyzerCategories}
-            activeCategory={analyzerActiveCategory}
-            onActiveCategoryChange={setAnalyzerActiveCategory}
-            selectedStrategy={analyzerSelectedStrategy}
-            onSelectedStrategyChange={setAnalyzerSelectedStrategy}
-            maxEqDdCapPct={analyzerMaxEqDdCapPct}
-            onMaxEqDdCapPctChange={setAnalyzerMaxEqDdCapPct}
-            rankSortBy={analyzerRankSortBy}
-            onRankSortByChange={setAnalyzerRankSortBy}
+            lockedZoneScope={lockedAnalyzerZoneScope}
+            onClearLockedZoneScope={() => setLockedAnalyzerZoneScope(null)}
           />
         )}
 
         {activeTab === 'equity' && (
           <DashboardEquityTab
             curve={sim.curve}
+            stagnationStats={stagnationStats}
             startingBalance={startingBalance}
             showDrawdown={showDrawdown}
             onToggleShowDrawdown={setShowDrawdown}
@@ -1554,33 +2031,38 @@ export const FlagProDashboardApp: React.FC = () => {
             onChangeNewScenarioName={setNewScenarioName}
             onSaveScenario={() => void handleSaveCurrentScenario()}
             onApplyScenario={(sc) => {
-              sendDashboardCommandToChart({
-                type: 'apply_settings_to_chart',
-                settingsPatch: sc.settingsPatch,
-              });
-              const hydrated = extractDashboardBasketFromScenario(sc);
-              if (hydrated.slModeOverride) setSlModeOverride(hydrated.slModeOverride);
-              if (hydrated.exitModel) setExitModel(hydrated.exitModel);
-              if (hydrated.minStopPips !== undefined) handleMinStopPipsChange(hydrated.minStopPips);
-              updateAntiSlFilters(hydrated.enabledAntiSlFilters);
-              basketSourceRef.current = 'manual';
-              setBasketRulesState(hydrated.basketRules);
-              setBasketOverrideModeState('per_rule');
-              const hydratedSources: Record<string, ZoneSourceTag[]> = {};
-              for (const r of hydrated.basketRules) {
-                const tag: ZoneSourceTag = {
-                  label: r.label ?? sc.name,
-                  hoursIran: describeHoursFa(r.allowedHours),
-                };
-                for (const zk of r.selectedZoneKeys) {
-                  hydratedSources[zk] = [...(hydratedSources[zk] ?? []), tag];
+              void runDeferredUiUpdate(
+                'در حال اعمال سناریو روی داشبورد و چارت...',
+                sc.name,
+                () => {
+                  sendDashboardCommandToChart({
+                    type: 'apply_settings_to_chart',
+                    settingsPatch: sc.settingsPatch,
+                  });
+                  const hydrated = extractDashboardBasketFromScenario(sc);
+                  if (hydrated.slModeOverride) setSlModeOverride(hydrated.slModeOverride);
+                  if (hydrated.exitModel) setExitModel(hydrated.exitModel);
+                  if (hydrated.minStopPips !== undefined) handleMinStopPipsChange(hydrated.minStopPips);
+                  basketSourceRef.current = 'manual';
+                  setBasketRulesState(hydrated.basketRules);
+                  setBasketOverrideModeState('per_rule');
+                  const hydratedSources: Record<string, ZoneSourceTag[]> = {};
+                  for (const r of hydrated.basketRules) {
+                    const tag: ZoneSourceTag = {
+                      label: r.label ?? sc.name,
+                      hoursIran: describeHoursFa(r.allowedHours),
+                    };
+                    for (const zk of r.selectedZoneKeys) {
+                      hydratedSources[zk] = [...(hydratedSources[zk] ?? []), tag];
+                    }
+                  }
+                  setZoneSourcesState(hydratedSources);
+                  setAnalyzerFilter(hydrated.analyzerFilter);
+                  setTablesUseActiveFilter(hydrated.tablesUseActiveFilter);
+                  setAutoSmartPaused(!hydrated.analyzerFilter);
+                  notify(`سناریوی «${sc.name}» روی داشبورد و چارت اعمال شد.`);
                 }
-              }
-              setZoneSourcesState(hydratedSources);
-              setAnalyzerFilter(hydrated.analyzerFilter);
-              setTablesUseActiveFilter(hydrated.tablesUseActiveFilter);
-              setAutoSmartPaused(!hydrated.analyzerFilter);
-              notify(`سناریوی «${sc.name}» روی داشبورد و چارت اعمال شد.`);
+              );
             }}
             onDeleteScenario={async (id) => {
               await deleteScenarioFromDb(id);
@@ -1612,7 +2094,118 @@ export const FlagProDashboardApp: React.FC = () => {
           />
         )}
 
-        {activeTab === 'chains' && <DashboardChainsTab chainAnalytics={chainAnalytics} />}
+        {activeTab === 'truth_scan' && (
+          <DashboardTruthScanTab
+            pool={baseValidationPool}
+            minTimeMs={snapshot?.minTimeMs}
+            maxTimeMs={snapshot?.maxTimeMs}
+            moneyCfg={moneyCfg}
+            excludeH4Plus={loadAnalyzerRules().excludeH4Plus}
+            cachedTruthAudit={truthAuditCachedResult}
+            onSaveTruthAudit={setTruthAuditCachedResult}
+            cachedSubChains={subChainsCachedResult}
+            onSaveSubChains={setSubChainsCachedResult}
+            cachedDiscovery={discoveryCachedResult}
+            onSaveDiscovery={setDiscoveryCachedResult}
+            onAddRuleToBasket={handleAddRuleToBasketWithPriority}
+            onAddRulesToBasket={handleAddRulesToBasketWithPriority}
+            onPreviewTradesOnChart={handlePreviewTradeIdsOnChart}
+            onApplyTruthBasketRules={(rules) => {
+              void runDeferredUiUpdate(
+                'در حال اعمال بازمانده‌های اسکن حقیقت‌سنج روی سبد...',
+                `${rules.length} قانون تاییدشده`,
+                () => {
+                  basketSourceRef.current = 'manual';
+                  let ordered: ZoneFilterRule[] = [];
+                  for (const r of rules) ordered = upsertRuleSortedBySpecificity(ordered, r);
+                  setBasketRulesState(ordered);
+                  setBasketOverrideModeState('per_rule');
+                  const nextSources: Record<string, ZoneSourceTag[]> = {};
+                  for (const rule of ordered) {
+                    const srcTag: ZoneSourceTag = {
+                      label: rule.label ?? 'بازماندهٔ اسکن حقیقت‌سنج',
+                      hoursIran: describeHoursFa(rule.allowedHours),
+                    };
+                    for (const zk of rule.selectedZoneKeys) {
+                      nextSources[zk] = [...(nextSources[zk] ?? []), srcTag];
+                    }
+                  }
+                  setZoneSourcesState(nextSources);
+                  setAnalyzerFilter(filterFromBasketRules(ordered));
+                  setTablesUseActiveFilter(true);
+                  notify(`سبد از ${ordered.length} بازماندهٔ تاییدشدهٔ اسکن حقیقت‌سنج ساخته و اعمال شد.`);
+                }
+              );
+            }}
+          />
+        )}
+
+        {(labVisited || activeTab === 'pattern_lab') && (
+          <div hidden={activeTab!=='pattern_lab'} data-exposure-revision={exposureRevision}>
+          <DashboardPatternLabTab key={labSource?.generation??'live'}
+            runs={storedRuns} loading={labLoading} loadError={labLoadError}
+            onChooseRun={runId => { setLabLoadError(''); setDataSource({kind:'run',runId}); }}
+            onOpenBacktest={() => setActiveTab('backtest')}
+            liveContext={{
+            runId:labSource?.run.id??null,runName:labSource?.run.id??selectedSymbol,
+            symbol:rawSnapshot?.symbol||selectedSymbol,isRunSource:!!labSource,
+            sourceMarket:String(labSource?.run.meta?.sourceMarket || 'mt5'),
+            minTimeMs:rawSnapshot?.minTimeMs??0,maxTimeMs:(labData?.split.cutoffMs??1)-1,
+            vaultEndMs:labData?.split.exclusiveEndMs??0,
+            sourceCheck:labData?.check,lockboxEnabled,
+            exposureStatus:labData && rawSnapshot ? checkVaultExposure({storage:labStorage,
+              sourceMarket:String(labSource?.run.meta?.sourceMarket || 'mt5'),symbol:rawSnapshot.symbol,
+              rangeStartMs:labData.split.cutoffMs,rangeEndMs:labData.split.exclusiveEndMs}).status:'unknown',
+            moneyCfg,devTrades:labData?.split.devDataset.rows??[],
+            readVaultTrades:labData?()=>labData.split.vaultRows:undefined,
+            onNotify:notify,onExposure:refreshExposure,
+            onPreview:handlePreviewTradeIdsOnChart,globalOverride:basketOverrideMode==='global_override',
+            saveScenario:async (scenario)=>{
+              const expected = extractDashboardBasketFromScenario(scenario);
+              if (!expected.basketRules.length ||
+                  expected.basketRules.length !== scenario.settingsPatch?.zoneLock?.rules?.length ||
+                  expected.basketRules.some(rule => !rule.patternRule || !rule.patternRisk)) {
+                throw new Error('قوانین یا سقف ریسک سبد ناقص است. سناریو ذخیره نشد.');
+              }
+              if(!labSource || !await saveScenarioToDb(scenario)) throw new Error('ذخیرهٔ سناریو انجام نشد.');
+              const saved=await fetchSavedScenariosFromDb();
+              setSavedScenarios(saved);
+              const restored=saved.find(item=>item.id===scenario.id);
+              if(!restored || canonicalJson(extractDashboardBasketFromScenario(restored)) !== canonicalJson(expected))
+                throw new Error('تطابق نسخهٔ ذخیره‌شده با قوانین و ریسک سبد تأیید نشد.');
+              notify('سناریوی پژوهشی جداگانه ذخیره شد. سبد فعال تغییر نکرد.');
+            },
+          }}/>
+          </div>
+        )}
+
+        {activeTab === 'monthly_screener' && (
+          <DashboardMonthlyScreenerTab
+            key={validationRunKey}
+            rawPool={unmaskedRawPool}
+            minTimeMs={rawSnapshot?.minTimeMs}
+            maxTimeMs={rawSnapshot?.maxTimeMs}
+            moneyCfg={moneyCfg}
+            excludeH4Plus={loadAnalyzerRules().excludeH4Plus}
+            symbol={rawSnapshot?.symbol || selectedSymbol}
+            runId={labSource?.run.id ?? 'live'}
+            sourceMarket={String(labSource?.run.meta?.sourceMarket || 'mt5')}
+            storage={labStorage}
+            cachedResult={monthlyScreenerCachedResult}
+            onSaveResult={setMonthlyScreenerCachedResult}
+            cachedVaultReport={monthlyScreenerVaultReport}
+            onSaveVaultReport={setMonthlyScreenerVaultReport}
+            cachedSelectedIds={monthlyScreenerSelectedIds}
+            onSaveSelectedIds={setMonthlyScreenerSelectedIds}
+            cachedVaultRevealed={monthlyScreenerVaultRevealed}
+            onSaveVaultRevealed={setMonthlyScreenerVaultRevealed}
+            cachedModifiedAfterReveal={monthlyScreenerModifiedAfterReveal}
+            onSaveModifiedAfterReveal={setMonthlyScreenerModifiedAfterReveal}
+            onAddRulesToBasket={handleAddRulesToBasketWithPriority}
+            onPreviewTradesOnChart={handlePreviewTradeIdsOnChart}
+            onExposure={refreshExposure}
+          />
+        )}
 
         {activeTab === 'validation' && (
           <DashboardValidationTab
@@ -1622,10 +2215,59 @@ export const FlagProDashboardApp: React.FC = () => {
             moneyCfg={moneyCfg}
             excludeH4Plus={loadAnalyzerRules().excludeH4Plus}
             riskThresholds={riskThresholds}
+            basketRules={basketRules}
             themeId={themeId}
+            cachedResult={validationCachedResult}
+            onSaveResult={setValidationCachedResult}
+            onPreviewTradesOnChart={handlePreviewTradeIdsOnChart}
+            lockboxEnabled={lockboxEnabled}
+            activeRunSpanInfo={activeRunSpanInfo}
+            lockboxRevealed={lockboxRevealed}
+            basketModifiedAfterReveal={basketModifiedAfterReveal}
+            lockboxReport={lockboxReport}
+            onRevealLockbox={handleRevealLockbox}
+            onApplyStableBasketRules={(rules) => {
+              if (rules.length === 0) return;
+              void runDeferredUiUpdate(
+                'در حال اعمال قوانین پایدار روی سبد و چارت...',
+                `${rules.length} قانون جدید با بهترین SL/TP اختصاصی`,
+                () => {
+                  basketSourceRef.current = 'manual';
+                  let ordered: ZoneFilterRule[] = [];
+                  for (const r of rules) ordered = upsertRuleSortedBySpecificity(ordered, r);
+                  setBasketRulesState(ordered);
+                  setBasketOverrideModeState('per_rule');
+                  const nextSources: Record<string, ZoneSourceTag[]> = {};
+                  for (const rule of ordered) {
+                    const srcTag: ZoneSourceTag = {
+                      label: rule.label ?? 'نواحی و زیرزنجیره‌های پایدار چکاپ',
+                      hoursIran: describeHoursFa(rule.allowedHours),
+                    };
+                    for (const zk of rule.selectedZoneKeys) {
+                      nextSources[zk] = [...(nextSources[zk] ?? []), srcTag];
+                    }
+                  }
+                  setZoneSourcesState(nextSources);
+                  const nextFilter = filterFromBasketRules(ordered);
+                  setAnalyzerFilter(nextFilter);
+                  setTablesUseActiveFilter(true);
+                  if (nextFilter) {
+                    const lock = buildZoneLockFromSelection({
+                      filter: nextFilter,
+                      exitModel: ordered[0]?.exitModel ?? exitModel,
+                      nowMs: Date.now(),
+                      sourceLabel: ordered.map((r) => r.label).filter(Boolean).join(' + '),
+                    });
+                    if (lock) void handleApplyZoneLockToChart(lock);
+                  }
+                  notify(`سبد با ${ordered.length} قانون پایدار (با بهترین SL/TP اختصاصی) روی سبد و چارت اعمال شد.`);
+                }
+              );
+            }}
             onApplyStableBasket={(rule) => {
               basketSourceRef.current = 'manual';
-              setBasketRulesState([rule]);
+              const ordered = upsertRuleSortedBySpecificity([], rule);
+              setBasketRulesState(ordered);
               setBasketOverrideModeState('per_rule');
               const nextSources: Record<string, ZoneSourceTag[]> = {};
               const srcTag: ZoneSourceTag = {
@@ -1634,9 +2276,15 @@ export const FlagProDashboardApp: React.FC = () => {
               };
               for (const zk of rule.selectedZoneKeys) nextSources[zk] = [srcTag];
               setZoneSourcesState(nextSources);
-              setAnalyzerFilter(filterFromBasketRules([rule]));
+              setAnalyzerFilter(filterFromBasketRules(ordered));
               setTablesUseActiveFilter(true);
               notify(`سبد از ${rule.selectedZoneKeys.length} ناحیهٔ پایدار آزمون اعتبارسنجی ساخته و اعمال شد.`);
+            }}
+            onSendZonesToSmartAnalyzer={(payload) => {
+              setLockedAnalyzerZoneScope(payload);
+              setActiveTab('analyzer');
+              setAnalyzerSubTab('output');
+              notify(`${payload.zoneKeys.length} ناحیهٔ منتخب به فیلتر دستی و سبد منتقل شد.`);
             }}
           />
         )}
@@ -1724,10 +2372,7 @@ export const FlagProDashboardApp: React.FC = () => {
           />
         )}
 
-        {(activeTab === 'weekly' ||
-          activeTab === 'filters' ||
-          activeTab === 'loss_intel' ||
-          activeTab === 'journal') && (
+        {(activeTab === 'weekly' || activeTab === 'journal') && (
           <DashboardMonitoringTabs
             activeTab={activeTab}
             byWeek={breakdowns.byWeek}
@@ -1737,16 +2382,6 @@ export const FlagProDashboardApp: React.FC = () => {
             weeklySort={tableSorts.weekly}
             onToggleSort={toggleTblSort}
             sortArrow={tblArrow}
-            filterAudit={filterAudit}
-            enabledAntiSlFilters={enabledAntiSlFilters}
-            onUpdateAntiSlFilters={updateAntiSlFilters}
-            onToggleAntiSlFilter={toggleAntiSlFilter}
-            onEnableProfitableFilters={(ids) => {
-              updateAntiSlFilters(new Set(ids));
-              notify(`${ids.length} فیلتر سودآور روی کل داشبورد فعال شدند.`);
-            }}
-            kpis={sim.kpis}
-            kingsRows={kingsRows}
             filteredJournal={filteredJournal}
             journalSearch={journalSearch}
             onChangeJournalSearch={setJournalSearch}
@@ -1773,63 +2408,47 @@ export const FlagProDashboardApp: React.FC = () => {
               notify('چارت روی این گره و خطوط معامله آن فوکوس شد.');
             }}
             onInspectTrade={async (row, mode = 'replay') => {
-              const open = await isChartTabOpen();
-              if (!open) {
-                notify('تب چارت باز نیست');
-                return;
-              }
-              const matchedBox = snapshot?.boxes?.find((b) => b.id === row.setup.boxId);
-              const inspectTrade = toInspectableBacktestTrade(
-                row,
-                matchedBox,
-                slModeOverride,
-                exitModel
-              );
-              sendDashboardCommandToChart({
-                type: 'inspect_backtest_trade',
-                symbol: snapshot?.symbol || '',
-                trade: inspectTrade,
-                exitModel: inspectTrade.appliedExitModel ?? exitModel,
-                slMode: inspectTrade.appliedSlMode ?? slModeOverride,
-                mode,
+              const inspectTaskId = `inspect_trade_${++busySeqRef.current}`;
+              busy.beginBusy({
+                id: inspectTaskId,
+                titleFa: 'در حال انتقال معامله و آماده‌سازی پنجرهٔ چارت...',
+                detailFa: row.setup.nodeTypeKey || row.setup.conciseRole,
               });
               try {
-                window.opener?.focus?.();
-              } catch {}
-              notify(
-                mode === 'normal'
-                  ? 'معامله در حالت عادی روی تب چارت نمایش داده شد.'
-                  : 'معامله در حالت ریپلی روی تب چارت باز شد.'
-              );
-            }}
-            onShowAllJournalTrades={async (rows) => {
-              if (rows.length === 0) {
-                notify('معامله‌ای در ژورنال برای نمایش وجود ندارد.');
-                return;
-              }
-              const open = await isChartTabOpen();
-              if (!open) {
-                notify('تب چارت باز نیست');
-                return;
-              }
-              const boxMap = new Map((snapshot?.boxes ?? []).map((b) => [b.id, b]));
-              const tradesPayload = rows.map((row) =>
-                toInspectableBacktestTrade(
+                const open = await isChartTabOpen();
+                if (!open) {
+                  notify('تب چارت باز نیست');
+                  return;
+                }
+                const matchedBox = snapshot?.boxes?.find((b) => b.id === row.setup.boxId);
+                const inspectTrade = toInspectableBacktestTrade(
                   row,
-                  boxMap.get(row.setup.boxId),
+                  matchedBox,
                   slModeOverride,
                   exitModel
-                )
-              );
-              sendDashboardCommandToChart({
-                type: 'show_journal_trades_on_chart',
-                symbol: snapshot?.symbol || '',
-                trades: tradesPayload,
-              });
-              try {
-                window.opener?.focus?.();
-              } catch {}
-              notify(`${tradesPayload.length} معاملهٔ ژورنال روی تب چارت (حالت عادی) نمایش داده شد.`);
+                );
+                sendDashboardCommandToChart({
+                  type: 'inspect_backtest_trade',
+                  symbol: snapshot?.symbol || '',
+                  trade: inspectTrade,
+                  exitModel: inspectTrade.appliedExitModel ?? exitModel,
+                  slMode: inspectTrade.appliedSlMode ?? slModeOverride,
+                  mode,
+                });
+                try {
+                  window.opener?.focus?.();
+                } catch {}
+                notify(
+                  mode === 'normal'
+                    ? 'معامله در حالت عادی روی تب چارت نمایش داده شد.'
+                    : 'معامله در حالت ریپلی روی تب چارت باز شد.'
+                );
+              } finally {
+                busy.endBusy(inspectTaskId);
+              }
+            }}
+            onShowAllJournalTrades={(rows) => {
+              void previewEvaluatedRowsOnChart(rows);
             }}
           />
         )}

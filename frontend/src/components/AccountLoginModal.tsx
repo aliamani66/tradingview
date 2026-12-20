@@ -93,7 +93,7 @@ export const AccountLoginModal: React.FC = () => {
 
   // --- Dukascopy Tab State ---
   const [dukaStatus, setDukaStatus] = useState<DukascopyStatus | null>(null);
-  const [dukaProvider, setDukaProvider] = useState<'auto' | 'local_hcc' | 'direct' | 'dukascopy'>('auto');
+  const [dukaProvider, setDukaProvider] = useState<'auto' | 'local_hcc' | 'dukascopy'>('auto');
   const [selectedDukaSymbols, setSelectedDukaSymbols] = useState<string[]>(['XAUUSD', 'EURUSD']);
   const [startDate, setStartDate] = useState<string>('2024-10-01');
   const [endDate, setEndDate] = useState<string>('2025-01-31');
@@ -524,7 +524,7 @@ export const AccountLoginModal: React.FC = () => {
                     {
                       id: 'auto' as const,
                       title: 'Auto (Recommended)',
-                      sub: 'Local MT5 .hcc + Direct Global',
+                      sub: 'Local MT5 .hcc + Dukascopy',
                     },
                     {
                       id: 'local_hcc' as const,

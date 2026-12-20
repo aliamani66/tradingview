@@ -24,6 +24,7 @@
 | `frontend/src/flagpro/engine/boxExtension.ts` | compute, use | `applyForwardExtensionAndSwaps`, `getEffectiveBoxBullish` | Extends box end time until mitigation and sets swap flags and tags; also resolves effective polarity. |
 | `frontend/src/flagpro/engine/chainEngine.ts` | compute | `refreshBoxIdentitiesWithSwapGen`, `buildBoxPassportsAndChains`, `resolveSwapAncestors` | Rebuilds box identity and names with the swap generation and builds passports and chains. |
 | `frontend/src/flagpro/engine/edgeBreakEngine.ts` | compute, use | `computeEdgeBreakEvents`, `assignDpLinks` | Reads parent boxes to find edge breaks and sets dpLinks on the child boxes. |
+| `frontend/src/flagpro/engine/entryContextEngine.ts` | use | `computeEntryMarketContext`, `FlagBoxItem` | Filters causal live `FlagBoxItem[]` at `entryTimeMs` to find the nearest opposing wall and prior HTF launch box. |
 | `frontend/src/flagpro/engine/flagNamingEngine.ts` | compute | `processOriginAndLSBoxes`, `processRSLinesAndTags`, `finalizeBoxLabelsAndStyles`, `doesBoxPassRoleFilter` | Sets Origin, LS and RS roles and tags, final labels and passesRoleFilter on boxes. |
 | `frontend/src/flagpro/engine/mouthEngine.ts` | compute | `assignMouthLinks` | Sets mouthLinks and renames mouth nodes. |
 | `frontend/src/flagpro/engine/nodeIdentity.ts` | use | `resolveTradeDirection`, `buildNodeIdentity` | Reads box role flags to decide trade direction and build the node identity. |
@@ -32,6 +33,7 @@
 | `frontend/src/flagpro/engine/reactionEngine.ts` | compute, use | `resolveIndepPivotSourceNodes`, `detectBoxStructuralReactions`, `getReactionRoleWeight` | Finds and promotes reaction and source nodes and marks reactions on boxes. |
 | `frontend/src/flagpro/engine/singleNodeSim.ts` | use | `simulateSingleNodeTrade`, `resolveSimulationRoleTag` | Reads one box to simulate its trade. |
 | `frontend/src/flagpro/engine/smartProximityEngine.ts` | use | `selectSmartVisibleBoxes`, `getRolePriorityScore` | Ranks boxes by proximity and role to choose visibleBoxes. |
+| `frontend/src/flagpro/engine/subChainMotifEngine.ts` | use | `matchesSubChainMotif`, `FlagBoxItem` | Matches structural sub-chain motifs against live chart `FlagBoxItem` properties (`identity`, `passport`, `mouthLinks`, `dpLinks`). |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | compute, carry | `applyTradeLedger`, `LedgerEntry` | Keeps the last seen box of each entered trade and adds frozen copies when the node disappears. |
 | `frontend/src/flagpro/engine/tradeSimulator.ts` | compute, use | `simulateFlagProTrades` | Simulates one trade per box and sets hasTradeEntered on the box. |
 | `frontend/src/flagpro/engine/zoneLock.ts` | use | `FlagBoxItem`, `boxAllowedByZoneLock` | Evaluates whether a `FlagBoxItem` matches an active zone lock rule so locked boxes bypass visibility filters. |

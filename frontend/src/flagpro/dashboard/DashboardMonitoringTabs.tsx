@@ -1,34 +1,26 @@
 import React, { useMemo } from 'react';
 import {
-  AlertTriangle,
   Calendar,
-  CheckCircle2,
   Crosshair,
   Eye,
   FileText,
   Layers,
   Play,
-  Search,
-  Shield,
-  Sparkles,
 } from 'lucide-react';
 import { SimulatedTradeSetup, tpLevelToR } from '../types';
+import { formatEntryContextSummaryFa } from '../engine/entryContextEngine';
 import { SL_MODE_SHORT_LABELS_FA } from '../ui/zoneLockSummary';
 import {
-  AntiSlFilterId,
   computeWeeklyStats,
   EvaluatedMoneyTrade,
-  FilterAuditRow,
-  PatternKingRow,
   PeriodBreakdownRow,
-  PortfolioKpis,
 } from './analyticsEngine';
 import { EXIT_MODEL_SHORT_LABELS } from './nodeTypeTable';
 import { formatWholeDollar } from './dashboardFormat';
 import { sortByKey, TableSortState } from './tableSort';
 
 export interface DashboardMonitoringTabsProps {
-  activeTab: 'weekly' | 'filters' | 'loss_intel' | 'journal';
+  activeTab: 'weekly' | 'journal';
   byWeek: PeriodBreakdownRow[];
   weeklyTrades?: EvaluatedMoneyTrade[];
   minTimeMs?: number;
@@ -36,13 +28,6 @@ export interface DashboardMonitoringTabsProps {
   weeklySort?: TableSortState;
   onToggleSort: (tbl: string, key: string) => void;
   sortArrow: (tbl: string, key: string) => string;
-  filterAudit: FilterAuditRow[];
-  enabledAntiSlFilters: Set<AntiSlFilterId>;
-  onUpdateAntiSlFilters: (next: Set<AntiSlFilterId>) => void;
-  onToggleAntiSlFilter: (id: AntiSlFilterId) => void;
-  onEnableProfitableFilters: (ids: AntiSlFilterId[]) => void;
-  kpis: PortfolioKpis;
-  kingsRows: PatternKingRow[];
   filteredJournal: EvaluatedMoneyTrade[];
   journalSearch: string;
   onChangeJournalSearch: (v: string) => void;
@@ -76,7 +61,7 @@ export function formatJournalOutcomeText(reasonText: string, rDisplay: number): 
 }
 
 /**
- * Monitoring & Reports tabs: Weekly Report, Anti-SL Filters Audit, Loss Intelligence, and Full Journal.
+ * Monitoring & Reports tabs: Weekly Report and Full Journal.
  */
 export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = ({
   activeTab,
@@ -87,13 +72,6 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
   weeklySort,
   onToggleSort,
   sortArrow,
-  filterAudit,
-  enabledAntiSlFilters,
-  onUpdateAntiSlFilters,
-  onToggleAntiSlFilter,
-  onEnableProfitableFilters,
-  kpis,
-  kingsRows,
   filteredJournal,
   journalSearch,
   onChangeJournalSearch,
@@ -254,191 +232,6 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
               ))}
             </tbody>
           </table>
-        </div>
-      </div>
-    );
-  }
-
-  if (activeTab === 'filters') {
-    return (
-      <div className="fp-card p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-[14.5px] font-bold fp-violet flex items-center gap-2">
-              <Shield className="w-4 h-4 shrink-0" />
-              <span>فیلترهای هوشمند ضد استاپ (قابل اعمال روی کل داشبورد و تحلیلگر)</span>
-            </h2>
-            <p className="text-[11.5px] fp-muted mt-0.5">
-              با فعال‌سازی هر فیلتر، معاملات تله آن فوراً از نمودار اکوئیتی، تحلیلگر هوشمند و تمام منوهای داشبورد حذف می‌شوند.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-            <button
-              type="button"
-              onClick={() => {
-                const profitableIds = filterAudit
-                  .filter((f) => f.moneySavedImpact > 0)
-                  .map((f) => f.id as AntiSlFilterId);
-                onEnableProfitableFilters(profitableIds);
-              }}
-              className="fp-btn-profit flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>فعال‌سازی خودکار فیلترهای سودآور</span>
-            </button>
-            {enabledAntiSlFilters.size > 0 && (
-              <button
-                type="button"
-                onClick={() => onUpdateAntiSlFilters(new Set())}
-                className="fp-btn-secondary px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
-              >
-                خاموش کردن همه ({enabledAntiSlFilters.size})
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="fp-table-wrap">
-          <table className="fp-table">
-            <thead>
-              <tr>
-                <th className="text-center">اعمال روی داشبورد</th>
-                <th className="text-right">نام فیلتر محافظ</th>
-                <th className="text-center">کل معاملات شکارشده</th>
-                <th className="text-center">استاپ‌های نجات‌یافته</th>
-                <th className="text-center">بردهای حذف‌شده</th>
-                <th className="text-center">دقت واقعی فیلتر</th>
-                <th className="text-center">تاثیر خالص دلاری</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filterAudit.map((f) => {
-                const isOn = enabledAntiSlFilters.has(f.id as AntiSlFilterId);
-                return (
-                  <tr
-                    key={f.id}
-                    style={isOn ? { backgroundColor: 'var(--fp-table-selected)' } : undefined}
-                  >
-                    <td className="text-center">
-                      <button
-                        type="button"
-                        onClick={() => onToggleAntiSlFilter(f.id as AntiSlFilterId)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
-                          isOn ? 'fp-btn-profit' : 'fp-btn-secondary fp-muted'
-                        }`}
-                      >
-                        {isOn && <CheckCircle2 className="w-3 h-3" />}
-                        <span>{isOn ? 'فعال' : 'غیرفعال'}</span>
-                      </button>
-                    </td>
-                    <td className="font-bold fp-text">{f.title}</td>
-                    <td dir="ltr" className="text-center fp-num fp-text">
-                      {f.removedCount}
-                    </td>
-                    <td dir="ltr" className="text-center fp-num fp-profit font-bold">
-                      {f.savedStops}
-                    </td>
-                    <td dir="ltr" className="text-center fp-num fp-warn">
-                      {f.missedWins}
-                    </td>
-                    <td dir="ltr" className="text-center fp-num font-bold fp-accent">
-                      {f.precisionPct}%
-                    </td>
-                    <td
-                      dir="ltr"
-                      className={`text-center fp-num font-extrabold ${
-                        f.moneySavedImpact >= 0 ? 'fp-profit' : 'fp-loss'
-                      }`}
-                    >
-                      {formatWholeDollar(f.moneySavedImpact, { signed: true })}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    );
-  }
-
-  if (activeTab === 'loss_intel') {
-    return (
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div
-          style={{ borderRightColor: 'var(--fp-loss)' }}
-          className="fp-card p-4 space-y-2.5 border-r-2"
-        >
-          <h3 className="text-[14px] font-bold fp-loss flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>زنجیره استاپ‌ها و ریسک توالی باخت</span>
-          </h3>
-          <div className="text-[12px] fp-text-secondary space-y-2 pt-1">
-            <div className="fp-well flex justify-between p-2.5 rounded-lg">
-              <span>بیشترین باخت متوالی (Max Loss Streak):</span>
-              <b dir="ltr" className="fp-num fp-loss">
-                {kpis.maxConsecLosses} ترید
-              </b>
-            </div>
-            <div className="fp-well flex justify-between p-2.5 rounded-lg">
-              <span>بیشترین برد متوالی (Max Win Streak):</span>
-              <b dir="ltr" className="fp-num fp-profit">
-                {kpis.maxConsecWins} ترید
-              </b>
-            </div>
-            <div className="fp-well flex justify-between p-2.5 rounded-lg">
-              <span>مجموع ضرر ناخالص استاپ‌ها:</span>
-              <b dir="ltr" className="fp-num fp-loss">
-                -{formatWholeDollar(kpis.grossLoss)}
-              </b>
-            </div>
-          </div>
-        </div>
-
-        <div className="lg:col-span-2 fp-card p-4 space-y-2.5">
-          <h3 className="text-[14px] font-bold fp-warn flex items-center gap-2">
-            <Search className="w-4 h-4 shrink-0" />
-            <span>پرضررترین ساختارها (کاندیداهای حذف)</span>
-          </h3>
-          <div className="fp-table-wrap">
-            <table className="fp-table">
-              <thead>
-                <tr>
-                  <th className="text-right">الگو</th>
-                  <th className="text-center">تعداد استاپ</th>
-                  <th className="text-center">وین‌ریت</th>
-                  <th className="text-center">برآیند دلاری</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[...kingsRows]
-                  .filter((r) => r.losses > 0)
-                  .sort((a, b) => a.netMoney - b.netMoney)
-                  .slice(0, 8)
-                  .map((r) => (
-                    <tr key={r.key}>
-                      <td dir="ltr" className="text-right fp-num font-bold fp-text">
-                        {r.key}
-                      </td>
-                      <td dir="ltr" className="text-center fp-num fp-loss font-bold">
-                        {r.losses}
-                      </td>
-                      <td dir="ltr" className="text-center fp-num fp-text">
-                        {r.winRate}%
-                      </td>
-                      <td
-                        dir="ltr"
-                        className={`text-center fp-num font-bold ${
-                          r.netMoney >= 0 ? 'fp-profit' : 'fp-loss'
-                        }`}
-                      >
-                        {formatWholeDollar(r.netMoney)}
-                      </td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </div>
         </div>
       </div>
     );
@@ -625,6 +418,17 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                       </div>
                     </>
                   )}
+                  {(() => {
+                    const journalCtxFa = formatEntryContextSummaryFa(
+                      row.setup,
+                      row.appliedSlMode ?? 'atr_buffer'
+                    );
+                    return journalCtxFa ? (
+                      <div className="text-[10px] fp-cyan leading-snug">
+                        🧭 زمینهٔ ورود: {journalCtxFa}
+                      </div>
+                    ) : null;
+                  })()}
                 </td>
                 <td className="text-center">
                   <span className={`fp-badge ${row.setup.isBuy ? 'fp-badge-profit' : 'fp-badge-loss'}`}>
@@ -636,7 +440,16 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                   <span className="fp-warn">{slDisplayPrice.toFixed(digits)}</span>
                 </td>
                 <td dir="ltr" className="text-center fp-num fp-text">
-                  {row.riskPips}p
+                  <div>{row.riskPips}p</div>
+                  {row.appliedLot != null && (
+                    <div
+                      className={`text-[10px] ${
+                        row.isOversizedForRisk ? 'fp-warn font-bold' : 'fp-muted'
+                      }`}
+                    >
+                      {row.appliedLot.toFixed(2)}L{row.isOversizedForRisk ? ' ⚠' : ''}
+                    </div>
+                  )}
                 </td>
                 <td dir="ltr" className="text-center fp-num font-bold">
                   <span

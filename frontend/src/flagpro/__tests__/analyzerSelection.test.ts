@@ -634,6 +634,9 @@ describe('BacktestAnalyzerView selection stability', () => {
       totalWeeks: 4,
       worstWeekMoney: -5,
       profitableWeeksPct: 75,
+      maxStagnationDays: 0,
+      profitableMonths: 4,
+      totalMonths: 4,
     };
     const p1 = mockProfile(1, {
       ...fullFields,
@@ -679,124 +682,6 @@ describe('BacktestAnalyzerView selection stability', () => {
     expect(out.nextRules).toHaveLength(2);
     expect(out.merged.selectedZoneKeys).toEqual(['M5 ▲ Origin(H4)', 'M15 ▼ DP(H4)']);
     expect(out.nextSources['M5 ▲ Origin(H4)']).toHaveLength(1);
-
-    const t0 = Date.UTC(2026, 4, 1, 10, 0);
-    const slModes = Object.fromEntries(
-      STOP_LOSS_MODES_ORDER.map((m) => [
-        m,
-        {
-          mode: m,
-          slPrice: 1995,
-          riskPrice: 5,
-          riskPips: 10,
-          hitTP: 2,
-          isClosed: true,
-          exitTimeMs: t0 + 60_000,
-          exitPrice: 2010,
-          standardR: 2,
-          scaleOutHitTP: 2,
-          scaleOutAvgR: 1.25,
-          outcomeLabel: 'Win_1:2',
-          maeR: 0,
-          scaleOutClosed: true,
-          scaleOutExitTimeMs: t0 + 60_000,
-          beOnlyHitTP: 2,
-          beOnlyClosed: true,
-          beOnlyExitTimeMs: t0 + 60_000,
-          tpTimes: [t0 + 60_000, t0 + 60_000, 0, 0],
-          maeBeforeTp: [0, 0, 0, 0],
-          stoppedOut: false,
-        },
-      ])
-    ) as Record<StopLossMode, SingleSlModeOutcome>;
-    const sampleSetup: SimulatedTradeSetup = {
-      id: 'bulk_s1',
-      boxId: 'bulk_b1',
-      boxName: 'B1',
-      roleTag: 'Origin-BU',
-      conciseRole: 'Origin-BU',
-      originSourceTfTag: 'H4',
-      tf: '5m',
-      tfTag: 'M5',
-      isBuy: true,
-      boxStartTimeMs: t0 - 600_000,
-      confirmTimeMs: t0 - 300_000,
-      entryTimeMs: t0,
-      waitBarsToEntry: 1,
-      entryPrice: 2000,
-      slPrice: 1995,
-      risk: 5,
-      riskPips: 10,
-      spreadPips: 1,
-      tp1: 2005,
-      tp2: 2010,
-      tp3: 2015,
-      tp4: 2020,
-      tp1TimeMs: t0 + 60_000,
-      tp2TimeMs: t0 + 60_000,
-      tp3TimeMs: 0,
-      tp4TimeMs: 0,
-      hitTP: 2,
-      isClosed: true,
-      exitTimeMs: t0 + 60_000,
-      realizedR: 2,
-      scaleOutAvgR: 1.25,
-      smartScore: 80,
-      isGoldenKing: false,
-      rejectedByChartFilter: null,
-      passesRoleFilter: true,
-      nodeTypeKey: 'M5 Origin(H4) BU',
-      slModes,
-      color: '#38bdf8',
-    };
-    const baseCfg = {
-      startingBalance: 200,
-      lotSize: 0.01,
-      pipValuePerStdLot: 10,
-      commissionPerLot: 6,
-      exitModel: 'scale_out_be' as const,
-      slModeOverride: 'atr_buffer' as const,
-    };
-    const sampleEvaluated = computePortfolioSimulation([sampleSetup], baseCfg).evaluatedTrades;
-    const cats: StrategyCategories = {
-      low: [p1, p2],
-      medium: [p2],
-      high: [pWiped],
-      topProfit: [p1],
-      totalWeeks: 4,
-    };
-
-    for (const cat of ['low', 'medium', 'topProfit'] as const) {
-      const html = renderToStaticMarkup(
-        React.createElement(BacktestAnalyzerView, {
-          trades: sampleEvaluated,
-          rawSetups: [sampleSetup],
-          moneyCfg: baseCfg,
-          activeFilter: null,
-          onApplyToDashboard: () => {},
-          onNotify: () => {},
-          subTab: 'output',
-          categories: cats,
-          activeCategory: cat,
-        })
-      );
-      expect(html).toContain('افزودن همه به سبد');
-    }
-
-    const highHtml = renderToStaticMarkup(
-      React.createElement(BacktestAnalyzerView, {
-        trades: sampleEvaluated,
-        rawSetups: [sampleSetup],
-        moneyCfg: baseCfg,
-        activeFilter: null,
-        onApplyToDashboard: () => {},
-        onNotify: () => {},
-        subTab: 'output',
-        categories: cats,
-        activeCategory: 'high',
-      })
-    );
-    expect(highHtml).not.toContain('افزودن همه به سبد');
   });
 
   it('unifyBasketWithBestModels merges duplicate/multi rules into 1 rule and picks the highest-profit non-wiped SL/TP', () => {

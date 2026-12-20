@@ -1088,7 +1088,9 @@ class CacheService:
                     """,
                     (symbol, target_tf, start_ms, end_ms),
                 ).fetchone()
-            return int(filled[0] or 0)
+            cnt_filled = int(filled[0] or 0)
+            if cnt_filled > 0:
+                return cnt_filled
         return 0
 
     def _heal_interior_gaps(
@@ -1103,12 +1105,14 @@ class CacheService:
             return False
         tf_ms = int(tf_seconds) * 1000
         gap_threshold_ms = max(3 * 3600 * 1000, tf_ms * 12)
+        local_threshold_ms = tf_ms * 2 if tf_seconds > 60 else gap_threshold_ms
         healed = False
 
         for i in range(len(candles) - 1):
             prev_ts = candles[i]["timestamp"]
             next_ts = candles[i + 1]["timestamp"]
-            if (next_ts - prev_ts) <= gap_threshold_ms:
+            span_ms = next_ts - prev_ts
+            if span_ms <= local_threshold_ms:
                 continue
             if self._is_expected_weekend_gap(prev_ts, next_ts):
                 continue
@@ -1125,7 +1129,7 @@ class CacheService:
             if gap_end < gap_start:
                 continue
 
-            if mt5_service.connected:
+            if span_ms > gap_threshold_ms and mt5_service.connected:
                 fetched = mt5_service.fetch_candles_range(symbol, tf, prev_ts, next_ts)
                 if fetched:
                     inserted = [c for c in fetched if gap_start <= c["timestamp"] <= gap_end]

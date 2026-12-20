@@ -366,36 +366,37 @@ export function getRequiredTimeframes(
     (tf) => settings.timeframes[tf]?.useAsIndepPivot
   );
 
+  const isFiveMinEntry = settings.entryTimeframe === '5m';
   // When any timeframe has `پیوت مستقل` checked + `showIndepPivotSourceNodes` is ON,
-  // auto-load lower timeframes all the way down to `1m` so we can reveal which node each IP reacted to!
+  // auto-load lower timeframes all the way down to `1m` (or `5m` in 5m+ mode) so we can reveal which node each IP reacted to!
   if (
     anyCheckedIndepPivot &&
     settings.showIndepPivotSourceNodes &&
     chartSec <= 14400
   ) {
     if (chartSec <= 3600) {
-      needed.add('1m');
+      if (!isFiveMinEntry) needed.add('1m');
       needed.add('5m');
       needed.add('15m');
       if (settings.timeframes['4h']?.useAsIndepPivot || settings.timeframes['1D']?.useAsIndepPivot) {
         needed.add('1h');
       }
     } else {
-      // On 4h chart: resolve down through 1h/15m/5m (and 1m for most recent window)
+      // On 4h chart: resolve down through 1h/15m/5m (and 1m when 1m entry is active)
       needed.add('1h');
       needed.add('15m');
       needed.add('5m');
-      needed.add('1m');
+      if (!isFiveMinEntry) needed.add('1m');
     }
   }
 
   // Auto-load `1m` (and `5m`) on intraday charts when Reaction Radar auto-reveal is active!
   if (settings.enableReactionRadar && settings.autoRevealM1Reactions) {
     if (chartTf === '1m' || chartTf === '5m') {
-      needed.add('1m');
+      if (!isFiveMinEntry) needed.add('1m');
     } else if (chartTf === '15m') {
       needed.add('5m');
-      needed.add('1m');
+      if (!isFiveMinEntry) needed.add('1m');
     }
   }
 
@@ -409,6 +410,13 @@ export function getRequiredTimeframes(
     !needed.has('1h')
   ) {
     needed.add('15m');
+  }
+
+  if (isFiveMinEntry) {
+    needed.delete('1m');
+    if (settings.enableTradeSimulation) {
+      needed.add('5m');
+    }
   }
 
   return TF_TOP_DOWN_ORDER.filter((tf) => needed.has(tf));
@@ -591,7 +599,8 @@ export async function loadMtfCandleBundle(params: {
         settings,
         pointSize
       );
-      const fineTfs: FlagProTimeframe[] = ['5m', '1m'];
+      const fineTfs: FlagProTimeframe[] =
+        settings.entryTimeframe === '5m' ? ['5m'] : ['5m', '1m'];
       const requiredLockTfs = new Set(collectZoneLockRequiredTfs(settings.zoneLock));
 
       await Promise.all(

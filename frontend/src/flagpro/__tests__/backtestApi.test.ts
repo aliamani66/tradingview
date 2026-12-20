@@ -239,7 +239,7 @@ describe('backtestApi client and findDataGaps', () => {
       }
       if (url.endsWith('/status')) {
         return new Response(
-          JSON.stringify({ id: 'r_chk', status: 'paused', completed_until_ms: 400 }),
+          JSON.stringify({ id: 'r_chk', status: 'paused', spread_pips: 0.8, completed_until_ms: 400 }),
           { status: 200 },
         );
       }
@@ -298,5 +298,39 @@ describe('backtestApi client and findDataGaps', () => {
     }) as unknown as typeof fetch;
 
     await expect(backtestApi.getRun('nope')).rejects.toThrow(/404/);
+  });
+
+  it('retries transient network TypeError (e.g. stale keep-alive fetch failed) but does not retry HTTP errors or aborts', async () => {
+    let attempts = 0;
+    globalThis.fetch = vi.fn(async () => {
+      attempts++;
+      if (attempts < 3) {
+        throw new TypeError('fetch failed');
+      }
+      return new Response(
+        JSON.stringify({ saved: true, chunks_done: 10, completed_until_ms: 999, trades_count: 50 }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const saved = await backtestApi.saveRunChunk('r_retry', {
+      chunkIdx: 9,
+      fromMs: 100,
+      toMs: 999,
+      trades: [],
+    });
+    expect(attempts).toBe(3);
+    expect(saved.chunksDone).toBe(10);
+
+    // Aborted signal must not retry
+    const ac = new AbortController();
+    let abortAttempts = 0;
+    globalThis.fetch = vi.fn(async () => {
+      abortAttempts++;
+      ac.abort();
+      throw new TypeError('fetch failed');
+    }) as unknown as typeof fetch;
+    await expect(backtestApi.loadM1('EURUSD', 0, 60_000, undefined, ac.signal)).rejects.toThrow();
+    expect(abortAttempts).toBe(1);
   });
 });

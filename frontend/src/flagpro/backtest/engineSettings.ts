@@ -50,15 +50,13 @@ export function detectCpuAdvisor(coresOverride?: number): CpuAdvisorInfo {
     recommendedWorkers = detectedCores - 1;
   } else if (detectedCores <= 8) {
     recommendedWorkers = Math.max(2, detectedCores - 2);
-  } else if (detectedCores <= 16) {
-    recommendedWorkers = Math.min(8, Math.floor(detectedCores * 0.6));
   } else {
-    recommendedWorkers = 8;
+    recommendedWorkers = Math.min(16, Math.max(6, detectedCores - 4));
   }
 
   const reasonFa =
-    detectedCores > 16
-      ? `از ${detectedCores} هسته شناسایی‌شده، حداکثر ۸ کارگر برای جلوگیری از پرشدن رم مرورگر پیشنهاد می‌شود.`
+    detectedCores > 20
+      ? `از ${detectedCores} هسته شناسایی‌شده، حداکثر ۱۶ کارگر هم‌زمان برای حداکثر سرعت و پایداری رم پیشنهاد می‌شود.`
       : `بر اساس ${detectedCores} هستهٔ پردازنده، ${recommendedWorkers} کارگر هم‌زمان تعادل سرعت و مصرف رم را حفظ می‌کند.`;
 
   return {

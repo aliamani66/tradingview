@@ -288,100 +288,28 @@ def test_local_hcc_picks_archive_covering_12_year_range_over_partial_server(stor
     assert store.data_range("XAUUSD")["bars"] == 1
 
 
-# ---- yahoo source ----
+# ---- yahoo source disabled ----
 
-def test_yahoo_imports_only_into_store(store, cache):
-    calls = []
-    now = int(time.time())
-    base = (now // 60 - 600) * 60
-
-    async def fake_yahoo(client, ticker, p1, p2, digits, spread):
-        calls.append((ticker, p1, p2))
-        bars = [bar(base * 1000), bar((base + 60) * 1000)]
-        return bars, "ok"
-
-    cache.upsert_candles("XAUUSD", "1m", [bar(MARKER_TS)])
-    mode_before = cache.get_feed_mode()
-    svc = make_service(store, cache, yahoo_fetcher=fake_yahoo)
-    today = dt.datetime.now(dt.timezone.utc).date()
-    start = (today - dt.timedelta(days=10)).isoformat()
-    res = svc.start("XAUUSD", start, today.isoformat(), source="yahoo")
-    assert res["started"] is True
-    st = wait_done(svc)
-    assert st["error"] == ""
-    assert calls and all(c[0] == DUKASCOPY_INSTRUMENTS["XAUUSD"]["yahoo_ticker"] for c in calls)
-    assert st["completed_days"] == st["total_days"] == len(calls)
-    assert "window" in st["message"]
-    # identical windows return identical bars, so the store holds the 2 distinct timestamps
-    assert store.data_range("XAUUSD")["bars"] == 2
-    assert chart_rows(cache, "XAUUSD") == 1
-    assert cache.get_feed_mode() == mode_before
+def test_yahoo_source_is_rejected(store, cache):
+    svc = make_service(store, cache, day_fetcher=fake_day_fetcher)
+    res = svc.start("XAUUSD", "2024-01-02", "2024-01-03", source="yahoo")
+    assert res["started"] is False
+    assert store.data_range("XAUUSD")["bars"] == 0
 
 
-def test_yahoo_skips_non_minute_bar(store, cache):
-    now = int(time.time())
-    base = (now // 60 - 600) * 60
+def test_dukascopy_service_rejects_direct_yahoo_provider(cache, monkeypatch):
+    from dukascopy_service import DukascopyService
+    import dukascopy_service as ds_mod
 
-    async def fake_yahoo(client, ticker, p1, p2, digits, spread):
-        return [bar(base * 1000), bar((base + 60) * 1000 + 17_000)], "ok"
+    svc = DukascopyService(cache_service=cache)
+    res = svc.start_download(["XAUUSD"], "2024-10-01", "2024-10-02", provider="direct")
+    assert res["started"] is False
 
-    svc = make_service(store, cache, yahoo_fetcher=fake_yahoo)
-    today = dt.datetime.now(dt.timezone.utc).date().isoformat()
-    svc.start("XAUUSD", today, today, source="yahoo")
-    st = wait_done(svc)
-    assert st["error"] == ""
-    assert store.data_range("XAUUSD")["bars"] == 1
-    assert st["bars_imported"] == 1
-
-
-def test_yahoo_windows_are_at_most_7_days_and_within_29_days(store, cache):
-    calls = []
-
-    async def fake_yahoo(client, ticker, p1, p2, digits, spread):
-        calls.append((p1, p2))
-        return [], "ok"
-
-    svc = make_service(store, cache, yahoo_fetcher=fake_yahoo)
-    before = int(time.time())
-    svc.start("XAUUSD", "2000-01-01", "2100-01-01", source="yahoo")
-    st = wait_done(svc)
-    after = int(time.time())
-    assert st["error"] == ""
-    assert len(calls) >= 4
-    assert all(p2 - p1 <= 7 * 86400 for p1, p2 in calls)
-    assert all(p1 > 0 and p1 >= before - 29 * 86400 - 1 for p1, _ in calls)
-    assert all(p2 <= after for _, p2 in calls)
-    assert calls == sorted(calls)
-
-
-def test_yahoo_range_entirely_too_old_reports_error(store, cache):
-    async def fake_yahoo(client, ticker, p1, p2, digits, spread):
-        raise AssertionError("must not be called")
-
-    svc = make_service(store, cache, yahoo_fetcher=fake_yahoo)
-    svc.start("XAUUSD", "2020-01-01", "2020-01-31", source="yahoo")
-    st = wait_done(svc)
-    assert st["error"] != ""
-
-
-def test_yahoo_failed_window_is_reported_not_fatal(store, cache):
-    now = int(time.time())
-    base = (now // 60 - 600) * 60
-    n = {"i": 0}
-
-    async def fake_yahoo(client, ticker, p1, p2, digits, spread):
-        n["i"] += 1
-        if n["i"] == 1:
-            return [], "http_429"
-        return [bar((base + n["i"] * 60) * 1000)], "ok"
-
-    svc = make_service(store, cache, yahoo_fetcher=fake_yahoo)
-    today = dt.datetime.now(dt.timezone.utc).date()
-    svc.start("XAUUSD", (today - dt.timedelta(days=20)).isoformat(), today.isoformat(), source="yahoo")
-    st = wait_done(svc)
-    assert st["error"] == ""
-    assert "1 day(s) failed" in st["message"] or "1 window(s) failed" in st["message"]
-    assert st["bars_imported"] >= 1
+    monkeypatch.setattr(ds_mod, "discover_local_mt5_hcc_sources", lambda: {})
+    asyncio.run(svc._download_async(["XAUUSD"], [dt.date(2024, 10, 1)], "http://127.0.0.1:1", True, provider="auto"))
+    st = svc.get_status()
+    assert st["error"]
+    assert chart_rows(cache, "XAUUSD") == 0
 
 
 # ---- refactored dukascopy day fetch ----

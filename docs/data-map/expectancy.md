@@ -21,7 +21,6 @@ The three computations are independent.
 | `frontend/src/components/TradingAnalyticsModal.tsx` | show | `expectancy_money`, `expectancy_pips`, `payoff_ratio`, `avg_win_money`, `avg_loss_money`, `sharpe_ratio` | Shows journal expectancy, payoff, average win and loss, Sharpe. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computePortfolioSimulation`, `PortfolioKpis`, `avgTradeMoney`, `maxConsecWins`, `maxConsecLosses` | Average trade money and R over closed trades; streaks counted in entry order and break-even does not reset a streak. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `avgTradeMoney`, `avgTradeR` | Shows average trade money and R. |
-| `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show | `maxConsecLosses`, `maxConsecWins` | Shows longest losing and winning streaks. |
 | `frontend/src/types/chart.ts` | define | `BacktestAnalytics`, `expectancy_money`, `expectancy_r` | Type of backtest report expectancy fields. |
 | `backend/backtest_service.py` | compute, use | `compute_and_export_backtest`, `expectancy_r`, `expectancy_money`, `verdict` | Expectancy in R from rounded average win and loss R and probabilities; money = net profit / closed trades; feeds the verdict. |
 | `backend/journal_service.py` | compute | `get_journal_analytics`, `expectancy_money`, `expectancy_pips`, `payoff_ratio`, `avg_win_money`, `avg_loss_money`, `sharpe`, `max_cw`, `max_cl` | Money and pips expectancy = total / trades; Sharpe from per-trade returns times sqrt(n) (not annualized). |

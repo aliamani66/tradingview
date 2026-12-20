@@ -1,17 +1,16 @@
 import React from 'react';
 import {
   Activity,
-  AlertTriangle,
   Calendar,
   Clock,
   FileText,
   Crosshair,
-  GitBranch,
+  FlaskConical,
   History,
   Layers,
   PanelRightClose,
   PanelRightOpen,
-  Shield,
+  Search,
   Sparkles,
   ShieldCheck,
   Swords,
@@ -33,15 +32,17 @@ const NAV_GROUPS: NavGroup[] = [
     title: 'اجرا و داده',
     items: [
       { id: 'backtest', label: 'بک‌تست عمیق', icon: <History className="w-4 h-4 fp-accent shrink-0" /> },
-      { id: 'analyzer', label: 'تحلیلگر هوشمند نواحی', icon: <Sparkles className="w-4 h-4 fp-warn shrink-0" /> },
+      { id: 'analyzer', label: 'سبد استراتژی و فیلتر دستی', icon: <Sparkles className="w-4 h-4 fp-warn shrink-0" /> },
       { id: 'validation', label: 'آزمون اعتبارسنجی', icon: <ShieldCheck className="w-4 h-4 fp-cyan shrink-0" /> },
+      { id: 'truth_scan', label: 'اسکن حقیقت‌سنج و ستاپ‌یاب', icon: <Search className="w-4 h-4 fp-profit shrink-0" /> },
+      { id: 'pattern_lab', label: 'کشف الگو و ساخت سبد', icon: <FlaskConical className="w-4 h-4 fp-violet shrink-0" /> },
+      { id: 'monthly_screener', label: 'غربالگر ماهانه', icon: <Calendar className="w-4 h-4 fp-profit shrink-0" /> },
     ],
   },
   {
     title: 'عملکرد و الگوها',
     items: [
       { id: 'equity', label: 'نمودار رشد و اکوئیتی', icon: <TrendingUp className="w-4 h-4 fp-profit shrink-0" /> },
-      { id: 'chains', label: 'زنجیره‌ها و شناسنامه گره‌ها', icon: <GitBranch className="w-4 h-4 fp-cyan shrink-0" /> },
       { id: 'kings', label: 'تحلیل گره‌ها و دهانه', icon: <Layers className="w-4 h-4 fp-warn shrink-0" /> },
       { id: 'reaction', label: 'احتمال واکنش گره‌ها', icon: <Crosshair className="w-4 h-4 fp-profit shrink-0" /> },
     ],
@@ -58,8 +59,6 @@ const NAV_GROUPS: NavGroup[] = [
     title: 'پایش و گزارش',
     items: [
       { id: 'weekly', label: 'کارنامه هفته به هفته', icon: <Calendar className="w-4 h-4 fp-accent shrink-0" /> },
-      { id: 'filters', label: 'دقت فیلترهای ضد استاپ', icon: <Shield className="w-4 h-4 fp-violet shrink-0" /> },
-      { id: 'loss_intel', label: 'هوش باخت‌ها و استاپ‌ها', icon: <AlertTriangle className="w-4 h-4 fp-loss shrink-0" /> },
       { id: 'journal', label: 'ژورنال جامع معاملات', icon: <FileText className="w-4 h-4 fp-text-secondary shrink-0" /> },
     ],
   },

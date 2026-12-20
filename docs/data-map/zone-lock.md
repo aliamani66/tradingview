@@ -17,10 +17,12 @@
 
 | File | Role | Where | Note |
 |---|---|---|---|
+| `frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` | use | `PatternLabWorkspace` | Exports the frozen rules and replay statistics in a separate scenario. |
 | `frontend/src/flagpro/backtest/runSettings.ts` | compute | `buildBacktestSettings` | Sets zoneLock to null so the backtest sees every zone, and zoneLockApplyMode to 'reset'. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use | `computePortfolioSimulation`, `resolveTradeExecutionSpec`, `DashboardMoneyConfig`, `zoneFilter` | Evaluates each dashboard trade under its matching `zoneFilter` rule `slMode`/`exitModel` when `usePerRuleModels` is enabled. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use | `unifyBasketWithBestModels`, `tradeMatchesZoneFilter` | Merges multi-rule basket rules via `tradeMatchesZoneFilter` into one unified rule and picks the highest-profit `(slMode, exitModel)` pair. |
 | `frontend/src/flagpro/dashboard/validationLab.ts` | use | `tradeMatchesZoneFilter`, `ZoneFilterFields` | Applies selected-zone plus TF/hour/side filters to test-slice trades. |
+| `frontend/src/flagpro/dashboard/DashboardTruthScanTab.tsx` | use | `DashboardTruthScanTab`, `tradeMatchesZoneFilter` | Filters `pool` with `tradeMatchesZoneFilter` for previewing contextual setup matches on the chart. |
 | `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | compute | `buildZoneLockFromSelection`, `onApplyToChart`, `handleApplyToChart` | Builds the unified ordered basket / zone lock from selected optimizer strategies and sends it to the chart. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show | `DashboardHeaderKpis`, `SL_MODE_SHORT_LABELS_FA` | Displays the active single-rule SL/Exit execution badge or multi-rule basket override status in the dashboard header bar. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show | `DashboardMonitoringTabs`, `SL_MODE_SHORT_LABELS_FA` | Displays matched rule, SL, and Exit pills and rule filters in the dashboard journal using shared zone-lock summary labels. |
@@ -34,10 +36,11 @@
 | `frontend/src/flagpro/overlay/flagProCanvasLayer.ts` | use | `tradesToInspectForBox`, `resolveTradeExecutionSpec` | Picks and evaluates fallback trades for focused boxes cleanly without mutating `allEvaluatedTrades`. |
 | `frontend/src/flagpro/overlay/useFlagProChartMount.tsx` | use | `tradesToInspectForBox` | Picks the trade shown for a clicked box and hydrates synced zoneLock/settings patches on mount/focus/storage. |
 | `frontend/src/flagpro/store/useFlagProStore.ts` | carry, use | `mergeLoadedSettings`, `applyExternalSettingsPatch`, `hydratePendingExternalSettingsPatch` | Validates stored locks and modes, persists them, ignores dashboard applyMode overrides, and drains durable pending patches. |
-| `frontend/src/flagpro/types.ts` | define | `ZoneLockSettings`, `ZoneFilterFields`, `ZoneFilterRule`, `ZoneLockApplyMode`, `zoneLockApplyMode`, `DEFAULT_FLAGPRO_SETTINGS` | Defines the lock and rule shapes (including optional per-rule `slMode`/`exitModel`/`profileKeys`) and apply mode. |
+| `frontend/src/flagpro/types.ts` | define | `ZoneLockSettings`, `ZoneFilterFields`, `ZoneFilterRule`, `SubChainMotifSpec`, `requiredMotif`, `ZoneLockApplyMode`, `zoneLockApplyMode`, `DEFAULT_FLAGPRO_SETTINGS` | Defines the lock, optional `requiredMotif` sub-chain constraints, and rule shapes (including optional per-rule `slMode`/`exitModel`/`profileKeys`) and apply mode. |
 | `frontend/src/flagpro/ui/FlagProSidebarPanel.tsx` | show | `ZONE_LOCK_APPLY_MODE_LABELS_FA`, `SL_MODE_SHORT_LABELS_FA`, `updateSettings` | Shows the apply-mode buttons, global SL/Exit selectors, ZoneLock override notice, and `ZoneLockRulesCard`. |
 | `frontend/src/flagpro/ui/ZoneLockRulesCard.tsx` | show, use | `ZoneLockRulesCard`, `ZoneLockSettings`, `ZoneLockApplyMode`, `extractZoneLockRules`, `moveZoneLockRule` | Renders interactive per-rule ZoneLock creation, editing (SL/Exit included), reordering (first-match-wins priority), and removal. |
 | `frontend/src/flagpro/ui/zoneLockSummary.ts` | show, use | `describeZoneLockFa`, `buildZoneLockSummaryModel`, `moveZoneLockRule`, `ZONE_LOCK_APPLY_MODE_LABELS_FA` | Turns a lock and its ordered rules into Persian summaries and provides rule upsert/remove/reorder helpers. |
+| `frontend/src/flagpro/dashboard/DashboardMonthlyScreenerTab.tsx` | show, carry | `DashboardMonthlyScreenerTab`, `zoneLockSummary`, `SL_MODE_SHORT_LABELS_FA` | Displays short Persian SL labels from `zoneLockSummary` and emits prioritized `ZoneFilterRule[]` for live ZoneLock execution. |
 
 ## Inconsistencies
 

@@ -395,63 +395,6 @@ def decode_bi5_m1_candles(
     return candles
 
 
-def parse_yahoo_chart_json(
-    data: Dict[str, Any], digits: int, spread: int
-) -> List[Dict[str, Any]]:
-    results = (data or {}).get("chart", {}).get("result")
-    if not results or not isinstance(results, list):
-        return []
-    res0 = results[0] or {}
-    timestamps = res0.get("timestamp") or []
-    quotes = (res0.get("indicators") or {}).get("quote") or []
-    if not timestamps or not quotes:
-        return []
-    q = quotes[0] or {}
-    opens = q.get("open") or []
-    highs = q.get("high") or []
-    lows = q.get("low") or []
-    closes = q.get("close") or []
-    vols = q.get("volume") or []
-
-    by_ts: Dict[int, Dict[str, Any]] = {}
-    n = len(timestamps)
-    for i in range(n):
-        ts = timestamps[i]
-        o = opens[i] if i < len(opens) else None
-        h = highs[i] if i < len(highs) else None
-        l = lows[i] if i < len(lows) else None
-        c = closes[i] if i < len(closes) else None
-        v = vols[i] if i < len(vols) else 0.0
-        if ts is None or o is None or h is None or l is None or c is None:
-            continue
-        if o <= 0 or c <= 0 or h <= 0 or l <= 0:
-            continue
-        o_r = round(float(o), digits)
-        c_r = round(float(c), digits)
-        h_r = max(o_r, c_r, round(float(h), digits), round(float(l), digits))
-        l_r = min(o_r, c_r, round(float(h), digits), round(float(l), digits))
-        ts_ms = int(ts) * 1000
-        by_ts[ts_ms] = {
-            "timestamp": ts_ms,
-            "open": o_r,
-            "high": h_r,
-            "low": l_r,
-            "close": c_r,
-            "volume": round(max(0.0, float(v or 0.0)), 2),
-            "spread": spread,
-        }
-    return [by_ts[k] for k in sorted(by_ts.keys())]
-
-
-YAHOO_HEADERS: Dict[str, str] = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "Accept": "application/json,*/*",
-}
-
-
 async def fetch_dukascopy_day(
     client: Any,
     sem: asyncio.Semaphore,
@@ -512,7 +455,6 @@ async def fetch_dukascopy_day(
 
 class DukascopyService:
     BASE_URL = "https://datafeed.dukascopy.com/datafeed"
-    YAHOO_URL = "https://query2.finance.yahoo.com/v8/finance/chart"
 
     def __init__(self, cache_service: Any) -> None:
         self.cache = cache_service
@@ -588,6 +530,12 @@ class DukascopyService:
                     "started": False,
                     "message": "An import job is already running.",
                 }
+
+        if provider not in ("auto", "local_hcc", "dukascopy"):
+            return {
+                "started": False,
+                "message": f"Unsupported provider '{provider}'. Yahoo/direct import is disabled.",
+            }
 
         valid_symbols = [
             s.strip().upper()
@@ -742,117 +690,6 @@ class DukascopyService:
 
         return len(ts_ms)
 
-    async def _download_via_yahoo_direct(
-        self, symbols: List[str], auto_activate: bool, initial_bars: int = 0
-    ) -> int:
-        headers = dict(YAHOO_HEADERS)
-        total_steps = max(1, len(symbols) * 7)
-        done_steps = 0
-        total_bars_saved = initial_bars
-        now_sec = int(time.time())
-
-        async with httpx.AsyncClient(
-            headers=headers, timeout=httpx.Timeout(18.0, connect=10.0), follow_redirects=True
-        ) as client:
-            for sym in symbols:
-                if self._cancel_requested:
-                    break
-                meta = DUKASCOPY_INSTRUMENTS[sym]
-                ticker = meta["yahoo_ticker"]
-                digits = int(meta["digits"])
-                spread = int(meta["spread"])
-
-                # Wipe old mock/polluted bars for this symbol BEFORE inserting!
-                await asyncio.to_thread(self.cache.clear_cached_candles, sym)
-
-                self.cache.upsert_symbol_metadata(
-                    {
-                        "symbol": sym,
-                        "description": meta["description"],
-                        "category": meta["category"],
-                        "digits": digits,
-                        "point": float(meta["point"]),
-                    }
-                )
-
-                def bump(step_msg: str) -> None:
-                    nonlocal done_steps
-                    done_steps += 1
-                    pct = min(98.0, round((done_steps / max(1, total_steps)) * 96.0, 1))
-                    with self._lock:
-                        self._state["current_symbol"] = sym
-                        self._state["completed_days"] = done_steps
-                        self._state["total_days"] = total_steps
-                        self._state["bars_imported"] = total_bars_saved
-                        self._state["progress_pct"] = pct
-                        self._state["message"] = step_msg
-
-                try:
-                    r_d1 = await client.get(f"{self.YAHOO_URL}/{ticker}?interval=1d&range=10y")
-                    if r_d1.status_code == 200:
-                        bars_d1 = parse_yahoo_chart_json(r_d1.json(), digits, spread)
-                        if bars_d1:
-                            await asyncio.to_thread(self.cache.upsert_candles, sym, "1D", bars_d1)
-                            await asyncio.to_thread(self.cache.resample_between_tfs, sym, "1D", "1W")
-                            total_bars_saved += len(bars_d1)
-                except Exception as exc:
-                    logger.warning("Yahoo 1D fetch warning for %s: %s", sym, exc)
-                bump(f"[{sym}] Loaded 10-year Daily & Weekly history...")
-
-                try:
-                    r_h1 = await client.get(f"{self.YAHOO_URL}/{ticker}?interval=60m&range=730d")
-                    if r_h1.status_code == 200:
-                        bars_h1 = parse_yahoo_chart_json(r_h1.json(), digits, spread)
-                        if bars_h1:
-                            await asyncio.to_thread(self.cache.upsert_candles, sym, "1h", bars_h1)
-                            await asyncio.to_thread(self.cache.resample_between_tfs, sym, "1h", "4h")
-                            total_bars_saved += len(bars_h1)
-                except Exception as exc:
-                    logger.warning("Yahoo 1h fetch warning for %s: %s", sym, exc)
-                bump(f"[{sym}] Loaded 2-year H1 & H4 history...")
-
-                try:
-                    r_m5 = await client.get(f"{self.YAHOO_URL}/{ticker}?interval=5m&range=60d")
-                    if r_m5.status_code == 200:
-                        bars_m5 = parse_yahoo_chart_json(r_m5.json(), digits, spread)
-                        if bars_m5:
-                            await asyncio.to_thread(self.cache.upsert_candles, sym, "5m", bars_m5)
-                            await asyncio.to_thread(self.cache.resample_between_tfs, sym, "5m", "15m")
-                            await asyncio.to_thread(self.cache.resample_between_tfs, sym, "5m", "30m")
-                            total_bars_saved += len(bars_m5)
-                except Exception as exc:
-                    logger.warning("Yahoo 5m fetch warning for %s: %s", sym, exc)
-                bump(f"[{sym}] Loaded 60-day M5, M15 & M30 history...")
-
-                m1_collected: Dict[int, Dict[str, Any]] = {}
-                for w_idx in range(4):
-                    if self._cancel_requested:
-                        break
-                    p2 = now_sec - w_idx * 7 * 86400
-                    p1 = p2 - 7 * 86400
-                    try:
-                        url_m1 = (
-                            f"{self.YAHOO_URL}/{ticker}"
-                            f"?interval=1m&period1={p1}&period2={p2}"
-                        )
-                        r_m1 = await client.get(url_m1)
-                        if r_m1.status_code == 200:
-                            chunk_bars = parse_yahoo_chart_json(r_m1.json(), digits, spread)
-                            for b in chunk_bars:
-                                m1_collected[b["timestamp"]] = b
-                    except Exception as exc:
-                        logger.warning("Yahoo 1m window %d warning for %s: %s", w_idx, sym, exc)
-                    bump(
-                        f"[{sym}] Downloading 1-minute candles (week {w_idx + 1}/4, {len(m1_collected):,} M1 bars)..."
-                    )
-
-                if m1_collected:
-                    sorted_m1 = [m1_collected[k] for k in sorted(m1_collected.keys())]
-                    await asyncio.to_thread(self.cache.upsert_candles, sym, "1m", sorted_m1)
-                    total_bars_saved += len(sorted_m1)
-
-        return total_bars_saved
-
     async def _download_async(
         self,
         symbols: List[str],
@@ -913,22 +750,6 @@ class DukascopyService:
         else:
             remaining_symbols = list(symbols)
 
-        if provider == "direct":
-            total_bars = await self._download_via_yahoo_direct(
-                remaining_symbols, auto_activate, initial_bars=total_bars
-            )
-            with self._lock:
-                self._running = False
-                self._state["running"] = False
-                self._state["finished_at_ms"] = int(time.time() * 1000)
-                if total_bars > 0:
-                    if auto_activate:
-                        self.cache.set_feed_mode("dukascopy")
-                    self._state["progress_pct"] = 100.0
-                    self._state["error"] = None
-                    self._state["message"] = f"Completed! Imported {total_bars:,} real candles into DuckDB."
-            return
-
         # Dukascopy CDN check for remaining symbols
         headers = {
             "User-Agent": (
@@ -967,35 +788,17 @@ class DukascopyService:
             duka_fail_reason = str(exc)
 
         if not duka_reachable:
-            if provider == "auto":
-                total_bars = await self._download_via_yahoo_direct(
-                    remaining_symbols, auto_activate, initial_bars=total_bars
-                )
-                with self._lock:
-                    self._running = False
-                    self._state["running"] = False
-                    self._state["finished_at_ms"] = int(time.time() * 1000)
-                    if total_bars > 0:
-                        if auto_activate:
-                            self.cache.set_feed_mode("dukascopy")
-                        self._state["progress_pct"] = 100.0
-                        self._state["error"] = None
-                        self._state["message"] = (
-                            f"Completed! Imported {total_bars:,} real candles (Local MT5 .hcc + Direct Global)."
-                        )
-                return
-            else:
-                err_msg = (
-                    f"Dukascopy Swiss CDN unreachable ({duka_fail_reason}). "
-                    "Use 'Auto (Local MT5 .hcc + Direct)' or turn on VPN."
-                )
-                with self._lock:
-                    self._running = False
-                    self._state["running"] = False
-                    self._state["error"] = err_msg
-                    self._state["message"] = err_msg
-                    self._state["finished_at_ms"] = int(time.time() * 1000)
-                return
+            err_msg = (
+                f"Dukascopy Swiss CDN unreachable ({duka_fail_reason}). "
+                "Use local MT5 .hcc history or turn on VPN."
+            )
+            with self._lock:
+                self._running = False
+                self._state["running"] = False
+                self._state["error"] = err_msg
+                self._state["message"] = err_msg
+                self._state["finished_at_ms"] = int(time.time() * 1000)
+            return
 
         sem = asyncio.Semaphore(8)
         completed_days = 0

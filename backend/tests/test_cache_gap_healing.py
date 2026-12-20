@@ -130,3 +130,48 @@ def test_weekend_close_gap_is_not_treated_as_hole(tmp_path, monkeypatch):
     candles, _ = cache.get_candles("XAUUSD", "15m", limit=100)
     assert len(candles) == 3
     assert range_calls == []
+
+
+def test_heals_two_hour_15m_hole_from_local_5m_without_mt5_call(tmp_path, monkeypatch):
+    cache = CacheService(db_path=str(tmp_path / "cache.duckdb"))
+    cache.set_feed_mode("dukascopy")
+    monkeypatch.setattr(cache_mod.mt5_service, "connected", True)
+    monkeypatch.setattr(
+        cache_mod.mt5_service, "get_latest_broker_timestamp_ms", lambda: _ts(2026, 12, 15, 2, 0)
+    )
+    monkeypatch.setattr(cache_mod.mt5_service, "fetch_latest_candles", lambda *a, **kw: [])
+
+    range_calls = []
+    monkeypatch.setattr(
+        cache_mod.mt5_service,
+        "fetch_candles_range",
+        lambda *a, **kw: range_calls.append(a) or [],
+    )
+
+    # Seed 5m bars covering 2026-12-14 23:00 .. 2026-12-15 01:30 including the 3652.72 wick at 23:30
+    m5_bars = []
+    start_5m = _ts(2026, 12, 14, 23, 0)
+    for i in range(30):
+        t = start_5m + i * 300_000
+        low = 3652.72 if t == _ts(2026, 12, 14, 23, 30) else 3660.0
+        m5_bars.append(_bar(t, low=low))
+    cache.upsert_candles("XAUUSD", "5m", m5_bars)
+
+    # Seed 15m with a 2-hour interior hole: 23:30..01:00 missing (< 3h MT5 threshold)
+    cache.upsert_candles(
+        "XAUUSD",
+        "15m",
+        [
+            _bar(_ts(2026, 12, 14, 23, 0), low=3657.24),
+            _bar(_ts(2026, 12, 14, 23, 15), low=3658.32),
+            # 2-hour hole (23:30..01:00 missing in 15m while present in 5m)
+            _bar(_ts(2026, 12, 15, 1, 15), low=3667.95),
+            _bar(_ts(2026, 12, 15, 1, 30), low=3669.65),
+        ],
+    )
+
+    candles, _ = cache.get_candles("XAUUSD", "15m", limit=100)
+    ts_map = {c["timestamp"]: c for c in candles}
+    assert _ts(2026, 12, 14, 23, 30) in ts_map
+    assert ts_map[_ts(2026, 12, 14, 23, 30)]["low"] == 3652.72
+    assert range_calls == []

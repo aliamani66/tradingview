@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildAntiSlFilterAudit,
   buildChainAnalytics,
   buildFourSlModeBattle,
   buildPatternKingsLeaderboard,
@@ -290,7 +289,6 @@ describe('dashboardAnalytics — linear-time concurrency & backward-compatible g
     expect(battle.every((b) => b.kpis.totalTrades === 0)).toBe(true);
 
     expect(() => buildScaleOutComparison([legacyRecord], BASE_CFG)).not.toThrow();
-    expect(() => buildAntiSlFilterAudit([legacyRecord], BASE_CFG)).not.toThrow();
     expect(() => buildPeriodBreakdowns(sim.evaluatedTrades)).not.toThrow();
     expect(() => buildChainAnalytics(sim.evaluatedTrades)).not.toThrow();
     expect(() => buildPatternKingsLeaderboard(sim.evaluatedTrades)).not.toThrow();

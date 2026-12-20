@@ -932,20 +932,24 @@ class MT5Service:
         cached_at = getattr(self, "_cached_broker_offset_at", 0.0)
         if cached_off is not None and (now - cached_at) < 300.0:
             return int(cached_off)
+        best_tick_time = -1.0
+        best_snapped: Optional[int] = None
         for probe in ("EURUSD", "XAUUSD", "GBPUSD", "USDJPY"):
             try:
                 resolved = self.resolve_broker_symbol(probe)
                 tick = mt5.symbol_info_tick(resolved)
                 if tick is not None and getattr(tick, "time", 0) > 0:
                     diff = float(tick.time) - now
-                    # Only apply if live tick is within 6 hours of real UTC (market open)
-                    if abs(diff) <= 6 * 3600:
-                        snapped = int(round(diff / 1800.0) * 1800)
-                        self._cached_broker_offset_sec = snapped
-                        self._cached_broker_offset_at = now
-                        return snapped
+                    # Only apply if live tick is within 6 hours of real UTC; pick freshest live quote across probes
+                    if abs(diff) <= 6 * 3600 and float(tick.time) > best_tick_time:
+                        best_tick_time = float(tick.time)
+                        best_snapped = int(round(diff / 1800.0) * 1800)
             except Exception:
                 continue
+        if best_snapped is not None:
+            self._cached_broker_offset_sec = best_snapped
+            self._cached_broker_offset_at = now
+            return best_snapped
         return int(cached_off) if cached_off is not None else 7200
 
     def _rates_to_dicts(self, rates: Any, digits: int) -> List[Dict[str, Any]]:
@@ -953,11 +957,18 @@ class MT5Service:
             return []
         offset_ms = self._get_broker_utc_offset_sec() * 1000
         now_ms = int(time.time() * 1000)
+        max_future_ms = now_ms + 300_000
+        last_broker_ms = int(rates[-1]["time"]) * 1000
+        if broker_time_to_utc_ms(last_broker_ms, offset_ms, now_ms) > max_future_ms:
+            if broker_time_to_utc_ms(last_broker_ms, 7200 * 1000, now_ms) <= max_future_ms:
+                offset_ms = 7200 * 1000
         candles: List[Dict[str, Any]] = []
         for r in rates:
             # NY-close DST correction: the fixed offset is probed "now"; broker server
             # clocks that follow the NY session drift 1h across the US DST switch.
             ts_ms = broker_time_to_utc_ms(int(r["time"]) * 1000, offset_ms, now_ms)
+            if ts_ms > max_future_ms:
+                continue
             vol = float(r["tick_volume"]) if "tick_volume" in r.dtype.names else 0.0
             spr = int(r["spread"]) if "spread" in r.dtype.names else 0
             candles.append(

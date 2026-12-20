@@ -10,7 +10,6 @@ import {
   processRSLinesAndTags,
 } from '../engine/flagNamingEngine';
 import { applyForwardExtensionAndSwaps } from '../engine/boxExtension';
-import { ANTI_SL_FILTER_DEFS } from '../dashboard/analyticsEngine';
 import type { Candle } from '../../types/chart';
 import {
   DEFAULT_FLAGPRO_SETTINGS,
@@ -369,7 +368,7 @@ describe('passport direction follows the traded direction', () => {
     expect(child.passport!.mtfAlignment).toBe('aligned');
   });
 
-  it('DP and Mouth boxes get DP/Mouth roleTags, survive pure_flag filter, and form Swap1[DP]/Swap1[Mouth]', () => {
+  it('DP and Mouth boxes get DP/Mouth roleTags, have non-empty identity roles, and form Swap1[DP]/Swap1[Mouth]', () => {
     const dpBox = makeBox({ id: 'dp_only', tfTag: 'M5', isBullish: true, dpLinks: [link('H4', 'up')] });
     const mouthBox = makeBox({ id: 'mouth_only', tfTag: 'M1', isBullish: false, mouthLinks: [link('H4', 'down')] });
     finalizeBoxLabelsAndStyles([dpBox, mouthBox], DEFAULT_FLAGPRO_SETTINGS);
@@ -377,10 +376,9 @@ describe('passport direction follows the traded direction', () => {
     expect(dpBox.conciseRoleTag).toBe('DP-BU');
     expect(mouthBox.conciseRoleTag).toBe('Mouth-BE');
 
-    const pureFlagDef = ANTI_SL_FILTER_DEFS.find((d) => d.id === 'pure_flag')!;
-    expect(pureFlagDef.matches({ roleTag: dpBox.conciseRoleTag, identity: dpBox.identity } as never)).toBe(false);
-    expect(pureFlagDef.matches({ roleTag: mouthBox.conciseRoleTag, identity: mouthBox.identity } as never)).toBe(false);
-    expect(pureFlagDef.matches({ roleTag: 'Flag-BU', identity: buildNodeIdentity(makeBox({ id: 'plain' }), DEFAULT_FLAGPRO_SETTINGS) } as never)).toBe(true);
+    expect(dpBox.identity?.roles.length).toBeGreaterThan(0);
+    expect(mouthBox.identity?.roles.length).toBeGreaterThan(0);
+    expect(buildNodeIdentity(makeBox({ id: 'plain' }), DEFAULT_FLAGPRO_SETTINGS).roles).toHaveLength(0);
 
     const T0 = 1_700_000_000_000;
     const m5Series: Candle[] = Array.from({ length: 12 }, (_, i) => ({

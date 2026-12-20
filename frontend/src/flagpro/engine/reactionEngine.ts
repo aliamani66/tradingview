@@ -208,6 +208,59 @@ export function resetBoxReactionTelemetry(boxes: FlagBoxItem[]): void {
   }
 }
 
+/**
+ * Returns true if price pushed clearly outside the box's entry edge strictly between
+ * two timestamps (`t1Ms` and `t2Ms`), proving two separate market visits rather than
+ * in-box sideways chopping on the same visit.
+ */
+export function hasPriceDepartedBoxBetween(params: {
+  box: FlagBoxItem;
+  isBullish: boolean;
+  t1Ms: number;
+  t2Ms: number;
+  candles: Candle[];
+  pointSize: number;
+  safePip: number;
+}): boolean {
+  const { box, isBullish, t1Ms, t2Ms, candles, pointSize, safePip } = params;
+  const loTs = Math.min(t1Ms, t2Ms);
+  const hiTs = Math.max(t1Ms, t2Ms);
+  if (!(hiTs > loTs) || candles.length === 0) return false;
+
+  const boxH = Math.max(pointSize * 2, box.top - box.bottom);
+  const clearDist = Math.max(safePip * 1.5, boxH * 0.35);
+  const threshold = isBullish ? box.top + clearDist : box.bottom - clearDist;
+
+  const startIdx = Math.max(0, findBarIndexMs(candles, loTs));
+  for (let i = startIdx; i < candles.length; i++) {
+    const c = candles[i];
+    if (c.timestamp <= loTs) continue;
+    if (c.timestamp >= hiTs) break;
+    if (isBullish ? c.high >= threshold : c.low <= threshold) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isNewPivotBetterForVisit(params: {
+  newPrice: number;
+  newMovePips: number;
+  existingPrice: number;
+  existingMovePips: number;
+  isBullish: boolean;
+}): boolean {
+  const { newPrice, newMovePips, existingPrice, existingMovePips, isBullish } = params;
+  if (isBullish) {
+    if (newPrice < existingPrice) return true;
+    if (newPrice > existingPrice) return false;
+  } else {
+    if (newPrice > existingPrice) return true;
+    if (newPrice < existingPrice) return false;
+  }
+  return newMovePips > existingMovePips;
+}
+
 function attachReactionToBox(params: {
   box: FlagBoxItem;
   timestampMs: number;
@@ -216,6 +269,10 @@ function attachReactionToBox(params: {
   movePips: number;
   isIp?: boolean;
   isFlip?: boolean;
+  refCandles?: Candle[];
+  isBullish?: boolean;
+  pointSize?: number;
+  safePip?: number;
 }) {
   const {
     box,
@@ -225,20 +282,57 @@ function attachReactionToBox(params: {
     movePips,
     isIp = false,
     isFlip = false,
+    refCandles,
+    isBullish,
+    pointSize = 0.01,
+    safePip = 0.1,
   } = params;
 
   if (!box.reactions) {
     box.reactions = [];
   }
 
+  const resolvedBullish = isBullish ?? box.isBullish;
   const dedupWindowMs = Math.max(60_000, FLAGPRO_TF_SECONDS[box.tf] * 1000);
-  const existing = box.reactions.find(
-    (r) => Math.abs(r.timestampMs - timestampMs) <= dedupWindowMs
-  );
+  let existing: BoxReactionEvent | undefined;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const r of box.reactions) {
+    const diff = Math.abs(r.timestampMs - timestampMs);
+    const sameVisit =
+      diff <= dedupWindowMs ||
+      (refCandles !== undefined &&
+        refCandles.length > 0 &&
+        !hasPriceDepartedBoxBetween({
+          box,
+          isBullish: resolvedBullish,
+          t1Ms: r.timestampMs,
+          t2Ms: timestampMs,
+          candles: refCandles,
+          pointSize,
+          safePip,
+        }));
+    if (sameVisit && diff < bestDiff) {
+      bestDiff = diff;
+      existing = r;
+    }
+  }
 
   if (existing) {
     if (isIp && !existing.isIp) {
       existing.isIp = true;
+      existing.pivotLabel = pivotLabel;
+      existing.timestampMs = timestampMs;
+      existing.price = price;
+    } else if (
+      (!existing.isIp || isIp) &&
+      isNewPivotBetterForVisit({
+        newPrice: price,
+        newMovePips: movePips,
+        existingPrice: existing.price,
+        existingMovePips: existing.movePips,
+        isBullish: resolvedBullish,
+      })
+    ) {
       existing.pivotLabel = pivotLabel;
       existing.timestampMs = timestampMs;
       existing.price = price;
@@ -470,6 +564,10 @@ export function resolveIndepPivotSourceNodes(params: {
         movePips: moveAfterPips,
         isIp: true,
         isFlip: winner.matchType === 'flip_swap',
+        refCandles: chartCandles,
+        isBullish: getEffectiveBoxBullish(wBox, settings),
+        pointSize,
+        safePip,
       });
 
       if (!activeIds.has(wBox.id) && !promotedMap.has(wBox.id)) {
@@ -594,6 +692,10 @@ export function detectBoxStructuralReactions(params: {
           price: p.price,
           pivotLabel: p.label,
           movePips,
+          refCandles: chartCandles,
+          isBullish: getEffectiveBoxBullish(b, settings),
+          pointSize,
+          safePip,
         });
         if (b.tf === '1m') hasFineM1Match = true;
       }
@@ -630,6 +732,10 @@ export function detectBoxStructuralReactions(params: {
           price: p.price,
           pivotLabel: p.label,
           movePips,
+          refCandles: chartCandles,
+          isBullish: getEffectiveBoxBullish(bestBgMatch.box, settings),
+          pointSize,
+          safePip,
         });
         if (!promotedBgIds.has(bestBgMatch.box.id)) {
           promotedBgIds.add(bestBgMatch.box.id);

@@ -11,43 +11,20 @@ import httpx
 from backtest_store import MINUTE_MS, BacktestStore
 from dukascopy_service import (
     DUKASCOPY_INSTRUMENTS,
-    YAHOO_HEADERS,
     DukascopyService,
     decode_mt5_hcc_files_for_symbol,
     detect_windows_proxy_hint,
     discover_local_mt5_hcc_sources,
     fetch_dukascopy_day,
-    parse_yahoo_chart_json,
 )
 
 logger = logging.getLogger(__name__)
 
-SOURCES = ("dukascopy", "local_hcc", "yahoo")
-YAHOO_MAX_WINDOW_DAYS = 7
-YAHOO_MAX_LOOKBACK_DAYS = 29  # Yahoo serves 1m bars for roughly the last 30 days only
+SOURCES = ("dukascopy", "local_hcc")
 DUKASCOPY_CHUNK_DAYS = 8
 STORE_CHUNK_BARS = 50_000
 
 DayFetcher = Callable[..., Awaitable[Tuple[dt.date, List[Dict[str, Any]], str]]]
-YahooFetcher = Callable[..., Awaitable[Tuple[List[Dict[str, Any]], str]]]
-
-
-async def fetch_yahoo_m1_window(
-    client: Any, ticker: str, period1: int, period2: int, digits: int, spread: int
-) -> Tuple[List[Dict[str, Any]], str]:
-    """Download one window of real 1-minute Yahoo bars. Returns (bars, status)."""
-    url = f"{DukascopyService.YAHOO_URL}/{ticker}?interval=1m&period1={period1}&period2={period2}"
-    try:
-        r = await client.get(url)
-    except Exception as exc:
-        logger.warning("Yahoo 1m window failed for %s: %s", ticker, exc)
-        return [], "error"
-    if r.status_code != 200:
-        return [], f"http_{r.status_code}"
-    try:
-        return parse_yahoo_chart_json(r.json(), digits, spread), "ok"
-    except Exception:
-        return [], "bad_json"
 
 
 def _finite(*values: Any) -> bool:
@@ -84,7 +61,6 @@ class BacktestImportService:
         store: BacktestStore,
         cache_service: Any,
         day_fetcher: Optional[DayFetcher] = None,
-        yahoo_fetcher: Optional[YahooFetcher] = None,
         mt5_service: Any = None,
     ) -> None:
         self.store = store
@@ -96,7 +72,6 @@ class BacktestImportService:
                 is_cancelled=lambda: self._cancel_requested,
             )
         )
-        self._yahoo_fetcher: YahooFetcher = yahoo_fetcher or fetch_yahoo_m1_window
         self._lock = threading.Lock()
         self._cancel_requested = False
         self._running = False
@@ -237,15 +212,16 @@ class BacktestImportService:
     async def _run(self, sym: str, days: List[dt.date], source: str, proxy: str) -> None:
         if source == "local_hcc":
             await self._run_local_hcc(sym, days)
-        elif source == "yahoo":
-            await self._run_yahoo(sym, days, proxy)
         else:
             await self._run_dukascopy(sym, days, proxy)
 
     async def _run_dukascopy(self, sym: str, days: List[dt.date], proxy: str) -> None:
         meta = DUKASCOPY_INSTRUMENTS[sym]
         headers = {
-            "User-Agent": YAHOO_HEADERS["User-Agent"],
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
             "Accept": "*/*",
             "Referer": "https://freeserv.dukascopy.com/",
         }
@@ -416,72 +392,3 @@ class BacktestImportService:
         else:
             msg = f"Imported {bars_total:,} 1m bars from local MT5 .hcc history."
         self._finish(message=msg)
-
-    async def _run_yahoo(self, sym: str, days: List[dt.date], proxy: str) -> None:
-        meta = DUKASCOPY_INSTRUMENTS[sym]
-        now = int(time.time())
-        earliest = now - YAHOO_MAX_LOOKBACK_DAYS * 86400
-        req_start = int(
-            dt.datetime.combine(days[0], dt.time.min, tzinfo=dt.timezone.utc).timestamp()
-        )
-        req_end = int(
-            dt.datetime.combine(
-                days[-1] + dt.timedelta(days=1), dt.time.min, tzinfo=dt.timezone.utc
-            ).timestamp()
-        )
-        win_start = max(req_start, earliest)
-        win_end = min(req_end, now)
-        if win_start >= win_end:
-            self._finish(
-                error=(
-                    f"Yahoo serves 1m bars only for the last {YAHOO_MAX_LOOKBACK_DAYS} days; "
-                    "the requested range is outside it."
-                )
-            )
-            return
-
-        step = YAHOO_MAX_WINDOW_DAYS * 86400
-        windows: List[Tuple[int, int]] = []
-        cur = win_start
-        while cur < win_end:
-            windows.append((cur, min(cur + step, win_end)))
-            cur += step
-
-        total = len(windows)
-        self._update(
-            total_days=total,
-            message=f"[{sym}] Yahoo import: progress counts {total} request window(s), not days.",
-        )
-        kwargs: Dict[str, Any] = {
-            "headers": dict(YAHOO_HEADERS),
-            "timeout": httpx.Timeout(18.0, connect=10.0),
-            "follow_redirects": True,
-        }
-        eff = self._effective_proxy(proxy)
-        if eff:
-            kwargs["proxy"] = eff
-
-        done = failed = bars_total = 0
-        async with httpx.AsyncClient(**kwargs) as client:
-            for p1, p2 in windows:
-                if self._cancel_requested:
-                    break
-                bars, status = await self._yahoo_fetcher(
-                    client, meta["yahoo_ticker"], p1, p2, int(meta["digits"]), int(meta["spread"])
-                )
-                done += 1
-                if status != "ok":
-                    failed += 1
-                bars_total += await self._store_bars(sym, bars)
-                self._update(
-                    completed_days=done,
-                    bars_imported=bars_total,
-                    progress_pct=round(done / max(1, total) * 99.0, 1),
-                    message=f"[{sym}] Yahoo window {done}/{total}, {failed} failed.",
-                )
-        if self._cancel_requested:
-            self._finish(message=f"Cancelled after {done} of {total} windows; {bars_total:,} bars kept.")
-        else:
-            self._finish(
-                message=self._summary(total, bars_total, failed, "window", " Progress counts windows, not days.")
-            )

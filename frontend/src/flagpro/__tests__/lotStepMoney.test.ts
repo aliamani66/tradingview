@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { extractTopStrategies } from '../dashboard/backtestAnalyzer';
 import {
   buildScaleOutComparison,
   computePortfolioSimulation,
@@ -7,6 +8,7 @@ import {
 import {
   floorToVolumeStep,
   PARTIAL_EXIT_CONFIGS,
+  resolveSixStageSteppedVolumes,
   resolveSteppedVolumes,
 } from '../engine/exitModelEvaluator';
 import { SimulatedTradeSetup, SingleSlModeOutcome, StopLossMode } from '../types';
@@ -137,5 +139,77 @@ describe('volume-step (lot step) rounding for scale-out money', () => {
     expect(sim.evaluatedTrades[0].effectiveR).toBeCloseTo(1.75, 6);
     const rows = buildScaleOutComparison([makeRunnerSetup(1, 2)], CFG(0.2));
     expect(rows.find((r) => r.model === 'scale_25_tp1_75_tp2')?.infeasible).toBe(false);
+  });
+
+  it('resolveSixStageSteppedVolumes splits 0.06 lot into six 0.01 tranches and flags lot < 0.06', () => {
+    expect(resolveSixStageSteppedVolumes(0.06)).toEqual({
+      tranches: [0.01, 0.01, 0.01, 0.01, 0.01, 0.01],
+      remainderVol: 0,
+      flagged: false,
+    });
+    expect(resolveSixStageSteppedVolumes(0.12)).toEqual({
+      tranches: [0.02, 0.02, 0.02, 0.02, 0.02, 0.02],
+      remainderVol: 0,
+      flagged: false,
+    });
+    expect(resolveSixStageSteppedVolumes(0.04).flagged).toBe(true);
+    expect(resolveSixStageSteppedVolumes(0.01).flagged).toBe(true);
+
+    expect(
+      buildScaleOutComparison([makeRunnerSetup(1, 2)], CFG(0.04)).find(
+        (r) => r.model === 'scale_out_be'
+      )?.infeasible
+    ).toBe(true);
+    expect(
+      buildScaleOutComparison([makeRunnerSetup(1, 2)], CFG(0.06)).find(
+        (r) => r.model === 'scale_out_be'
+      )?.infeasible
+    ).toBe(false);
+  });
+
+  it('Stage 1 extractTopStrategies aligns partial-exit stepped volumes with Stage 2', () => {
+    const mkTrade = (idx: number, isWin: boolean): SimulatedTradeSetup => {
+      const s = makeRunnerSetup(idx, isWin ? 2 : 0);
+      const entryTs = 1_700_000_200_000 + idx * 86_400_000;
+      const exitTs = entryTs + 600_000;
+      s.entryTimeMs = entryTs;
+      s.exitTimeMs = exitTs;
+      s.tp1TimeMs = isWin ? entryTs + 300_000 : 0;
+      s.tp2TimeMs = isWin ? exitTs : 0;
+      s.isClosed = true;
+      s.realizedR = isWin ? 2 : -1;
+      s.slModes.atr_buffer = {
+        ...makeSlOutcome('atr_buffer', true, exitTs, isWin ? 2 : 0),
+        outcomeLabel: isWin ? 'Win_1:2' : 'Loss_SL',
+        beOnlyHitTP: isWin ? 2 : 0,
+        beOnlyClosed: true,
+        beOnlyExitTimeMs: exitTs,
+      };
+      return s;
+    };
+    // Repeat [6 wins, 11 losses] across train + OOS at 0.01 lot under scale_25_tp1_75_tp2:
+    // naive 1.75R gives 6*1.75 - 11 = -0.5R (rejected in Stage 1); stepped 2.0R (tp1Vol=0) gives +1.0R (accepted).
+    const seventeen = [
+      true, false, false,
+      true, false, false,
+      true, false, false,
+      true, false, false,
+      true, false, false,
+      true, false,
+    ];
+    const mixedSetups: SimulatedTradeSetup[] = [...seventeen, ...seventeen].map((isWin, i) =>
+      mkTrade(i, isWin)
+    );
+
+    const res = extractTopStrategies({
+      rawSetups: mixedSetups,
+      moneyCfg: CFG(0.01),
+      excludeH4AndAbove: true,
+      minSample: 3,
+      lockedSlMode: 'atr_buffer',
+      lockedExitModel: 'scale_25_tp1_75_tp2',
+    });
+    expect(res.length).toBeGreaterThan(0);
+    expect(res[0].netProfit).toBeGreaterThan(0);
   });
 });

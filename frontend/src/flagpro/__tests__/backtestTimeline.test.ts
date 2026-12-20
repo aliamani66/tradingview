@@ -168,6 +168,18 @@ describe('nodeTimeline recorder and merge', () => {
     expect(tl.intervals[0].originAnchorPrice).toBe(1995.5);
   });
 
+  it('distinguishes an observed empty snapshot from a segment without any steps', () => {
+    const first = new TimelineRecorder(DEFAULT_FLAGPRO_SETTINGS);
+    first.observe(1, [makeBox()], []);
+    const after = new TimelineRecorder(DEFAULT_FLAGPRO_SETTINGS);
+    after.observe(5, [], []);
+    after.observe(7, [makeBox()], []);
+    const split = mergeSegmentTimelines([first.finish(), after.finish()], [1, 5]);
+    expect(split[0].intervals.map(i => [i.fromMs, i.toMs])).toEqual([[1, 5], [7, null]]);
+    expect(mergeSegmentTimelines([first.finish(), []], [1, 5])[0].intervals[0].toMs).toBe(5);
+    expect(mergeSegmentTimelines([first.finish(), []])[0].intervals[0].toMs).toBeNull();
+  });
+
   it('merge joins an interval that spans a segment boundary', () => {
     const b = makeBox({ top: 2012 });
     const rec1 = new TimelineRecorder(DEFAULT_FLAGPRO_SETTINGS);

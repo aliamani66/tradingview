@@ -1,6 +1,8 @@
 import {
   ExitStrategyModel,
+  SCALE_OUT_WEIGHTS,
   SimulatedTradeSetup,
+  SingleSlModeOutcome,
   StopLossMode,
   TP_COUNT,
   TP_R_MULTIPLIERS,
@@ -52,8 +54,8 @@ export interface ExitStrategyMeta {
 export const EXIT_STRATEGY_MODELS: ExitStrategyMeta[] = [
   {
     model: 'scale_out_be',
-    title: '💎 پلکانی ۶ پله (۲۵/۲۵/۱۵/۱۵/۱۰/۱۰ در TP1..TP6 + تریلینگ SL)',
-    shortDesc: '۲۵٪ TP1 (+BE)، ۲۵٪ TP2 (SL→TP1)، ۱۵٪ TP3 (SL→TP2)، ۱۵٪ TP4 (SL→TP3)، ۱۰٪ TP5 (SL→TP4)، ۱۰٪ TP6 (حداکثر +3.40R).',
+    title: '💎 پلکانی ۶ پله مساوی (۱/۶ در TP1..TP6 + تریلینگ SL)',
+    shortDesc: 'حداقل حجم استاندارد ۰٫۰۶ لات (هر پله ۰٫۰۱ لات): خروج ۱/۶ در هر تارگت TP1..TP6 با تریلینگ استاپ (TP1→BE، سپس پله‌ای؛ حداکثر +4.33R).',
   },
   {
     model: 'scale_25_tp1_75_tp2',
@@ -136,6 +138,78 @@ export function resolveSteppedVolumes(
   };
 }
 
+export interface SixStageVolumeSplit {
+  tranches: number[];
+  remainderVol: number;
+  flagged: boolean;
+}
+
+/**
+ * Split the lot across 6 equal scale-out tranches (`SCALE_OUT_WEIGHTS`, 1/6 each) floored to `step`.
+ * At default 0.06 lot and 0.01 step, each TP closes cleanly at 0.01 lot (`remainderVol = 0`, `flagged = false`).
+ */
+export function resolveSixStageSteppedVolumes(
+  lot: number,
+  step: number = DEFAULT_VOLUME_STEP
+): SixStageVolumeSplit {
+  const tranches = SCALE_OUT_WEIGHTS.map((w) => floorToVolumeStep(w * lot, step));
+  const allocatedH = tranches.reduce((acc, v) => acc + Math.round(v * 100), 0);
+  const lotH = Math.max(0, Math.round(lot * 100));
+  const remainderVol = Math.max(0, (lotH - allocatedH) / 100);
+  return {
+    tranches,
+    remainderVol,
+    flagged: tranches.some((v) => v === 0),
+  };
+}
+
+const ADAPTIVE_SIX_STAGE_TARGETS: Record<number, readonly number[]> = {
+  1: [6],
+  2: [1, 6],
+  3: [1, 3, 6],
+  4: [1, 2, 4, 6],
+  5: [1, 2, 3, 5, 6],
+};
+
+/**
+ * Computes realistic `scale_out_be` realized R when trade lot is under 0.06 and MT5 cannot
+ * split into 6 equal 0.01 tranches. Spreads `k = round(tradeLot * 100)` equal 0.01 tranches
+ * across key TP levels while trailing the remainder; returns standard `scaleOutAvgR` when >= 0.06.
+ */
+export function resolveAdaptiveSixStageR(
+  modeRes: SingleSlModeOutcome | undefined,
+  setup: SimulatedTradeSetup,
+  tradeLot: number
+): number {
+  const scaleAvgR = modeRes
+    ? modeRes.scaleOutAvgR
+    : setup.scaleOutAvgR ?? setup.realizedR ?? 0;
+  const k = Math.min(TP_COUNT, Math.max(1, Math.round(tradeLot * 100)));
+  if (k >= TP_COUNT) return scaleAvgR;
+
+  const hitTP = modeRes ? modeRes.hitTP : setup.hitTP ?? 0;
+  const scaleHit = modeRes ? modeRes.scaleOutHitTP : hitTP;
+  const isClosed = modeRes ? modeRes.isClosed : Boolean(setup.isClosed);
+  const scaleClosed =
+    modeRes?.scaleOutClosed ?? (isClosed || scaleHit >= TP_COUNT || scaleAvgR < 0);
+
+  if (scaleHit <= 0) return scaleClosed ? -1.0 : 0;
+
+  const clamped = Math.min(scaleHit, TP_COUNT);
+  const targets = ADAPTIVE_SIX_STAGE_TARGETS[k] ?? [6];
+  let closedSum = 0;
+  let closedCount = 0;
+  for (const lvl of targets) {
+    if (lvl <= clamped) {
+      closedSum += TP_R_MULTIPLIERS[lvl - 1] ?? 0;
+      closedCount++;
+    }
+  }
+  const remainingCount = Math.max(0, targets.length - closedCount);
+  const trailR = clamped >= 2 ? TP_R_MULTIPLIERS[clamped - 2] ?? 0 : 0;
+  return Number(((closedSum + remainingCount * trailR) / targets.length).toFixed(2));
+}
+
 export type TradeOutcome = 'win' | 'loss' | 'breakeven';
 
 /**
@@ -160,11 +234,26 @@ export function isTradeStillOpen(t: {
   return setup.isOpen === true || setup.isClosed === false;
 }
 
-export function resolveEffectiveRForExitModel(
-  setup: SimulatedTradeSetup,
-  exitModel: ExitStrategyModel,
-  slMode: StopLossMode
-): {
+function setupTpTimeAt(setup: SimulatedTradeSetup, idx: number): number {
+  switch (idx) {
+    case 0:
+      return setup.tp1TimeMs;
+    case 1:
+      return setup.tp2TimeMs;
+    case 2:
+      return setup.tp3TimeMs;
+    case 3:
+      return setup.tp4TimeMs;
+    case 4:
+      return setup.tp5TimeMs ?? 0;
+    case 5:
+      return setup.tp6TimeMs ?? 0;
+    default:
+      return 0;
+  }
+}
+
+type ResolvedEffectiveExitR = {
   effectiveR: number;
   hitTP: number;
   riskPips: number;
@@ -172,8 +261,46 @@ export function resolveEffectiveRForExitModel(
   maeR: number;
   effectiveIsClosed: boolean;
   effectiveExitTimeMs: number;
-} {
+};
+
+const exitModelSlotMap = new Map<ExitStrategyModel, number>();
+function getExitModelSlot(exitModel: ExitStrategyModel): number {
+  let slot = exitModelSlotMap.get(exitModel);
+  if (slot === undefined) {
+    slot = exitModelSlotMap.size;
+    exitModelSlotMap.set(exitModel, slot);
+  }
+  return slot;
+}
+const modeOutcomeExitRCache = new WeakMap<SingleSlModeOutcome, Array<ResolvedEffectiveExitR | undefined>>();
+
+export function resolveEffectiveRForExitModel(
+  setup: SimulatedTradeSetup,
+  exitModel: ExitStrategyModel,
+  slMode: StopLossMode
+): ResolvedEffectiveExitR {
   const modeRes = setup.slModes?.[slMode];
+  if (modeRes) {
+    const slot = getExitModelSlot(exitModel);
+    let slotArr = modeOutcomeExitRCache.get(modeRes);
+    const hit = slotArr?.[slot];
+    if (hit !== undefined) return hit;
+    const computed = computeEffectiveRForExitModelUncached(setup, exitModel, modeRes);
+    if (!slotArr) {
+      slotArr = [];
+      modeOutcomeExitRCache.set(modeRes, slotArr);
+    }
+    slotArr[slot] = computed;
+    return computed;
+  }
+  return computeEffectiveRForExitModelUncached(setup, exitModel, modeRes);
+}
+
+function computeEffectiveRForExitModelUncached(
+  setup: SimulatedTradeSetup,
+  exitModel: ExitStrategyModel,
+  modeRes: SingleSlModeOutcome | undefined
+): ResolvedEffectiveExitR {
   const hitTP = modeRes ? modeRes.hitTP : setup.hitTP ?? 0;
   const isClosed = modeRes ? modeRes.isClosed : Boolean(setup.isClosed);
   const baseExitMs = modeRes ? modeRes.exitTimeMs : setup.exitTimeMs ?? 0;
@@ -189,14 +316,6 @@ export function resolveEffectiveRForExitModel(
     : isClosed
     ? 'Loss_SL'
     : 'Open_Trade';
-  const setupTpTimes = [
-    setup.tp1TimeMs,
-    setup.tp2TimeMs,
-    setup.tp3TimeMs,
-    setup.tp4TimeMs,
-    setup.tp5TimeMs ?? 0,
-    setup.tp6TimeMs ?? 0,
-  ];
 
   if (exitModel === 'scale_out_be') {
     const rawMae = modeRes?.scaleOutMaeR ?? modeRes?.maeR;
@@ -242,7 +361,7 @@ export function resolveEffectiveRForExitModel(
         (partial.tp1Frac * 1 + (1 - partial.tp1Frac) * partial.runnerR).toFixed(2)
       );
       const runnerTpTs =
-        modeRes?.tpTimes?.[partial.runnerLevel - 1] || setupTpTimes[partial.runnerLevel - 1] || 0;
+        modeRes?.tpTimes?.[partial.runnerLevel - 1] || setupTpTimeAt(setup, partial.runnerLevel - 1) || 0;
       return {
         effectiveR: r,
         hitTP: partial.runnerLevel,
@@ -296,7 +415,7 @@ export function resolveEffectiveRForExitModel(
 
   const fixedMaeRaw = modeRes?.maeR;
   if (hitTP >= targetLevel) {
-    const tpTs = modeRes?.tpTimes?.[targetLevel - 1] || setupTpTimes[targetLevel - 1] || 0;
+    const tpTs = modeRes?.tpTimes?.[targetLevel - 1] || setupTpTimeAt(setup, targetLevel - 1) || 0;
     return {
       effectiveR: targetR,
       hitTP,

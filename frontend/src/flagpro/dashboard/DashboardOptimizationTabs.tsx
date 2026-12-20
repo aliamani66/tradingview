@@ -122,7 +122,7 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
             <span>مقایسه مدل‌های مدیریت خروج و سیو سود (<span dir="ltr" className="fp-num">{lotSize}</span> لات)</span>
           </h2>
           <p className="text-[11.5px] fp-muted mt-0.5">
-            مقایسه مدل‌های خروج پلکانی ۶ پله (۲۵/۲۵/۱۵/۱۵/۱۰/۱۰ تا TP6) و دوپله‌ای با ریسک‌فری روی TP1 و رانرهای TP2/TP3/TP5/TP6؛ با یک کلیک روی داشبورد و نمودار اکوئیتی فعال می‌شود.
+            مقایسه مدل‌های خروج پلکانی ۶ پله مساوی (۱/۶ در هر پله TP1..TP6؛ استاندارد ۰٫۰۶ لات) و دوپله‌ای با ریسک‌فری روی TP1 و رانرهای TP2/TP3/TP5/TP6؛ با یک کلیک روی داشبورد و نمودار اکوئیتی فعال می‌شود.
           </p>
         </div>
 
@@ -152,7 +152,9 @@ export const DashboardOptimizationTabs: React.FC<DashboardOptimizationTabsProps>
                       <div className="font-bold fp-text">{row.title}</div>
                       {row.infeasible && (
                         <div className="text-[11px] fp-loss font-bold mt-0.5">
-                          ⚠ با <span dir="ltr" className="fp-num">{lotSize}</span> لات، پلهٔ حجم بسته‌شدنی نیست — گردشدن به پلهٔ ۰٫۰۱ لات
+                          {row.model === 'scale_out_be'
+                            ? <>⚠ با <span dir="ltr" className="fp-num">{lotSize}</span> لات همهٔ ۶ پله تقسیم‌پذیر نیستند (حداقل حجم استاندارد ۰٫۰۶ لات با گام ۰٫۰۱)</>
+                            : <>⚠ با <span dir="ltr" className="fp-num">{lotSize}</span> لات، پلهٔ حجم بسته‌شدنی نیست — گردشدن به پلهٔ ۰٫۰۱ لات</>}
                         </div>
                       )}
                       <div className="text-[11px] fp-muted mt-0.5">{row.shortDesc}</div>

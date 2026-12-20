@@ -1,3 +1,4 @@
+import { computePortfolioSimulation } from '../dashboard/analyticsEngine';
 import { Candle } from '../../types/chart';
 import {
   FLAGPRO_TF_SECONDS,
@@ -15,6 +16,7 @@ import {
   evaluateTradeWithExitModel,
 } from './exitModelEvaluator';
 import { resolveTradeDirection } from './nodeIdentity';
+import { computeEntryMarketContext, resolveRoomRForSlMode } from './entryContextEngine';
 import { findBarIndexMs } from './pivotTimeMapper';
 import {
   boxAllowedByZoneLock,
@@ -22,6 +24,7 @@ import {
   resolveTradeExecutionSpec,
 } from './zoneLock';
 import {
+  type ExitState,
   simulateSingleModeLifecycle,
   simulateSingleNodeTrade,
 } from './singleNodeSim';
@@ -80,6 +83,11 @@ export function cloneTradeWithExecution(
  * market, so its outcome keeps following price. A closed trade is returned as is.
  */
 export function advanceEnteredTrade(params: {
+  backtest?: {
+    state: ExitState;
+    spreadPrice: number;
+    spreadMultiplier: (ts: number) => number;
+  };
   trade: SimulatedTradeSetup;
   exitSeries: Candle[];
   settings: FlagProSettings;
@@ -87,12 +95,17 @@ export function advanceEnteredTrade(params: {
   pipSize: number;
 }): SimulatedTradeSetup {
   const { trade, exitSeries, settings, pointSize, pipSize } = params;
-  const anySlOpen = Object.values(trade.slModes || {}).some((m) => m && !m.isClosed);
+  const isModeFullyClosed = (m?: SingleSlModeOutcome) =>
+    Boolean(m && m.isClosed && (m.scaleOutClosed ?? true) && (m.beOnlyClosed ?? true));
+  const anySlOpen = Object.values(trade.slModes || {}).some((m) => m && !isModeFullyClosed(m));
   if ((trade.isClosed && !anySlOpen) || exitSeries.length === 0) return trade;
 
   const safePip = pipSize > 0 ? pipSize : pointSize * 10;
   const fallbackSpread = Math.max(0, settings.estimatedSpreadPips * safePip);
-  const entryIdx = findBarIndexMs(exitSeries, trade.entryTimeMs);
+  const bt = params.backtest;
+  const entryIdx = bt && trade.entryTimeMs < exitSeries[0].timestamp
+    ? -1
+    : findBarIndexMs(exitSeries, trade.entryTimeMs);
   const exitStartIdx = Math.max(0, entryIdx + 1);
   const entryBar =
     entryIdx >= 0 && exitSeries[entryIdx].timestamp === trade.entryTimeMs
@@ -115,7 +128,7 @@ export function advanceEnteredTrade(params: {
     const prev = trade.slModes[mode];
     if (!prev) continue;
     const isTargetActive = mode === activeSlMode || (!active && prev.slPrice === trade.slPrice);
-    if (prev.isClosed) {
+    if (isModeFullyClosed(prev)) {
       slModes[mode] = prev;
       if (isTargetActive) {
         active = prev;
@@ -142,7 +155,10 @@ export function advanceEnteredTrade(params: {
       pointSize,
       fallbackSpread,
       entryBar,
-      entryBarSpread,
+      state: bt ? (bt.state[mode] ??= {}) : undefined,
+      spreadPriceOverride: bt?.spreadPrice,
+      spreadMultiplier: bt?.spreadMultiplier,
+      entryBarSpread: bt ? bt.spreadPrice * bt.spreadMultiplier(trade.entryTimeMs) : entryBarSpread,
       entryTimeMs: trade.entryTimeMs,
     });
     const outcome =
@@ -174,11 +190,11 @@ export function advanceEnteredTrade(params: {
     realizedR: active.standardR,
     scaleOutAvgR: active.scaleOutAvgR,
   };
-  if (trade.appliedSlMode || trade.appliedExitModel) {
+  if (trade.appliedExitModel) {
     const ev = evaluateTradeWithExitModel(
       nextBase,
       trade.appliedSlMode ?? settings.slMode,
-      trade.appliedExitModel ?? settings.exitModel,
+      trade.appliedExitModel,
       null
     );
     return {
@@ -196,6 +212,14 @@ export function advanceEnteredTrade(params: {
  * - `activeTrades`: trades passing per-TF `visibleRoles` AND active chart filters
  * - `allEvaluatedTrades`: unfiltered rich dataset for the Multi-Tab Analytics Dashboard!
  */
+export function admitPatternTrades(trades:SimulatedTradeSetup[],settings:FlagProSettings):SimulatedTradeSetup[] {
+  const policy=settings.zoneLock?.rules?.find(r=>r.patternRisk)?.patternRisk;
+  if(!policy) return trades;
+  const sim=computePortfolioSimulation(trades,{...policy.money,zoneFilter:settings.zoneLock,
+    exitModel:settings.exitModel,slModeOverride:settings.slMode,usePerRuleModels:true},{collectTrades:true});
+  return sim.evaluatedTrades.map(t=>t.setup);
+}
+
 export function simulateFlagProTrades(params: {
   boxes: FlagBoxItem[];
   promotedBoxes?: FlagBoxItem[];
@@ -247,11 +271,19 @@ export function simulateFlagProTrades(params: {
 
   const allEvaluatedTrades: SimulatedTradeSetup[] = [];
   const activeTrades: SimulatedTradeSetup[] = [];
-  const m1List = mtfCandles['1m'];
+  const isFiveMinEntry = settings.entryTimeframe === '5m';
+  const m1List = isFiveMinEntry ? undefined : mtfCandles['1m'];
+  const chartIs5m =
+    chartCandles.length >= 2 &&
+    Math.round(chartCandles[1].timestamp - chartCandles[0].timestamp) === 300_000;
+  const execList = isFiveMinEntry
+    ? mtfCandles['5m'] ?? (chartIs5m ? chartCandles : undefined)
+    : m1List;
   const requiredLockTfs = new Set(collectZoneLockRequiredTfs(settings.zoneLock));
 
   for (let b = 0; b < simBoxes.length; b++) {
     const box = simBoxes[b];
+    if (isFiveMinEntry && box.tf === '1m') continue;
     const isPromoted = promotedIdSet.has(box.id);
     const hasMouth = Boolean(box.mouthLinks && box.mouthLinks.length > 0);
     const isLockedBoxAllowed =
@@ -330,21 +362,20 @@ export function simulateFlagProTrades(params: {
         ? mtfCandles[box.tf]!
         : refCandles;
 
-    // P-03: entry detection also runs on the loaded 1m candles (like the backtest, entrySeries: m1)
-    // so an HTF candle that departs AND returns to the edge is still traded. Boxes older than the
-    // loaded 1m window keep today's behaviour and fall back to `refCandles`.
-    const m1CoversBox =
-      m1List &&
-      m1List.length > 2 &&
-      m1List[0].timestamp <= box.t1Ms &&
-      m1List[m1List.length - 1].timestamp >= box.t2Ms;
+    // Entry & exit detection run on `execList` (`1m` by default, or `5m` when `entryTimeframe === '5m'`).
+    // Boxes older than the loaded `execList` fall back cleanly to `refCandles`.
+    const execCoversBox =
+      execList &&
+      execList.length > 2 &&
+      execList[0].timestamp <= box.t1Ms &&
+      execList[execList.length - 1].timestamp >= box.t2Ms;
     const entrySeries =
-      m1CoversBox && refCandles !== m1List
-        ? m1List
+      execCoversBox && refCandles !== execList
+        ? execList
         : refCandles;
 
     const exitSeries =
-      m1List && m1List.length > 2 ? m1List : refCandles;
+      execList && execList.length > 2 ? execList : refCandles;
 
     const tradeItem = simulateSingleNodeTrade({
       box,
@@ -371,6 +402,20 @@ export function simulateFlagProTrades(params: {
     ) {
       continue;
     }
+
+    tradeItem.entryContext = computeEntryMarketContext({
+      targetBox: box,
+      isBuy,
+      entryTimeMs: tradeItem.entryTimeMs,
+      entryPrice: tradeItem.entryPrice,
+      defaultRiskPrice: tradeItem.risk,
+      pipSize,
+      aliveBoxesAtEntry: simBoxes,
+      m1Candles: isFiveMinEntry ? [] : m1List ?? [],
+      fallbackCandles: isFiveMinEntry ? execList ?? refCandles : refCandles,
+      fallbackTf: isFiveMinEntry && execList ? '5m' : undefined,
+      settings,
+    });
 
     allEvaluatedTrades.push(tradeItem);
 
@@ -415,7 +460,12 @@ export function simulateFlagProTrades(params: {
     }
   }
 
-  return { activeTrades, allEvaluatedTrades };
+  const admitted=admitPatternTrades(activeTrades,settings);
+  if(admitted.length!==activeTrades.length){
+    const entered=new Set(admitted.map(t=>t.boxId));
+    for(const box of simBoxes) box.hasTradeEntered=entered.has(box.id);
+  }
+  return { activeTrades:admitted, allEvaluatedTrades };
 }
 
 export function buildFlagProTradesCsv(
@@ -453,10 +503,27 @@ export function buildFlagProTradesCsv(
     'FractalChain',
     'NodeDescriptionFa',
     'NodeName',
+    'H1_Trend',
+    'M15_Trend',
+    'TrendAlignment',
+    'ApproachSpeed',
+    'LaunchedFromHTF',
+    'LaunchedFromRole',
+    'OpposingWallTF',
+    'OpposingWallRole',
+    'RoomPips',
+    'RoomR',
+    'RoomBucket',
+    'EntryContextFa',
   ].join(',');
 
-  const rows = trades.map((t) =>
-    [
+  const rows = trades.map((t) => {
+    const ec = t.entryContext;
+    const slMode = t.appliedSlMode ?? 'atr_buffer';
+    const resolvedRoom = ec ? resolveRoomRForSlMode(t, slMode) : null;
+    const roomRVal = resolvedRoom ? resolvedRoom.roomR : ec?.roomR ?? null;
+    const roomBucketVal = resolvedRoom ? resolvedRoom.roomBucket : ec?.roomBucket ?? '';
+    return [
       symbol,
       t.tfTag,
       `"${t.roleTag}"`,
@@ -496,8 +563,20 @@ export function buildFlagProTradesCsv(
       `"${t.passport?.fractalChainText || '-'}"`,
       `"${t.passport?.descriptionFa || '-'}"`,
       `"${t.nodeTypeKey || t.nodeName || '-'}"`,
-    ].join(',')
-  );
+      ec?.h1Trend ?? '',
+      ec?.m15Trend ?? '',
+      ec?.trendAlignment ?? '',
+      ec?.approachSpeed ?? '',
+      ec?.launchedFromHtfTf ?? '',
+      `"${(ec?.launchedFromHtfRole ?? '').replace(/"/g, '""')}"`,
+      ec?.opposingWallTf ?? '',
+      `"${(ec?.opposingWallRole ?? '').replace(/"/g, '""')}"`,
+      ec?.roomPips != null ? ec.roomPips.toFixed(1) : '',
+      roomRVal != null ? roomRVal.toFixed(2) : '',
+      ec ? roomBucketVal : '',
+      `"${(ec?.summaryFa ?? '').replace(/"/g, '""')}"`,
+    ].join(',');
+  });
 
   return [header, ...rows].join('\n');
 }

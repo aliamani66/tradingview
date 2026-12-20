@@ -110,6 +110,52 @@ const FEATURES: Array<{ id: string; label: string; fn: ValueFn }> = [
   { id: 'session', label: 'سشن / ساعت', fn: sessionValue },
   { id: 'size', label: 'اندازهٔ گره', fn: sizeValue },
   { id: 'wait', label: 'زمان انتظار تا ورود', fn: waitValue },
+  {
+    id: 'roomToWall',
+    label: 'فضای باز تا مانع مخالف روبرو',
+    fn: (t) => {
+      if (!t.entryContext) return { key: 'missing', label: 'بدون داده زمینه — نیاز به بک‌تست جدید' };
+      const b = t.entryContext.roomBucket;
+      if (b === 'blocked_lt_1r') return { key: b, label: '< 1R بسته' };
+      if (b === 'tight_1_to_2r') return { key: b, label: '1R..2R تنگ' };
+      if (b === 'good_2_to_3r') return { key: b, label: '2R..3R خوب' };
+      return { key: 'open_3r_plus', label: '≥ 3R مسیر باز' };
+    },
+  },
+  {
+    id: 'liveTrend',
+    label: 'روند موج زنده (H1/M15)',
+    fn: (t) => {
+      if (!t.entryContext) return { key: 'missing', label: 'بدون داده زمینه — نیاز به بک‌تست جدید' };
+      const a = t.entryContext.trendAlignment;
+      if (a === 'aligned') return { key: a, label: 'هم‌جهت موج' };
+      if (a === 'counter') return { key: a, label: 'خلاف جهت موج' };
+      return { key: 'neutral', label: 'رنج / خنثی' };
+    },
+  },
+  {
+    id: 'launchHtf',
+    label: 'خاستگاه حرکت قبلی',
+    fn: (t) => {
+      if (!t.entryContext) return { key: 'missing', label: 'بدون داده زمینه — نیاز به بک‌تست جدید' };
+      const tf = t.entryContext.launchedFromHtfTf;
+      if (tf === 'H4' || tf === 'D1' || tf === 'W1') return { key: 'h4_d1', label: 'برگشتی از H4/D1' };
+      if (tf === 'H1') return { key: 'h1', label: 'برگشتی از H1' };
+      if (tf === 'M15') return { key: 'm15', label: 'برگشتی از M15' };
+      return { key: 'none', label: 'بدون خاستگاه تایم بالا' };
+    },
+  },
+  {
+    id: 'approachSpeed',
+    label: 'سرعت برخورد قیمت به گره',
+    fn: (t) => {
+      if (!t.entryContext) return { key: 'missing', label: 'بدون داده زمینه — نیاز به بک‌تست جدید' };
+      const sp = t.entryContext.approachSpeed;
+      if (sp === 'gentle_pullback') return { key: sp, label: 'اصلاح آرام' };
+      if (sp === 'sharp_spike') return { key: sp, label: 'اسپایک تند' };
+      return { key: 'normal', label: 'معمولی' };
+    },
+  },
 ];
 
 function pct(n: number, d: number): number {

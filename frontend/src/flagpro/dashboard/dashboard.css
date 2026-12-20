@@ -596,6 +596,21 @@
   background-color: var(--fp-primary-hover);
 }
 
+/* V-07: settings changed since the last validation run — amber warning button */
+.fp-dashboard .fp-btn-dirty {
+  background-color: #f59e0b;
+  color: #1f2937;
+  border: 1px solid #d97706;
+  border-radius: var(--fp-btn-radius, 0.5rem);
+  box-shadow: 0 1px 4px rgba(217, 119, 6, 0.35);
+  transition: background-color 150ms ease, opacity 150ms ease;
+}
+
+.fp-dashboard .fp-btn-dirty:hover {
+  background-color: #d97706;
+  color: #ffffff;
+}
+
 .fp-dashboard .fp-btn-secondary {
   background-color: var(--fp-surface-elevated);
   color: var(--fp-text);
@@ -607,6 +622,13 @@
 .fp-dashboard .fp-btn-secondary:hover {
   border-color: var(--fp-accent-border);
   background-color: var(--fp-well);
+}
+
+.fp-dashboard .fp-btn-secondary[data-active='true'] {
+  background-color: var(--fp-primary);
+  color: var(--fp-on-primary);
+  border-color: var(--fp-primary);
+  box-shadow: 0 0 0 1px var(--fp-primary);
 }
 
 .fp-dashboard .fp-btn-profit {

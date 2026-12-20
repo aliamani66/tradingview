@@ -1,5 +1,10 @@
 import os
 import sys
+import tempfile
+
+# Isolate even the schema migration performed on import.
+_test_db = tempfile.TemporaryDirectory()
+os.environ["FLAGPRO_SQLITE_PATH"] = os.path.join(_test_db.name, "analytics.sqlite")
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

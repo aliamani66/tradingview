@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Candle } from '../../types/chart';
 import { StoredRunSummary } from '../backtest/backtestApi';
 import {
-  OPEN_TRADE_EXTENSION_MAX_MS,
   runChunkedBacktest,
   splitDateChunks,
   stitchClientTrades,
@@ -124,7 +123,7 @@ describe('chunkedRunner', () => {
 
   it('K-01: a trade still open at a chunk border is kept and followed further; the last chunk fetches nothing more', async () => {
     const fromMs = Date.UTC(2026, 0, 1);
-    const toMs = fromMs + 28 * DAY_MS;
+    const toMs = fromMs + 390 * DAY_MS;
     const spec = makeSpec(fromMs, toMs);
 
     const savedChunks: Array<{ chunkIdx: number; trades: BacktestTrade[] }> = [];
@@ -144,9 +143,9 @@ describe('chunkedRunner', () => {
       meta: storedMeta,
       status: 'running',
       completedUntilMs: fromMs,
-      chunkDays: 14,
+      chunkDays: 180,
       chunksDone: 0,
-      chunksTotal: 2,
+      chunksTotal: 3,
       updatedAtMs: 1,
     });
 
@@ -168,7 +167,7 @@ describe('chunkedRunner', () => {
         },
       ),
       setRunStatus: vi.fn(async () => summary()),
-      finalizeRun: vi.fn(async () => ({ finalized: true, tradesCount: 3, toMs })),
+      finalizeRun: vi.fn(async () => ({ finalized: true, tradesCount: 4, toMs })),
     };
 
     const loadM1Mock = vi.fn(async (_sym: string, f: number, t: number): Promise<Candle[]> => {
@@ -196,7 +195,7 @@ describe('chunkedRunner', () => {
         }
         return {
           spec: cSpec,
-          trades: [makeFakeTrade({ nodeKey: 'n_2', entryTimeMs: cSpec.fromMs + 60_000, isClosed: true, isOpen: false })],
+          trades: [makeFakeTrade({ nodeKey: `n_${cSpec.fromMs}`, entryTimeMs: cSpec.fromMs + 60_000, isClosed: true, isOpen: false })],
           stats: { steps: 50, nodes: 1, trades: 1, openTrades: 0, elapsedMs: 5 },
         };
       },
@@ -204,7 +203,7 @@ describe('chunkedRunner', () => {
 
     const res = await runChunkedBacktest({
       spec,
-      engineSettings: { ...DEFAULT_ENGINE_SETTINGS, chunkDays: 14, interChunkCooldownMs: 0 },
+      engineSettings: { ...DEFAULT_ENGINE_SETTINGS, chunkDays: 180, interChunkCooldownMs: 0 },
       signal: new AbortController().signal,
       onProgress: () => {},
       loadM1: loadM1Mock,
@@ -218,18 +217,20 @@ describe('chunkedRunner', () => {
     expect(openTrade.boundaryTruncated).toBeUndefined();
 
     // Only the non-final chunk is allowed to fetch later candles, up to the run's data end.
-    expect(extendCalls).toHaveLength(2);
+    expect(extendCalls).toHaveLength(3);
     expect(extendCalls[0]).toBeDefined();
     expect(extendCalls[0]!.untilMs).toBe(toMs + DEFAULT_RUNOFF_MS);
-    expect(extendCalls[1]).toBeUndefined();
+    expect(extendCalls[2]).toBeUndefined();
 
     const stats = storedMeta.stats as Record<string, number>;
+    expect(stats.trades).toBe(4);
+    expect(stats.openTrades).toBe(1);
+    expect(stats.nodes).toBe(3);
     expect(stats.boundaryOpenTrades).toBe(1);
     expect(stats.boundaryStillOpenTrades).toBe(1);
     expect(res.boundaryTradesCount).toBe(1);
     expect(res.boundaryStillOpenCount).toBe(1);
     expect(res.status).toBe('completed');
-    expect(OPEN_TRADE_EXTENSION_MAX_MS).toBeGreaterThan(DEFAULT_RUNOFF_MS);
   });
 
   it('pausing during chunk 1 preserves chunk 0 in SQLite, sets paused status, and resumes seamlessly', async () => {
@@ -311,6 +312,7 @@ describe('chunkedRunner', () => {
       }
       return {
         spec: cSpec,
+        timelines: [],
         trades: [
           makeFakeTrade({ nodeKey: `n_${cSpec.fromMs}`, entryTimeMs: cSpec.fromMs + 60_000, isClosed: true, isOpen: false }),
         ],

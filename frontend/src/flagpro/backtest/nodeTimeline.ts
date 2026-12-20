@@ -84,15 +84,48 @@ export function cloneIdentityFast(id: NodeIdentity): NodeIdentity {
   return { ...id, roles: [...id.roles] };
 }
 
+function cloneEdgeLinksFast(links: EdgeBreakLink[] | undefined): EdgeBreakLink[] | undefined {
+  if (!links) return undefined;
+  const n = links.length;
+  const out = new Array<EdgeBreakLink>(n);
+  for (let i = 0; i < n; i++) out[i] = { ...links[i] };
+  return out;
+}
+
 function cloneBoxWithoutPassport(box: FlagBoxItem): FlagBoxItem {
-  const { passport: _passport, ...rest } = box;
-  return structuredClone(rest);
+  const cloned: FlagBoxItem = {
+    ...box,
+    rsTags: box.rsTags.length > 0 ? [...box.rsTags] : [],
+    identity: box.identity ? cloneIdentityFast(box.identity) : undefined,
+    dpLinks: cloneEdgeLinksFast(box.dpLinks),
+    mouthLinks: cloneEdgeLinksFast(box.mouthLinks),
+    reactions: box.reactions ? box.reactions.map((r) => ({ ...r })) : undefined,
+    reactedByIps: box.reactedByIps
+      ? box.reactedByIps.map((ip) => ({
+          ...ip,
+          tfTags: [...ip.tfTags],
+          sourceTfs: [...ip.sourceTfs],
+        }))
+      : undefined,
+  };
+  delete cloned.passport;
+  delete cloned._swapParentRef;
+  delete cloned._keyNy;
+  delete cloned._keyEpoch;
+  delete cloned._numKey;
+  return cloned;
+}
+
+interface TrackedOpenInterval {
+  interval: NodeInterval;
+  seenEpoch: number;
 }
 
 export class TimelineRecorder {
   private readonly settings: FlagProSettings;
   private readonly timelines = new Map<string, NodeTimeline>();
-  private readonly openByKey = new Map<string, NodeInterval>();
+  private readonly openByKey = new Map<string, TrackedOpenInterval>();
+  private epoch = 0;
 
   private readonly alignment: HtfAlignment;
 
@@ -102,25 +135,67 @@ export class TimelineRecorder {
   }
 
   observe(tMs: number, boxes: FlagBoxItem[], indepPivots: IndependentPivotItem[]): void {
-    const seenKeys = new Set<string>();
+    const curEpoch = ++this.epoch;
+    let seenExistingCount = 0;
+    let newlyOpenedCount = 0;
+    let duplicateGuard: Set<string> | null = null;
 
-    for (const box of boxes) {
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i];
       const key = nodeKeyOf(box, this.alignment);
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
+
+      const tracked = this.openByKey.get(key);
+      if (tracked) {
+        if (tracked.seenEpoch === curEpoch) continue;
+        tracked.seenEpoch = curEpoch;
+        seenExistingCount++;
+
+        const identitySrc = box.identity ?? buildNodeIdentity(box, this.settings);
+        const nodeTypeKey = box.nodeTypeKey ?? formatNodeName(identitySrc, { showRefTf: true });
+        const isBuy = identitySrc.isBullish;
+
+        if (tracked.interval.isBuy === isBuy && tracked.interval.nodeTypeKey === nodeTypeKey) {
+          continue;
+        }
+        const sig = `${nodeTypeKey}|${isBuy ? 'B' : 'S'}`;
+
+        tracked.interval.toMs = tMs;
+        const identity = cloneIdentityFast(identitySrc);
+        const nodeName =
+          box.displayLabel ||
+          formatNodeName(identity, {
+            showRefTf: this.settings.showOriginSourceTag,
+            separator: this.settings.labelFormat === 'full_chain' ? ' > ' : '/',
+          });
+        const dpBest = this.settings.enableDP ? highestLink(box.dpLinks) : null;
+        const mouthBest = highestLink(box.mouthLinks);
+        const nextInterval: NodeInterval = {
+          fromMs: tMs,
+          toMs: null,
+          signature: sig,
+          nodeTypeKey,
+          nodeName,
+          isBuy,
+          identity,
+          originAnchorPrice: computeOriginAnchorPrice(box, isBuy, indepPivots, this.settings),
+          box: cloneBoxWithoutPassport(box),
+          dpBreakDir: dpBest ? dpBest.breakDir : null,
+          mouthBreakDir: mouthBest ? mouthBest.breakDir : null,
+          mouthParentTfTag: mouthBest ? mouthBest.parentTfTag : identity.mouthParentTfTag,
+        };
+        this.timelines.get(key)!.intervals.push(nextInterval);
+        tracked.interval = nextInterval;
+        continue;
+      }
+
+      if (duplicateGuard?.has(key)) continue;
+      duplicateGuard ??= new Set<string>();
+      duplicateGuard.add(key);
 
       const identitySrc = box.identity ?? buildNodeIdentity(box, this.settings);
       const nodeTypeKey = box.nodeTypeKey ?? formatNodeName(identitySrc, { showRefTf: true });
       const isBuy = resolveTradeDirection(box, this.settings);
       const sig = `${nodeTypeKey}|${isBuy ? 'B' : 'S'}`;
-
-      const curOpen = this.openByKey.get(key);
-      if (curOpen) {
-        if (curOpen.signature === sig) continue;
-        curOpen.toMs = tMs;
-        this.openByKey.delete(key);
-      }
-
       const identity = cloneIdentityFast(identitySrc);
       const nodeName =
         box.displayLabel ||
@@ -153,14 +228,17 @@ export class TimelineRecorder {
         this.timelines.set(key, tl);
       }
       tl.intervals.push(interval);
-      this.openByKey.set(key, interval);
+      this.openByKey.set(key, { interval, seenEpoch: curEpoch });
+      newlyOpenedCount++;
     }
 
-    // Close intervals of keys that disappeared at `tMs`
-    for (const [key, openInterval] of this.openByKey.entries()) {
-      if (!seenKeys.has(key)) {
-        openInterval.toMs = tMs;
-        this.openByKey.delete(key);
+    // Close intervals of keys that disappeared at `tMs` (skip sweep when every prior open key was seen!)
+    if (seenExistingCount + newlyOpenedCount < this.openByKey.size) {
+      for (const [key, tracked] of this.openByKey.entries()) {
+        if (tracked.seenEpoch !== curEpoch) {
+          tracked.interval.toMs = tMs;
+          this.openByKey.delete(key);
+        }
       }
     }
   }
@@ -172,9 +250,8 @@ export class TimelineRecorder {
 
 /**
  * Merges timelines produced by contiguous time-ordered segments.
- * We also accept an optional `segmentStartsMs` array (when known by the runner) so an open interval
- * in segment `n` whose key is absent at the start of segment `n+1` closes at exact `segmentStartsMs[n+1]`;
- * when omitted, the boundary is inferred as the earliest `fromMs` of segment `n+1`.
+ * Starts are the first steps actually observed (after any gap), even when there were
+ * no boxes then. Omit segments with no observations. Without starts, infer from intervals.
  */
 export function mergeSegmentTimelines(
   segments: NodeTimeline[][],
@@ -186,27 +263,9 @@ export function mergeSegmentTimelines(
 
   for (let sIdx = 0; sIdx < segments.length; sIdx++) {
     const seg = segments[sIdx];
-    let inferredSegStart = Infinity;
-    for (const tl of seg) {
-      for (const iv of tl.intervals) {
-        if (iv.fromMs < inferredSegStart) inferredSegStart = iv.fromMs;
-      }
-    }
-    const hasObservedStep = Number.isFinite(inferredSegStart);
-    const explicitStart =
-      segmentStartsMs && segmentStartsMs[sIdx] !== undefined
-        ? segmentStartsMs[sIdx]
-        : null;
-    // When a segment begins inside a weekend/gap, no step was observed until `inferredSegStart`,
-    // so open intervals from the prior segment span cleanly up to the first actually observed step.
-    const effectiveBoundaryMs = hasObservedStep
-      ? inferredSegStart
-      : explicitStart;
-
-    if (!hasObservedStep && seg.length === 0) {
-      // Completely empty segment (e.g. entire segment falls inside a weekend): carry open intervals forward unchanged
-      continue;
-    }
+    const effectiveBoundaryMs = segmentStartsMs?.[sIdx] ??
+      seg.reduce((min, tl) => Math.min(min, tl.intervals[0]?.fromMs ?? Infinity), Infinity);
+    if (!Number.isFinite(effectiveBoundaryMs)) continue;
 
     const segMap = new Map<string, NodeTimeline>();
     for (const tl of seg) segMap.set(tl.key, tl);
@@ -266,4 +325,99 @@ export function mergeSegmentTimelines(
   }
 
   return Array.from(mergedByKey.values()).sort((a, b) => a.key.localeCompare(b.key));
+}
+
+const DAY_MS = 86_400_000;
+
+function closedCarryGraceMs(tf: FlagProTimeframe): number {
+  if (tf === '1D' || tf === '1W') return Number.POSITIVE_INFINITY;
+  if (tf === '4h') return 14 * DAY_MS;
+  if (tf === '1h') return 3 * DAY_MS;
+  return DAY_MS;
+}
+
+function compactIntervalsForCarry(intervals: NodeInterval[]): NodeInterval[] {
+  const n = intervals.length;
+  if (n <= 2) return intervals;
+  const lastIdx = n - 1;
+  const lastIv = intervals[lastIdx];
+  let chainStartIdx = lastIdx;
+  for (let i = lastIdx - 1; i >= 0; i--) {
+    const prev = intervals[i];
+    const next = intervals[i + 1];
+    if (prev.isBuy === lastIv.isBuy && prev.toMs === next.fromMs) {
+      chainStartIdx = i;
+    } else {
+      break;
+    }
+  }
+  const head = intervals[0];
+  if (chainStartIdx === 0) {
+    return [{ ...head, toMs: lastIv.fromMs, isBuy: lastIv.isBuy }, lastIv];
+  }
+  if (chainStartIdx === lastIdx) {
+    return [head, lastIv];
+  }
+  const chainIv = intervals[chainStartIdx];
+  return [head, { ...chainIv, toMs: lastIv.fromMs, isBuy: lastIv.isBuy }, lastIv];
+}
+
+/**
+ * Keeps only timelines needed after `asOfMs` (still-open nodes, their swap/RS ancestors,
+ * and recently closed nodes within TF grace) and collapses superseded middle intervals so
+ * multi-month chunked `nodeCarry` stays a few MB instead of growing unboundedly.
+ */
+export function pruneNodeCarryTimelines(
+  timelines: NodeTimeline[],
+  asOfMs: number,
+): NodeTimeline[] {
+  if (timelines.length === 0) return timelines;
+
+  const byBoxId = new Map<string, NodeTimeline>();
+  const openSeedIds: string[] = [];
+
+  for (let i = 0; i < timelines.length; i++) {
+    const tl = timelines[i];
+    if (tl.intervals.length === 0) continue;
+    const lastIv = tl.intervals[tl.intervals.length - 1];
+    if (lastIv.box?.id) byBoxId.set(lastIv.box.id, tl);
+    if (lastIv.toMs === null) {
+      if (lastIv.box?.swapParentBoxId) openSeedIds.push(lastIv.box.swapParentBoxId);
+      if (lastIv.box?.rsParentBoxId) openSeedIds.push(lastIv.box.rsParentBoxId);
+    }
+  }
+
+  const ancestorBoxIds = new Set<string>();
+  let frontier = openSeedIds;
+  for (let hop = 0; hop < 8 && frontier.length > 0; hop++) {
+    const nextFrontier: string[] = [];
+    for (let i = 0; i < frontier.length; i++) {
+      const id = frontier[i];
+      if (!id || ancestorBoxIds.has(id)) continue;
+      ancestorBoxIds.add(id);
+      const ancTl = byBoxId.get(id);
+      if (!ancTl || ancTl.intervals.length === 0) continue;
+      const ancBox = ancTl.intervals[ancTl.intervals.length - 1].box;
+      if (ancBox?.swapParentBoxId) nextFrontier.push(ancBox.swapParentBoxId);
+      if (ancBox?.rsParentBoxId) nextFrontier.push(ancBox.rsParentBoxId);
+    }
+    frontier = nextFrontier;
+  }
+
+  const out: NodeTimeline[] = [];
+  for (let i = 0; i < timelines.length; i++) {
+    const tl = timelines[i];
+    if (tl.intervals.length === 0) continue;
+    const lastIv = tl.intervals[tl.intervals.length - 1];
+    const isOpen = lastIv.toMs === null;
+    const isAncestor = Boolean(lastIv.box?.id && ancestorBoxIds.has(lastIv.box.id));
+    const graceMs = closedCarryGraceMs(tl.tf);
+    const isRecentClosed =
+      lastIv.toMs !== null &&
+      (!Number.isFinite(graceMs) || lastIv.toMs >= asOfMs - graceMs);
+    if (!isOpen && !isAncestor && !isRecentClosed) continue;
+    const compacted = compactIntervalsForCarry(tl.intervals);
+    out.push(compacted === tl.intervals ? tl : { ...tl, intervals: compacted });
+  }
+  return out;
 }

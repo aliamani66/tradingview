@@ -43,7 +43,7 @@ import {
   ContextMenuState,
   CopiedClipboardState,
 } from './ChartContextMenu';
-import { FlagProChartHud, useFlagProChartMount } from '../flagpro';
+import { FlagProChartHud, useFlagProChartMount, useFlagProStore } from '../flagpro';
 
 interface YAxisMarkersState {
   lastY: number | null;
@@ -346,6 +346,8 @@ export const ChartContainer: React.FC = () => {
     cancelPaperTrade,
     registerBridge,
   } = useChartStore();
+
+  const isComputingFlagPro = useFlagProStore((s) => Boolean(s.isComputingByPane['pane-1']));
 
   const flagProHud = useFlagProChartMount({
     paneId: 'pane-1',
@@ -4291,11 +4293,15 @@ export const ChartContainer: React.FC = () => {
       )}
 
       {/* Loading Indicator */}
-      {isLoadingCandles && (
+      {(isLoadingCandles || isComputingFlagPro) && (
         <div className="absolute inset-0 bg-[#131722]/60 flex items-center justify-center z-20 pointer-events-none">
-          <div className="flex items-center gap-2 px-3 py-2 rounded bg-[#1e222d] border border-[#2a2e39] text-[12px] text-[#d1d4dc]">
+          <div className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#1e222d] border border-[#2a2e39] text-[12px] text-[#d1d4dc] shadow-xl">
             <Loader2 className="w-4 h-4 animate-spin text-[#2962ff]" />
-            <span>Loading {symbol} ({timeframe})...</span>
+            <span>
+              {isLoadingCandles
+                ? `Loading ${symbol} (${timeframe})...`
+                : `در حال محاسبهٔ ساختار و گره‌های FlagPro (${symbol})...`}
+            </span>
           </div>
         </div>
       )}

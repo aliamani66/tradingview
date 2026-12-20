@@ -1,6 +1,6 @@
 # tp-levels — سطوح تی‌پی
 
-- Meaning: The six take-profit levels of a trade: TP1..TP6 at 1R, 2R, 3R, 4R, 6R, 10R from entry (`TP_R_MULTIPLIERS`, `TP_COUNT` = 6), price = entry +/- risk x multiple. `hitTP` is the highest level touched (0..6); `tpLevelToR(level)` converts a level to its R; scale-out weights are 25/25/15/15/10/10 percent.
+- Meaning: The six take-profit levels of a trade: TP1..TP6 at 1R, 2R, 3R, 4R, 6R, 10R from entry (`TP_R_MULTIPLIERS`, `TP_COUNT` = 6), price = entry +/- risk x multiple. `hitTP` is the highest level touched (0..6); `tpLevelToR(level)` converts a level to its R; scale-out weights are equal `1/6` tranches (`0.01` lot per TP at `0.06` standard lot, max `+4.33R`).
 - Detect: `tp_?levels?|tp_?count|tp_?(r_?)?multipl|tp_?hits?|tps_?hit`
 
 ## Flow
@@ -17,6 +17,7 @@
 |---|---|---|---|
 | `frontend/src/components/BottomTradingDock.tsx` | unrelated | — | bulkSlTpCount is the number of SL/TP rows in the manual-trading bulk editor, not a FlagPro TP level. |
 | `frontend/src/flagpro/dashboard/analyticsEngine.ts` | use | `resolveEffectiveRForExitModel`, `computePortfolioSimulation`, `tpLevelToR` | Uses `resolveEffectiveRForExitModel` and `tpLevelToR(rawHitTP)` as MFE fallback when per-trade `mfeR` is missing. |
+| `frontend/src/flagpro/dashboard/truthAuditEngine.ts` | use | `buildForensicDiagnostics`, `tpLevelToR` | Uses `tpLevelToR(rawHit)` as MFE fallback when `mfeR` is missing in forensic MFE giveback counts. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | use | `extractTopStrategies`, `TP_COUNT` | Optimizer closed-state rule: scale-out is closed when scaleHit reaches TP_COUNT. |
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `DashboardMonitoringTabs`, `tpLevelToR` | Journal MFE column falls back to tpLevelToR of the highest TP hit. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute, use | `buildNodeTypeTable`, `tpLevelToR` | Counts tp1Hits..tp6Hits from the raw hitTP of the chosen SL mode and uses tpLevelToR as MFE fallback. |

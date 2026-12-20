@@ -11,19 +11,39 @@ import {
   TF_TOP_DOWN_ORDER,
   ZigZagPivot,
 } from '../types';
-import { detectTimeframeFlagBoxes } from './boxDetector';
-import { applyForwardExtensionAndSwaps } from './boxExtension';
+import {
+  DetectCacheMeta,
+  detectTimeframeFlagBoxes,
+  ExactPivotCacheEntry,
+  LegGeometryCacheEntry,
+} from './boxDetector';
+import {
+  applyForwardExtensionAndSwaps,
+  MitigationBreakCacheEntry,
+} from './boxExtension';
+import {
+  CandleRangeIndex,
+  CandleRangeIndexCache,
+  getOrRefreshPersistentRangeIndex,
+} from './candleRangeIndex';
 import {
   buildBoxPassportsAndChains,
   refreshBoxIdentitiesWithSwapGen,
 } from './chainEngine';
-import { assignDpLinks, computeEdgeBreakEvents } from './edgeBreakEngine';
+import {
+  assignDpLinks,
+  computeEdgeBreakEvents,
+  EdgeBreakCacheEntry,
+} from './edgeBreakEngine';
 import {
   finalizeBoxLabelsAndStyles,
   processOriginAndLSBoxes,
   processRSLinesAndTags,
 } from './flagNamingEngine';
-import { IndependentPivotRegistry } from './independentPivots';
+import {
+  IndependentPivotRegistry,
+  IpRegistrySnapshot,
+} from './independentPivots';
 import { assignMouthLinks, getMouthCandidateTimeframes } from './mouthEngine';
 import {
   detectBoxStructuralReactions,
@@ -34,7 +54,12 @@ import { selectSmartVisibleBoxes } from './smartProximityEngine';
 import { simulateFlagProTrades } from './tradeSimulator';
 import { summarizeTradeStats } from './tradeStatsSummary';
 import { collectZoneLockRequiredTfs } from './zoneLock';
-import { buildAlternatingPivots } from './zigzagEngine';
+import { stableBoxKey } from './nodeKey';
+import {
+  buildAlternatingPivots,
+  createZigZagFractalCache,
+  ZigZagFractalCache,
+} from './zigzagEngine';
 
 export function emptyFlagProSnapshot(
   symbol: string,
@@ -75,6 +100,111 @@ export function emptyFlagProSnapshot(
   };
 }
 
+export interface CachedZigZagEntry {
+  cfgSig: string;
+  len: number;
+  firstTs: number;
+  prevTs: number;
+  prevHigh: number;
+  prevLow: number;
+  prevClose: number;
+  lastTs: number;
+  lastBarClosed: boolean;
+  tailDep: boolean;
+  lastHigh: number;
+  lastLow: number;
+  lastOpen: number;
+  lastClose: number;
+  pivots: ZigZagPivot[];
+}
+
+export interface CachedTfDetectEntry {
+  tfLen: number;
+  tfFirstTs: number;
+  tfLastTs: number;
+  tfLastBarClosed: boolean;
+  tfLastHigh: number;
+  tfLastLow: number;
+  touchesFormingTfTail: boolean;
+  maxSafeTfHigh: number;
+  minSafeTfLow: number;
+  chartFirstTs: number;
+  chartLastTs: number;
+  chartLastHigh: number;
+  chartLastLow: number;
+  validUntilChartFirstTs: number;
+  maxSafeChartHigh: number;
+  minSafeChartLow: number;
+  boxes: FlagBoxItem[];
+  incomingIpSnapshot: IpRegistrySnapshot;
+  ipSnapshot: IpRegistrySnapshot;
+}
+
+/**
+ * Per-segment incremental cache for sequential backtest walks (`mode: 'labels_only'`).
+ * Reuses closed-prefix ZigZag pivots, HTF cascade detection, per-leg geometry, closed edge-break events,
+ * closed mitigation timestamps, and refreshes `CandleRangeIndex` tail blocks in O(1)
+ * while guaranteeing 100% bit-for-bit identical output vs uncached calls.
+ */
+export interface PipelineWalkCache {
+  settingsRef: FlagProSettings | null;
+  zigzagByTf: Map<string, CachedZigZagEntry>;
+  fractalByTf: Map<string, ZigZagFractalCache>;
+  rangeByTf: Map<string, CandleRangeIndex>;
+  tfDetectByTf: Map<FlagProTimeframe, CachedTfDetectEntry>;
+  legByKey: Map<number, LegGeometryCacheEntry>;
+  exactPivotByKey: Map<number, ExactPivotCacheEntry>;
+  edgeBreakByBox: Map<number, EdgeBreakCacheEntry>;
+  mitigationBgByBox: Map<number, MitigationBreakCacheEntry>;
+  mitigationActByBox: Map<number, MitigationBreakCacheEntry>;
+}
+
+export function createPipelineWalkCache(): PipelineWalkCache {
+  return {
+    settingsRef: null,
+    zigzagByTf: new Map<string, CachedZigZagEntry>(),
+    fractalByTf: new Map<string, ZigZagFractalCache>(),
+    rangeByTf: new Map<string, CandleRangeIndex>(),
+    tfDetectByTf: new Map<FlagProTimeframe, CachedTfDetectEntry>(),
+    legByKey: new Map<number, LegGeometryCacheEntry>(),
+    exactPivotByKey: new Map<number, ExactPivotCacheEntry>(),
+    edgeBreakByBox: new Map<number, EdgeBreakCacheEntry>(),
+    mitigationBgByBox: new Map<number, MitigationBreakCacheEntry>(),
+    mitigationActByBox: new Map<number, MitigationBreakCacheEntry>(),
+  };
+}
+
+function cloneDetectedBoxTemplates(src: FlagBoxItem[]): FlagBoxItem[] {
+  const n = src.length;
+  const out = new Array<FlagBoxItem>(n);
+  for (let i = 0; i < n; i++) {
+    const b = src[i];
+    if (b._keyNy === undefined) stableBoxKey(b, 'ny_close');
+    out[i] = {
+      ...b,
+      rsTags: b.rsTags.length > 0 ? [...b.rsTags] : [],
+    };
+  }
+  return out;
+}
+
+function cloneRawZigZagPivots(src: ZigZagPivot[]): ZigZagPivot[] {
+  const n = src.length;
+  const out = new Array<ZigZagPivot>(n);
+  for (let i = 0; i < n; i++) {
+    const p = src[i];
+    out[i] = {
+      barIndex: p.barIndex,
+      timestampMs: p.timestampMs,
+      price: p.price,
+      isHigh: p.isHigh,
+      label: p.label,
+      confirmed: p.confirmed,
+    };
+  }
+  return out;
+}
+
 export function runFlagProPipeline(params: {
   symbol: string;
   chartTf: string;
@@ -92,6 +222,7 @@ export function runFlagProPipeline(params: {
    * smart selection, IP source resolution, reaction detection and the retention trim.
    */
   mode?: 'full' | 'labels_only';
+  walkCache?: PipelineWalkCache;
 }): FlagProComputedSnapshot {
   const {
     symbol,
@@ -106,12 +237,56 @@ export function runFlagProPipeline(params: {
     lastBarClosed = false,
     replayTimeMs,
     mode = 'full',
+    walkCache,
   } = params;
   const labelsOnly = mode === 'labels_only';
+  const isFiveMinEntry = settings.entryTimeframe === '5m';
+  const effMtfCandles: MtfCandleMap =
+    isFiveMinEntry && mtfCandles['1m'] !== undefined
+      ? (Object.fromEntries(
+          Object.entries(mtfCandles).filter(([k]) => k !== '1m')
+        ) as MtfCandleMap)
+      : mtfCandles;
+  const effHistSegments: MtfHistoricalSegmentsMap | undefined =
+    isFiveMinEntry && historicalSegments && historicalSegments['1m'] !== undefined
+      ? (Object.fromEntries(
+          Object.entries(historicalSegments).filter(([k]) => k !== '1m')
+        ) as MtfHistoricalSegmentsMap)
+      : historicalSegments;
+  const hasM5Fallback =
+    isFiveMinEntry &&
+    chartTf === '1m' &&
+    Boolean(effMtfCandles['5m'] && effMtfCandles['5m']!.length >= 5);
+  const simChartCandles = hasM5Fallback ? effMtfCandles['5m']! : chartCandles;
+  const simChartTf = hasM5Fallback ? '5m' : chartTf;
 
   if (!settings.enabled || chartCandles.length < 5) {
     return emptyFlagProSnapshot(symbol, chartTf, settings);
   }
+
+  const rangeCache: CandleRangeIndexCache = new Map<Candle[], CandleRangeIndex>();
+  if (walkCache) {
+    if (walkCache.settingsRef !== settings) {
+      walkCache.settingsRef = settings;
+      walkCache.tfDetectByTf.clear();
+      walkCache.legByKey.clear();
+      walkCache.exactPivotByKey.clear();
+      walkCache.edgeBreakByBox.clear();
+      walkCache.mitigationBgByBox.clear();
+      walkCache.mitigationActByBox.clear();
+    }
+    getOrRefreshPersistentRangeIndex(`chart:${simChartTf}`, simChartCandles, walkCache.rangeByTf, rangeCache);
+    for (const tf of TF_TOP_DOWN_ORDER) {
+      const arr = effMtfCandles[tf];
+      if (arr && arr.length > 0 && !rangeCache.has(arr)) {
+        getOrRefreshPersistentRangeIndex(`mtf:${tf}`, arr, walkCache.rangeByTf, rangeCache);
+      }
+    }
+  }
+  const zzCfg = settings.zigzag;
+  const zzCfgSig = walkCache
+    ? `${zzCfg.mode}|${zzCfg.depth}|${zzCfg.swingBars}|${zzCfg.backstep}|${zzCfg.deviationPoints}|${zzCfg.deviationPct}|${zzCfg.includeDevelopingLeg ? 1 : 0}|${pointSize}`
+    : '';
 
   const safePoint = pointSize > 0 ? pointSize : 0.0001;
   const pipSize =
@@ -129,25 +304,27 @@ export function runFlagProPipeline(params: {
   // Check which timeframes are explicitly referenced as `originIpSource` by any `showBoxes` or locked timeframe
   const referencedIpTfs = new Set<FlagProTimeframe>();
   for (const tf of TF_TOP_DOWN_ORDER) {
+    if (isFiveMinEntry && tf === '1m') continue;
     const cfg = settings.timeframes[tf];
     if (
       (cfg?.showBoxes || requiredLockTfs.has(tf)) &&
       cfg &&
       cfg.originIpSource !== 'auto_htf' &&
-      cfg.originIpSource !== 'self'
+      cfg.originIpSource !== 'self' &&
+      (!isFiveMinEntry || cfg.originIpSource !== '1m')
     ) {
       referencedIpTfs.add(cfg.originIpSource);
     }
   }
 
-  const ipRegistry = new IndependentPivotRegistry(settings, safePoint);
+  const ipRegistry = new IndependentPivotRegistry(settings, safePoint, labelsOnly);
   const activeBoxes: FlagBoxItem[] = [];
   const backgroundBoxes: FlagBoxItem[] = [];
   const pivotsByTf: Partial<Record<FlagProTimeframe, ZigZagPivot[]>> = {};
 
-  const chartSec = getTimeframeSeconds(chartTf);
+  const chartSec = getTimeframeSeconds(simChartTf);
   const anyCheckedIndepPivot = TF_TOP_DOWN_ORDER.some(
-    (t) => settings.timeframes[t]?.useAsIndepPivot
+    (t) => (!isFiveMinEntry || t !== '1m') && settings.timeframes[t]?.useAsIndepPivot
   );
   const ipSourceLookupActive =
     Boolean(settings.showIndepPivotSourceNodes) &&
@@ -158,22 +335,35 @@ export function runFlagProPipeline(params: {
     Boolean(settings.enableReactionRadar && settings.autoRevealM1Reactions) &&
     chartSec <= 3600;
 
-  // Mouth: with a mouth parent every lower timeframe down to 1m is computed in the background
+  // Mouth: with a mouth parent every lower timeframe down to 1m (or 5m in 5m+ mode) is computed in the background
   const mouthCandidateTfs = new Set<FlagProTimeframe>(getMouthCandidateTimeframes(settings));
 
   // 1. Strict Top-Down MTF Cascade: 1W -> 1D -> 4h -> 1h -> 15m -> 5m -> 1m
+  const canUseCascadeCache = Boolean(
+    walkCache && labelsOnly && !effHistSegments && limitStartTimeMs === 0 && simChartCandles.length > 0
+  );
+  let cascadePrefixValid = canUseCascadeCache;
+  let pendingIpSnapshot: IpRegistrySnapshot | null = null;
+  const flushPendingIpSnapshot = () => {
+    if (pendingIpSnapshot) {
+      ipRegistry.restoreSnapshot(pendingIpSnapshot);
+      pendingIpSnapshot = null;
+    }
+  };
+
   for (const tf of TF_TOP_DOWN_ORDER) {
+    if (isFiveMinEntry && tf === '1m') continue;
     const tfCfg = settings.timeframes[tf];
     if (!tfCfg) continue;
 
-    const isChartTf = tf === chartTf;
+    const isChartTf = tf === simChartTf;
     const isLockRequired = requiredLockTfs.has(tf);
     const isReferencedAsIp = referencedIpTfs.has(tf);
     const isMicroReactionCandidate =
       (isIntradayChartForMicroReactions &&
-        (tf === '1m' || (chartSec >= 900 && tf === '5m'))) ||
+        ((!isFiveMinEntry && tf === '1m') || (chartSec >= 900 && tf === '5m'))) ||
       (ipSourceLookupActive &&
-        (tf === '1m' || tf === '5m' || tf === '15m' || tf === '1h')) ||
+        ((!isFiveMinEntry && tf === '1m') || tf === '5m' || tf === '15m' || tf === '1h')) ||
       mouthCandidateTfs.has(tf);
     const needsCompute =
       tfCfg.showBoxes ||
@@ -186,12 +376,14 @@ export function runFlagProPipeline(params: {
     if (!needsCompute) continue;
 
     const tfSeries =
-      isChartTf && chartCandles.length > 0 && (!mtfCandles[tf] || mtfCandles[tf]!.length < chartCandles.length)
-        ? chartCandles
-        : mtfCandles[tf] && mtfCandles[tf]!.length > 0
-        ? mtfCandles[tf]!
+      isChartTf &&
+      simChartCandles.length > 0 &&
+      (!effMtfCandles[tf] || effMtfCandles[tf]!.length < simChartCandles.length)
+        ? simChartCandles
+        : effMtfCandles[tf] && effMtfCandles[tf]!.length > 0
+        ? effMtfCandles[tf]!
         : isChartTf
-        ? chartCandles
+        ? simChartCandles
         : [];
 
     if (tfSeries.length < 5) continue;
@@ -203,10 +395,68 @@ export function runFlagProPipeline(params: {
         tfSeries[tfSeries.length - 1].timestamp + FLAGPRO_TF_SECONDS[tf] * 1000 <=
           replayTimeMs);
 
-    const pivots = buildAlternatingPivots(tfSeries, settings.zigzag, safePoint, {
-      lastBarClosed: tfLastBarClosed,
-    });
-    pivotsByTf[tf] = pivots;
+    let cachedZigZagPivots: ZigZagPivot[] | null = null;
+    let pivots: ZigZagPivot[] | null = null;
+    if (walkCache) {
+      const n = tfSeries.length;
+      const firstBar = tfSeries[0];
+      const prevBar = n >= 2 ? tfSeries[n - 2] : firstBar;
+      const lastBar = tfSeries[n - 1];
+      const tailDep = tfLastBarClosed || Boolean(zzCfg.includeDevelopingLeg);
+      const cached = walkCache.zigzagByTf.get(tf);
+      if (
+        cached &&
+        cached.cfgSig === zzCfgSig &&
+        cached.len === n &&
+        cached.firstTs === firstBar.timestamp &&
+        cached.prevTs === prevBar.timestamp &&
+        cached.prevHigh === prevBar.high &&
+        cached.prevLow === prevBar.low &&
+        cached.prevClose === prevBar.close &&
+        cached.lastTs === lastBar.timestamp &&
+        cached.lastBarClosed === tfLastBarClosed &&
+        cached.tailDep === tailDep &&
+        (!tailDep ||
+          (cached.lastHigh === lastBar.high &&
+            cached.lastLow === lastBar.low &&
+            cached.lastOpen === lastBar.open &&
+            cached.lastClose === lastBar.close))
+      ) {
+        cachedZigZagPivots = cached.pivots;
+      } else {
+        let fCache = walkCache.fractalByTf.get(tf);
+        if (!fCache) {
+          fCache = createZigZagFractalCache();
+          walkCache.fractalByTf.set(tf, fCache);
+        }
+        const computed = buildAlternatingPivots(tfSeries, settings.zigzag, safePoint, {
+          lastBarClosed: tfLastBarClosed,
+          fractalCache: fCache,
+        });
+        walkCache.zigzagByTf.set(tf, {
+          cfgSig: zzCfgSig,
+          len: n,
+          firstTs: firstBar.timestamp,
+          prevTs: prevBar.timestamp,
+          prevHigh: prevBar.high,
+          prevLow: prevBar.low,
+          prevClose: prevBar.close,
+          lastTs: lastBar.timestamp,
+          lastBarClosed: tfLastBarClosed,
+          tailDep,
+          lastHigh: lastBar.high,
+          lastLow: lastBar.low,
+          lastOpen: lastBar.open,
+          lastClose: lastBar.close,
+          pivots: cloneRawZigZagPivots(computed),
+        });
+        pivots = computed;
+      }
+    } else {
+      pivots = buildAlternatingPivots(tfSeries, settings.zigzag, safePoint, {
+        lastBarClosed: tfLastBarClosed,
+      });
+    }
 
     if (
       !tfCfg.showBoxes &&
@@ -215,16 +465,84 @@ export function runFlagProPipeline(params: {
       !isReferencedAsIp &&
       !isMicroReactionCandidate
     ) {
-      ipRegistry.applyHtfLocksToLowerTimeframePivots(pivots, tf, tfSeries);
+      flushPendingIpSnapshot();
+      cascadePrefixValid = false;
+      const effPivots = pivots ?? cloneRawZigZagPivots(cachedZigZagPivots!);
+      pivotsByTf[tf] = effPivots;
+      ipRegistry.applyHtfLocksToLowerTimeframePivots(effPivots, tf, tfSeries);
       continue;
     }
 
-    const tfBoxesCombined: FlagBoxItem[] = [];
-    const seenEdgeKeys = new Set<string>();
+    // Try O(1) Top-Down HTF cascade reuse when ZigZag & incoming IP state match
+    if (canUseCascadeCache && !isChartTf && cachedZigZagPivots && walkCache) {
+      const det = walkCache.tfDetectByTf.get(tf);
+      if (det) {
+        const incomingMatches = cascadePrefixValid
+          ? true
+          : ipRegistry.matchesSnapshot(det.incomingIpSnapshot);
+        if (incomingMatches) {
+          const tfLen = tfSeries.length;
+          const tfLastBar = tfSeries[tfLen - 1];
+          const cLen = simChartCandles.length;
+          const c0Ts = simChartCandles[0].timestamp;
+          const cLast = simChartCandles[cLen - 1];
+          let ok =
+            det.tfLen === tfLen &&
+            det.tfFirstTs === tfSeries[0].timestamp &&
+            det.tfLastTs === tfLastBar.timestamp &&
+            det.tfLastBarClosed === tfLastBarClosed &&
+            tfLastBar.high <= det.maxSafeTfHigh &&
+            tfLastBar.low >= det.minSafeTfLow &&
+            (!det.touchesFormingTfTail ||
+              (tfLastBar.high === det.tfLastHigh && tfLastBar.low === det.tfLastLow)) &&
+            c0Ts >= det.chartFirstTs &&
+            c0Ts < det.validUntilChartFirstTs &&
+            cLast.timestamp >= det.chartLastTs;
 
-    // Scan deep historical proximity segments first (e.g. `1m` / `5m` windows on prior swing legs)
-    const histSegs = historicalSegments?.[tf];
+          if (ok) {
+            if (cLast.timestamp === det.chartLastTs) {
+              ok = cLast.high === det.chartLastHigh && cLast.low === det.chartLastLow;
+            } else {
+              let walked = 0;
+              for (let k = cLen - 1; k >= 0 && simChartCandles[k].timestamp > det.chartLastTs; k--) {
+                walked++;
+                if (
+                  walked > 32 ||
+                  simChartCandles[k].high > det.maxSafeChartHigh ||
+                  simChartCandles[k].low < det.minSafeChartLow
+                ) {
+                  ok = false;
+                  break;
+                }
+              }
+            }
+          }
+
+          if (ok) {
+            pendingIpSnapshot = det.ipSnapshot;
+            cascadePrefixValid = true;
+            const clonedBoxes = cloneDetectedBoxTemplates(det.boxes);
+            if (tfCfg.showBoxes || isLockRequired) {
+              for (let i = 0; i < clonedBoxes.length; i++) activeBoxes.push(clonedBoxes[i]);
+            } else {
+              for (let i = 0; i < clonedBoxes.length; i++) backgroundBoxes.push(clonedBoxes[i]);
+            }
+            continue;
+          }
+        }
+      }
+    }
+
+    flushPendingIpSnapshot();
+    cascadePrefixValid = false;
+    const effPivots = pivots ?? cloneRawZigZagPivots(cachedZigZagPivots!);
+    pivotsByTf[tf] = effPivots;
+
+    const histSegs = effHistSegments?.[tf];
+    let tfBoxesCombined: FlagBoxItem[];
     if (histSegs && histSegs.length > 0) {
+      tfBoxesCombined = [];
+      const seenEdgeKeys = new Set<string>();
       for (let sIdx = 0; sIdx < histSegs.length; sIdx++) {
         const segSeries = histSegs[sIdx];
         if (segSeries.length < 5) continue;
@@ -239,14 +557,15 @@ export function runFlagProPipeline(params: {
           tf,
           pivots: segPivots,
           tfCandles: segSeries,
-          chartCandles,
-          chartTf,
+          chartCandles: simChartCandles,
+          chartTf: simChartTf,
           settings,
           ipRegistry,
           pointSize: safePoint,
           limitStartTimeMs,
           forceRegisterBoxEdgesAsIp: isReferencedAsIp,
           segmentIdx: sIdx,
+          rangeCache,
         });
         for (const sb of segBoxes) {
           const edgeKey = `${sb.topPivotTimeMs}_${sb.bottomPivotTimeMs}`;
@@ -256,38 +575,111 @@ export function runFlagProPipeline(params: {
           }
         }
       }
-    }
 
-    const tfBoxes = detectTimeframeFlagBoxes({
-      tf,
-      pivots,
-      tfCandles: tfSeries,
-      chartCandles,
-      chartTf,
-      settings,
-      ipRegistry,
-      pointSize: safePoint,
-      limitStartTimeMs,
-      forceRegisterBoxEdgesAsIp: isReferencedAsIp,
-    });
+      const tfBoxes = detectTimeframeFlagBoxes({
+        tf,
+        pivots: effPivots,
+        tfCandles: tfSeries,
+        chartCandles: simChartCandles,
+        chartTf: simChartTf,
+        settings,
+        ipRegistry,
+        pointSize: safePoint,
+        limitStartTimeMs,
+        forceRegisterBoxEdgesAsIp: isReferencedAsIp,
+        rangeCache,
+      });
 
-    for (const tb of tfBoxes) {
-      const edgeKey = `${tb.topPivotTimeMs}_${tb.bottomPivotTimeMs}`;
-      if (!seenEdgeKeys.has(edgeKey)) {
-        seenEdgeKeys.add(edgeKey);
-        tfBoxesCombined.push(tb);
+      for (const tb of tfBoxes) {
+        const edgeKey = `${tb.topPivotTimeMs}_${tb.bottomPivotTimeMs}`;
+        if (!seenEdgeKeys.has(edgeKey)) {
+          seenEdgeKeys.add(edgeKey);
+          tfBoxesCombined.push(tb);
+        }
       }
+    } else if (canUseCascadeCache && !isChartTf && walkCache) {
+      const incomingIpSnapshot = ipRegistry.exportSnapshot();
+      const cacheMeta: DetectCacheMeta = {
+        cacheable: true,
+        validUntilChartFirstTs: Number.POSITIVE_INFINITY,
+        maxSafeChartHigh: Number.POSITIVE_INFINITY,
+        minSafeChartLow: Number.NEGATIVE_INFINITY,
+        maxSafeTfHigh: Number.POSITIVE_INFINITY,
+        minSafeTfLow: Number.NEGATIVE_INFINITY,
+        touchesFormingTfTail: false,
+      };
+      tfBoxesCombined = detectTimeframeFlagBoxes({
+        tf,
+        pivots: effPivots,
+        tfCandles: tfSeries,
+        chartCandles: simChartCandles,
+        chartTf: simChartTf,
+        settings,
+        ipRegistry,
+        pointSize: safePoint,
+        limitStartTimeMs,
+        forceRegisterBoxEdgesAsIp: isReferencedAsIp,
+        rangeCache,
+        cacheMeta,
+        legCache: walkCache.legByKey,
+        exactPivotCache: walkCache.exactPivotByKey,
+      });
+      if (cacheMeta.cacheable) {
+        const tfLen = tfSeries.length;
+        const tfLastBar = tfSeries[tfLen - 1];
+        const cLast = simChartCandles[simChartCandles.length - 1];
+        walkCache.tfDetectByTf.set(tf, {
+          tfLen,
+          tfFirstTs: tfSeries[0].timestamp,
+          tfLastTs: tfLastBar.timestamp,
+          tfLastBarClosed,
+          tfLastHigh: tfLastBar.high,
+          tfLastLow: tfLastBar.low,
+          touchesFormingTfTail: cacheMeta.touchesFormingTfTail,
+          maxSafeTfHigh: cacheMeta.maxSafeTfHigh,
+          minSafeTfLow: cacheMeta.minSafeTfLow,
+          chartFirstTs: simChartCandles[0].timestamp,
+          chartLastTs: cLast.timestamp,
+          chartLastHigh: cLast.high,
+          chartLastLow: cLast.low,
+          validUntilChartFirstTs: cacheMeta.validUntilChartFirstTs,
+          maxSafeChartHigh: cacheMeta.maxSafeChartHigh,
+          minSafeChartLow: cacheMeta.minSafeChartLow,
+          boxes: cloneDetectedBoxTemplates(tfBoxesCombined),
+          incomingIpSnapshot,
+          ipSnapshot: ipRegistry.exportSnapshot(),
+        });
+      } else {
+        walkCache.tfDetectByTf.delete(tf);
+      }
+    } else {
+      tfBoxesCombined = detectTimeframeFlagBoxes({
+        tf,
+        pivots: effPivots,
+        tfCandles: tfSeries,
+        chartCandles: simChartCandles,
+        chartTf: simChartTf,
+        settings,
+        ipRegistry,
+        pointSize: safePoint,
+        limitStartTimeMs,
+        forceRegisterBoxEdgesAsIp: isReferencedAsIp,
+        rangeCache,
+        legCache: walkCache && limitStartTimeMs === 0 ? walkCache.legByKey : undefined,
+        exactPivotCache: walkCache && limitStartTimeMs === 0 ? walkCache.exactPivotByKey : undefined,
+      });
     }
 
     if (tfCfg.showBoxes || isLockRequired) {
-      activeBoxes.push(...tfBoxesCombined);
+      for (let i = 0; i < tfBoxesCombined.length; i++) activeBoxes.push(tfBoxesCombined[i]);
     } else {
-      backgroundBoxes.push(...tfBoxesCombined);
+      for (let i = 0; i < tfBoxesCombined.length; i++) backgroundBoxes.push(tfBoxesCombined[i]);
     }
   }
+  flushPendingIpSnapshot();
 
   let chartZigZag: ZigZagPivot[] = [];
-  if (settings.showChartZigZag) {
+  if (!labelsOnly && settings.showChartZigZag) {
     if ((TF_TOP_DOWN_ORDER as string[]).includes(chartTf)) {
       chartZigZag = pivotsByTf[chartTf as FlagProTimeframe] ?? [];
     } else {
@@ -319,13 +711,16 @@ export function runFlagProPipeline(params: {
   // 2.5. Edge-break events (spec 6.3) over every computed box (the parent is usually a background H4),
   // then DP — before either finalize call, so the role filter, colours and names include it.
   // `edgeBreakEvents` also feeds the mouth node.
-  const edgeBreakBoxes = [...activeBoxes, ...backgroundBoxes];
+  const edgeBreakBoxes =
+    backgroundBoxes.length > 0 ? [...activeBoxes, ...backgroundBoxes] : activeBoxes;
   const edgeBreakEvents = computeEdgeBreakEvents({
     boxes: edgeBreakBoxes,
-    chartCandles,
-    chartTf,
-    mtfCandles,
+    chartCandles: simChartCandles,
+    chartTf: simChartTf,
+    mtfCandles: effMtfCandles,
     settings,
+    rangeCache,
+    edgeBreakCache: walkCache?.edgeBreakByBox,
   });
   assignDpLinks({ events: edgeBreakEvents, boxes: edgeBreakBoxes, settings });
 
@@ -334,34 +729,42 @@ export function runFlagProPipeline(params: {
   if (backgroundBoxes.length > 0) {
     applyForwardExtensionAndSwaps({
       boxes: backgroundBoxes,
-      chartCandles,
-      chartTf,
-      mtfCandles,
-      historicalSegments,
+      chartCandles: simChartCandles,
+      chartTf: simChartTf,
+      mtfCandles: effMtfCandles,
+      historicalSegments: effHistSegments,
       settings,
       pipSize,
       skipSwaps: true,
+      rangeCache,
+      mitigationCache: walkCache?.mitigationBgByBox,
     });
-    finalizeBoxLabelsAndStyles(backgroundBoxes, settings);
+    if (!labelsOnly) {
+      finalizeBoxLabelsAndStyles(backgroundBoxes, settings);
+    }
   }
 
   // 3. RS Origin Lines & RS Breakout Tags
   const rsLines = processRSLinesAndTags({
     boxes: activeBoxes,
-    chartCandles,
-    mtfCandles,
+    chartCandles: simChartCandles,
+    mtfCandles: effMtfCandles,
     settings,
+    rangeCache,
+    skipOriginLines: labelsOnly,
   });
 
   // 4. Forward Mitigation Extension & Universal Swap Engine
   applyForwardExtensionAndSwaps({
     boxes: activeBoxes,
-    chartCandles,
-    chartTf,
-    mtfCandles,
-    historicalSegments,
+    chartCandles: simChartCandles,
+    chartTf: simChartTf,
+    mtfCandles: effMtfCandles,
+    historicalSegments: effHistSegments,
     settings,
     pipSize,
+    rangeCache,
+    mitigationCache: walkCache?.mitigationActByBox,
   });
 
   // 5. Final Role Naming (`Origin`, `LS`, `RS`, `Swap`, `Flag`) + Per-TF `visibleRoles` Check
@@ -387,9 +790,9 @@ export function runFlagProPipeline(params: {
         activeBoxes,
         backgroundBoxes,
         allIndepPivots,
-        chartCandles,
-        chartTf,
-        mtfCandles,
+        chartCandles: simChartCandles,
+        chartTf: simChartTf,
+        mtfCandles: effMtfCandles,
         settings,
         pointSize: safePoint,
         pipSize,
@@ -400,13 +803,13 @@ export function runFlagProPipeline(params: {
     ? []
     : chartZigZag.length >= 2
       ? chartZigZag
-      : (TF_TOP_DOWN_ORDER as string[]).includes(chartTf) &&
-        (pivotsByTf[chartTf as FlagProTimeframe]?.length ?? 0) >= 2
-      ? pivotsByTf[chartTf as FlagProTimeframe]!
-      : buildAlternatingPivots(chartCandles, settings.zigzag, safePoint, { lastBarClosed });
+      : (TF_TOP_DOWN_ORDER as string[]).includes(simChartTf) &&
+        (pivotsByTf[simChartTf as FlagProTimeframe]?.length ?? 0) >= 2
+      ? pivotsByTf[simChartTf as FlagProTimeframe]!
+      : buildAlternatingPivots(simChartCandles, settings.zigzag, safePoint, { lastBarClosed });
 
   const microReactionPool = isIntradayChartForMicroReactions
-    ? backgroundBoxes.filter((b) => b.tf === '1m' || b.tf === '5m')
+    ? backgroundBoxes.filter((b) => (!isFiveMinEntry && b.tf === '1m') || b.tf === '5m')
     : [];
 
   const promotedReactionBoxes = labelsOnly
@@ -416,51 +819,39 @@ export function runFlagProPipeline(params: {
         extraTrackedBoxes: [...mouthBoxes, ...promotedIpSourceBoxes],
         backgroundMicroBoxes: microReactionPool,
         chartZigZag: reactionZigZag,
-        chartCandles,
-        chartTf,
-        mtfCandles,
+        chartCandles: simChartCandles,
+        chartTf: simChartTf,
+        mtfCandles: effMtfCandles,
         settings,
         pointSize: safePoint,
         pipSize,
       });
 
-  // Merge promoted IP-source & ZigZag reaction boxes (deduped)
-  const promotedMap = new Map<string, FlagBoxItem>();
-  for (const b of promotedIpSourceBoxes) promotedMap.set(b.id, b);
-  for (const b of promotedReactionBoxes) {
-    if (!promotedMap.has(b.id)) promotedMap.set(b.id, b);
-  }
-  for (const b of mouthBoxes) {
-    if (!promotedMap.has(b.id) && !activeBoxes.includes(b)) promotedMap.set(b.id, b);
-  }
-  const allPromotedBoxes = Array.from(promotedMap.values());
-
-  // 5.8. Build Complete Two-Layer Node Passports (`shortChartTitle` + `descriptionFa`) & 3 Structural Chains!
-  const allComputedBoxes = [...backgroundBoxes, ...activeBoxes, ...allPromotedBoxes];
   if (labelsOnly) {
-    refreshBoxIdentitiesWithSwapGen({
-      activeBoxes: [...activeBoxes, ...allPromotedBoxes],
-      allComputedBoxes,
-      settings,
-    });
-  } else {
-    buildBoxPassportsAndChains({
-      activeBoxes: [...activeBoxes, ...allPromotedBoxes],
-      allComputedBoxes,
-      settings,
-      digits,
-    });
-  }
-
-  if (labelsOnly) {
-    // Boxes of `showBoxes` timeframes plus the promoted mouth boxes (the only promotion left in this mode).
+    // Promoted boxes in labelsOnly are strictly mouthBoxes not already in activeBoxes
+    const activeSet = mouthBoxes.length > 0 ? new Set<FlagBoxItem>(activeBoxes) : null;
     const labelBoxes: FlagBoxItem[] = [...activeBoxes];
-    const seenLabelIds = new Set(labelBoxes.map((b) => b.id));
-    for (const b of allPromotedBoxes) {
-      if (!seenLabelIds.has(b.id)) {
-        seenLabelIds.add(b.id);
-        labelBoxes.push(b);
+    if (activeSet) {
+      for (let i = 0; i < mouthBoxes.length; i++) {
+        const b = mouthBoxes[i];
+        if (!activeSet.has(b)) {
+          activeSet.add(b);
+          labelBoxes.push(b);
+        }
       }
+    }
+    const swaps: FlagBoxItem[] = [];
+    for (let i = 0; i < labelBoxes.length; i++) {
+      const b = labelBoxes[i];
+      if (b.isSwap && b.swapParentBoxId) swaps.push(b);
+    }
+    if (swaps.length > 0) {
+      refreshBoxIdentitiesWithSwapGen({
+        activeBoxes: swaps,
+        allComputedBoxes: edgeBreakBoxes,
+        settings,
+        primaryPool: labelBoxes,
+      });
     }
     return {
       symbol,
@@ -468,7 +859,7 @@ export function runFlagProPipeline(params: {
       digits,
       pointSize: safePoint,
       pipSize,
-      computedAtMs: Date.now(),
+      computedAtMs: 0,
       minTimeMs: Math.max(firstChartTs, limitStartTimeMs || firstChartTs),
       maxTimeMs: latestChartTs,
       chartZigZag,
@@ -483,7 +874,7 @@ export function runFlagProPipeline(params: {
       stats: {
         totalBoxes: labelBoxes.length,
         visibleBoxes: 0,
-        lockedIndepPivots: allIndepPivots.filter((p) => p.fromBoxEdgeLock).length,
+        lockedIndepPivots: 0,
         totalTrades: 0,
         wins: 0,
         losses: 0,
@@ -494,10 +885,31 @@ export function runFlagProPipeline(params: {
     };
   }
 
+  // Merge promoted IP-source & ZigZag reaction boxes (deduped)
+  const promotedMap = new Map<string, FlagBoxItem>();
+  for (const b of promotedIpSourceBoxes) promotedMap.set(b.id, b);
+  for (const b of promotedReactionBoxes) {
+    if (!promotedMap.has(b.id)) promotedMap.set(b.id, b);
+  }
+  for (const b of mouthBoxes) {
+    if (!promotedMap.has(b.id) && !activeBoxes.includes(b)) promotedMap.set(b.id, b);
+  }
+  const allPromotedBoxes = Array.from(promotedMap.values());
+
+  // 5.8. Build Complete Two-Layer Node Passports (`shortChartTitle` + `descriptionFa`) & 3 Structural Chains!
+  const allComputedBoxes = [...backgroundBoxes, ...activeBoxes, ...allPromotedBoxes];
+  buildBoxPassportsAndChains({
+    activeBoxes: [...activeBoxes, ...allPromotedBoxes],
+    allComputedBoxes,
+    settings,
+    digits,
+  });
+
   // 6. Trade Simulation (Active Chart Trades + Full 4-SL Unfiltered Dashboard Dataset)
   const bgMicroProximityPool =
+    !isFiveMinEntry &&
     Boolean(settings.enableProximityRadar) &&
-    (chartTf === '1m' || chartTf === '5m')
+    (simChartTf === '1m' || simChartTf === '5m')
       ? backgroundBoxes.filter((b) => b.tf === '1m')
       : [];
 
@@ -512,9 +924,9 @@ export function runFlagProPipeline(params: {
     boxes: activeBoxes,
     promotedBoxes: promotedBoxesForSim,
     indepPivots: allIndepPivots,
-    chartCandles,
-    mtfCandles,
-    historicalSegments,
+    chartCandles: simChartCandles,
+    mtfCandles: effMtfCandles,
+    historicalSegments: effHistSegments,
     settings,
     pointSize: safePoint,
     pipSize,

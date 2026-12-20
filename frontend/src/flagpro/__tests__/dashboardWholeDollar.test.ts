@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { AntiSlFilterId, PortfolioKpis } from '../dashboard/analyticsEngine';
+import type { PortfolioKpis } from '../dashboard/analyticsEngine';
 import { DashboardHeaderKpis } from '../dashboard/DashboardHeaderKpis';
 import { formatWholeDollar, roundWholeDollar } from '../dashboard/dashboardFormat';
 
@@ -71,8 +71,6 @@ describe('dashboardFormat — whole-dollar formatting (no cents)', () => {
         onReloadFromDb: () => {},
         analyzerFilter: null,
         onClearAnalyzerFilter: () => {},
-        enabledAntiSlFilters: new Set<AntiSlFilterId>(),
-        onClearAntiSlFilters: () => {},
         startingBalance: 200,
         onChangeStartingBalance: () => {},
         lotSize: 0.01,

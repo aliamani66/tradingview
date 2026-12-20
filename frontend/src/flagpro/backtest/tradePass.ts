@@ -1,5 +1,6 @@
 import { Candle } from '../../types/chart';
 import { buildBoxPassportsAndChains } from '../engine/chainEngine';
+import { computeEntryMarketContext } from '../engine/entryContextEngine';
 import { simulateSingleNodeTrade } from '../engine/singleNodeSim';
 import {
   BoxNodePassport,
@@ -128,7 +129,7 @@ export function buildCausalAtrSeries(
   const closedBucketsEnd = countClosedM1By(m1, closedBucketEndMs);
   const endExclusive =
     closedBucketsEnd > 0 ? closedBucketsEnd : countClosedM1By(m1, asOfMs);
-  if (endExclusive <= 0) return seedBars;
+  if (endExclusive <= 0) return seedBars.filter(b => b.timestamp < closedBucketEndMs);
   const tfMs = FLAGPRO_TF_SECONDS[tf] * 1000;
   const lookbackBars = Math.max(30, atrPeriod + 16);
   // Start on a bucket boundary so the first ATR bar is a full bucket, not a partial one.
@@ -139,9 +140,23 @@ export function buildCausalAtrSeries(
     startIdx < endExclusive
       ? bucketStartMs(m1[startIdx].timestamp, tf, alignment)
       : closedBucketEndMs;
-  const keptSeed = seedBars.filter((b) => b.timestamp < builtStartMs);
+  const keptSeed =
+    startIdx === 0
+      ? seedBars.filter((b) => b.timestamp < builtStartMs)
+      : seedBars.filter((b) => b.timestamp >= windowStartMs && b.timestamp < builtStartMs);
   const slice = m1.slice(startIdx, endExclusive);
   const built = buildHtfFromM1(slice, tf, alignment);
+  // A checkpoint can bisect a forming bucket. Complete that bar with the
+  // visible suffix only, never with seed prices from after formation.
+  const tail = seedBars[seedBars.length - 1];
+  if (built.length && tail && tail.timestamp === built[0].timestamp &&
+      m1[0].timestamp <= asOfMs) {
+    const first = built[0];
+    first.open = tail.open;
+    first.high = Math.max(tail.high, first.high);
+    first.low = Math.min(tail.low, first.low);
+    first.volume += tail.volume || 0;
+  }
   return keptSeed.length > 0 ? [...keptSeed, ...built] : built;
 }
 
@@ -153,11 +168,17 @@ export function simulateTimelineTrades(params: {
   onlyNodeKeys?: Set<string>;
   /** Nodes already traded in an earlier chunk (K-02); they stay in the list for the passport pool but are not re-simulated. */
   skipNodeKeys?: Set<string>;
+  /** Populated with keys of nodes whose first entry happened during warm-up (`< spec.fromMs`) so later chunks skip them. */
+  warmupSpentNodeKeys?: Set<string>;
   /** E-08: HTF candles carried from before the loaded 1m window, used to extend the ATR series. */
   seedHtf?: HtfSeedMap;
 }): BacktestTrade[] {
-  const { timelines, m1, spec, onlyNodeKeys, skipNodeKeys, seedHtf } = params;
+  const { timelines, m1, spec, onlyNodeKeys, skipNodeKeys, warmupSpentNodeKeys, seedHtf } = params;
   if (m1.length === 0 || timelines.length === 0) return [];
+
+  const isFiveMinMode = spec.stepSec === 300;
+  const execSeries = isFiveMinMode ? buildHtfFromM1(m1, '5m', spec.htfAlignment) : m1;
+  if (execSeries.length === 0) return [];
 
   const safePoint = spec.pointSize > 0 ? spec.pointSize : 0.0001;
   const pipSize =
@@ -166,13 +187,14 @@ export function simulateTimelineTrades(params: {
       : safePoint;
   const spreadPriceOverride = Math.max(0, spec.spreadPips * pipSize);
   // E-03: widen the fixed spread during nightly rollover and week open (real broker behavior).
-  const spreadMultiplier = backtestSpreadMultiplierFactory(weekOpenTimestamps(m1));
+  const spreadMultiplier = backtestSpreadMultiplierFactory(weekOpenTimestamps(execSeries));
   const atrPeriod = spec.settings.slAtrPeriod || 14;
   const timelineIndex = buildTimelineIndex(timelines);
 
   const out: BacktestTrade[] = [];
 
   for (const tl of timelines) {
+    if (isFiveMinMode && tl.tf === '1m') continue;
     if (onlyNodeKeys && !onlyNodeKeys.has(tl.key)) continue;
     if (skipNodeKeys?.has(tl.key)) continue;
     let sameDirChainFromMs: number | undefined = undefined;
@@ -193,23 +215,21 @@ export function simulateTimelineTrades(params: {
       const searchEndTimeMs =
         interval.toMs !== null ? Math.min(interval.toMs, spec.toMs) : spec.toMs;
       if (searchEndTimeMs <= interval.fromMs) continue;
+      // Closed carry intervals describe the past (and may have been compacted).
+      // Keep them for ancestry/deadlines, never search them for a new fill.
+      if (skipNodeKeys && searchEndTimeMs <= spec.fromMs) continue;
 
       // The simulator reads ATR at the formation time, so the series is anchored on formation.
       // formEndMs <= max(fromMs, formEndMs), so nothing after that causal cut is ever read.
       const formEndMs =
         interval.box.formationTimeMs > 0 ? interval.box.formationTimeMs : interval.box.t1Ms;
       const atrCutMs = formEndMs;
-      const atrSeries = buildCausalAtrSeries(
-        m1,
-        tl.tf,
-        spec.htfAlignment,
-        atrCutMs,
-        atrPeriod,
-        seedHtf,
-      );
-      // E-08: not enough HTF bars for a full ATR average — flag it instead of silently
-      // substituting a shorter (or 1m) series.
-      const atrInsufficient = atrSeries.length < atrPeriod + 1;
+      let atrInsufficient = false;
+      const atrSeries = () => {
+        const bars = buildCausalAtrSeries(m1, tl.tf, spec.htfAlignment, atrCutMs, atrPeriod, seedHtf);
+        atrInsufficient = bars.length < atrPeriod + 1;
+        return bars;
+      };
 
       const priorSameDirFromMs =
         sameDirChainFromMs !== undefined && sameDirChainFromMs < interval.fromMs
@@ -220,8 +240,8 @@ export function simulateTimelineTrades(params: {
         box: interval.box,
         isBuy: interval.isBuy,
         originAnchorPrice: interval.originAnchorPrice,
-        entrySeries: m1,
-        exitSeries: m1,
+        entrySeries: execSeries,
+        exitSeries: execSeries,
         atrSeries,
         settings: spec.settings,
         pointSize: safePoint,
@@ -239,15 +259,31 @@ export function simulateTimelineTrades(params: {
 
       // First interval that yields an entry ends the node (even if before spec.fromMs)
       if (sim.entryTimeMs < spec.fromMs) {
+        warmupSpentNodeKeys?.add(tl.key);
         break;
       }
 
-      const passport = buildCausalPassportForTrade({
+      const { passport, aliveAtEntryPool } = buildCausalPassportForTrade({
         timelineIndex,
         targetBox: interval.box,
         targetIdentity: interval.identity,
         entryTimeMs: sim.entryTimeMs,
         spec,
+      });
+
+      const entryContext = computeEntryMarketContext({
+        targetBox: interval.box,
+        isBuy: interval.isBuy,
+        entryTimeMs: sim.entryTimeMs,
+        entryPrice: sim.entryPrice,
+        defaultRiskPrice: sim.risk,
+        pipSize,
+        aliveBoxesAtEntry: aliveAtEntryPool,
+        m1Candles: isFiveMinMode ? [] : m1,
+        fallbackCandles: isFiveMinMode ? execSeries : undefined,
+        fallbackTf: isFiveMinMode ? '5m' : undefined,
+        htfAlignment: spec.htfAlignment,
+        settings: spec.settings,
       });
 
       const trade: BacktestTrade = {
@@ -257,6 +293,7 @@ export function simulateTimelineTrades(params: {
         nodeTypeKey: interval.nodeTypeKey,
         identity: cloneIdentityFast(interval.identity),
         passport,
+        entryContext,
         isBuy: interval.isBuy,
         passesRoleFilter: true,
         nodeKey: tl.key,
@@ -297,7 +334,7 @@ function buildCausalPassportForTrade(params: {
   targetIdentity: NodeTimeline['intervals'][number]['identity'];
   entryTimeMs: number;
   spec: BacktestRunSpec;
-}): BoxNodePassport | undefined {
+}): { passport: BoxNodePassport | undefined; aliveAtEntryPool: FlagBoxItem[] } {
   const { timelineIndex, targetBox, targetIdentity, entryTimeMs, spec } = params;
   const selfCopy: FlagBoxItem = {
     ...targetBox,
@@ -306,6 +343,7 @@ function buildCausalPassportForTrade(params: {
   };
   const selfSec = FLAGPRO_TF_SECONDS[targetBox.tf];
   const causalPool: FlagBoxItem[] = [selfCopy];
+  const aliveAtEntryPool: FlagBoxItem[] = [];
 
   for (let i = 0; i < timelineIndex.length; i++) {
     const entry = timelineIndex[i];
@@ -318,11 +356,13 @@ function buildCausalPassportForTrade(params: {
     if (!latestIv || latestIv.box.id === selfCopy.id) continue;
     const aliveAtEntry = latestIv.toMs === null || latestIv.toMs > entryTimeMs;
     if (isHtf && !aliveAtEntry) continue;
-    causalPool.push({
-      ...latestIv.box,
-      passport: undefined,
-      identity: cloneIdentityFast(latestIv.identity),
-    });
+    // Only the active target is mutated by the chain engine. Reuse the
+    // recorded snapshot for read-only candidates across all trades.
+    const boxCopy = latestIv.box.identity === undefined
+      ? { ...latestIv.box, identity: latestIv.identity }
+      : latestIv.box;
+    causalPool.push(boxCopy);
+    if (aliveAtEntry) aliveAtEntryPool.push(boxCopy);
   }
 
   buildBoxPassportsAndChains({
@@ -330,7 +370,8 @@ function buildCausalPassportForTrade(params: {
     allComputedBoxes: causalPool,
     settings: spec.settings,
     digits: spec.digits,
+    decisionTimeMs: entryTimeMs,
   });
 
-  return selfCopy.passport;
+  return { passport: selfCopy.passport, aliveAtEntryPool };
 }

@@ -4,16 +4,16 @@ export type DashboardTabId =
   | 'backtest'
   | 'analyzer'
   | 'validation'
+  | 'truth_scan'
+  | 'pattern_lab'
+  | 'monthly_screener'
   | 'equity'
-  | 'chains'
   | 'kings'
   | 'reaction'
   | 'scaleout'
   | 'sl_battle'
   | 'timeframes'
   | 'weekly'
-  | 'filters'
-  | 'loss_intel'
   | 'journal';
 
 export type DatasetScopeMode = 'chart_filtered' | 'raw_unfiltered';

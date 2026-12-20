@@ -29,6 +29,7 @@ cd frontend; npx vitest run src/flagpro/__tests__/dataMap.test.js
 | [expectancy](expectancy.md) | expectancy, average win / loss, payoff, Sharpe, streaks |
 | [mae-mfe](mae-mfe.md) | largest move against / in favour of a trade |
 | [weekly-stats](weekly-stats.md) | profitable weeks, worst week |
+| [stagnation-monthly](stagnation-monthly.md) | حداکثر روزهای رکورد اکوییتی (`maxStagnationDays`) و ماه‌های سودده (`profitableMonths`) |
 | [dashboard-breakdowns](dashboard-breakdowns.md) | pattern kings, anti-SL filter audit, period and chain tables |
 
 ### Inputs of the money calculation
@@ -56,6 +57,7 @@ cd frontend; npx vitest run src/flagpro/__tests__/dataMap.test.js
 | [zone-lock](zone-lock.md) | zone lock |
 | [optimizer](optimizer.md) | smart analyzer / optimizer |
 | [reaction-rate](reaction-rate.md) | احتمال واکنش گره — reach +1R before the stop, per feature |
+| [entry-context](entry-context.md) | زمینهٔ لحظهٔ ورود — مانع روبرو، روند زنده و خاستگاه حرکت |
 
 ## Format of a topic file
 

@@ -124,11 +124,29 @@ function appendDevelopingLegIfEnabled(
  * - Causal pivot confirmation (zero historical repainting; safe for Bar Replay)
  * - Outside-bar polarity resolution + guaranteed extreme wick lock
  */
+export interface ZigZagFractalCache {
+  halfDepth: number;
+  scanEnd: number;
+  timestamps: Float64Array;
+  /** Bitmask per bar `p`: 1 = isH, 2 = isL, 3 = both, 0 = neither */
+  flags: Uint8Array;
+}
+
+export function createZigZagFractalCache(): ZigZagFractalCache {
+  return {
+    halfDepth: 0,
+    scanEnd: 0,
+    timestamps: new Float64Array(0),
+    flags: new Uint8Array(0),
+  };
+}
+
 export function computeTradingViewZigZag(
   candles: Candle[],
   cfg: ZigZagEngineConfig,
   pointSize = 0.0001,
-  lastBarClosed = false
+  lastBarClosed = false,
+  fractalCache?: ZigZagFractalCache
 ): ZigZagPivot[] {
   const n = candles.length;
   const halfDepth = Math.max(1, Math.floor(Math.max(2, cfg.depth) / 2));
@@ -198,30 +216,117 @@ export function computeTradingViewZigZag(
 
   // A forming last candle cannot be part of the right side of a fractal.
   const scanEnd = n - (lastBarClosed ? 0 : 1);
-  for (let i = halfDepth * 2; i < scanEnd; i++) {
-    const p = i - halfDepth;
-    let isH = true;
-    let isL = true;
+  const pMax = scanEnd - 1 - halfDepth;
 
-    for (let k = p - halfDepth; k <= p + halfDepth; k++) {
-      if (k === p) continue;
-      if (candles[k].high > candles[p].high) isH = false;
-      if (candles[k].low < candles[p].low) isL = false;
-      if (!isH && !isL) break;
+  if (fractalCache && pMax >= halfDepth) {
+    let reusedUntilP = halfDepth - 1;
+    if (
+      fractalCache.halfDepth === halfDepth &&
+      fractalCache.scanEnd >= halfDepth * 2 + 1 &&
+      fractalCache.timestamps.length >= fractalCache.scanEnd
+    ) {
+      const prevTs = fractalCache.timestamps;
+      const prevScanEnd = fractalCache.scanEnd;
+      const c0Ts = candles[0].timestamp;
+      let shift = -1;
+      const maxProbe = Math.min(8, prevScanEnd - 1);
+      for (let s = 0; s <= maxProbe; s++) {
+        if (prevTs[s] === c0Ts) {
+          shift = s;
+          break;
+        }
+      }
+      if (shift >= 0) {
+        const sharedBars = Math.min(scanEnd, prevScanEnd - shift);
+        if (
+          sharedBars > halfDepth * 2 &&
+          candles[sharedBars - 1].timestamp === prevTs[sharedBars - 1 + shift]
+        ) {
+          const validOldMaxP = sharedBars - 1 - halfDepth;
+          if (shift > 0 && validOldMaxP >= halfDepth) {
+            fractalCache.flags.copyWithin(
+              halfDepth,
+              halfDepth + shift,
+              validOldMaxP + 1 + shift
+            );
+          }
+          reusedUntilP = validOldMaxP;
+        }
+      }
     }
 
-    if (isH && isL) {
-      if (candles[p].close >= candles[p].open) {
+    if (fractalCache.flags.length < n) {
+      const nextFlags = new Uint8Array(Math.max(n, 5120));
+      if (reusedUntilP >= halfDepth) {
+        nextFlags.set(fractalCache.flags.subarray(0, reusedUntilP + 1));
+      }
+      fractalCache.flags = nextFlags;
+      fractalCache.timestamps = new Float64Array(Math.max(n, 5120));
+    }
+
+    const flags = fractalCache.flags;
+    for (let p = Math.max(halfDepth, reusedUntilP + 1); p <= pMax; p++) {
+      let isH = true;
+      let isL = true;
+      const ph = candles[p].high;
+      const pl = candles[p].low;
+      for (let d = 1; d <= halfDepth; d++) {
+        if (isH && (candles[p - d].high > ph || candles[p + d].high > ph)) isH = false;
+        if (isL && (candles[p - d].low < pl || candles[p + d].low < pl)) isL = false;
+        if (!isH && !isL) break;
+      }
+      flags[p] = (isH ? 1 : 0) | (isL ? 2 : 0);
+    }
+
+    const tsBuf = fractalCache.timestamps;
+    for (let i = 0; i < scanEnd; i++) tsBuf[i] = candles[i].timestamp;
+    fractalCache.halfDepth = halfDepth;
+    fractalCache.scanEnd = scanEnd;
+
+    for (let p = halfDepth; p <= pMax; p++) {
+      const f = flags[p];
+      if (f === 0) continue;
+      if (f === 1) {
+        pushOrUpdatePivot(p, candles[p].high, true);
+      } else if (f === 2) {
         pushOrUpdatePivot(p, candles[p].low, false);
-        pushOrUpdatePivot(p, candles[p].high, true);
       } else {
+        if (candles[p].close >= candles[p].open) {
+          pushOrUpdatePivot(p, candles[p].low, false);
+          pushOrUpdatePivot(p, candles[p].high, true);
+        } else {
+          pushOrUpdatePivot(p, candles[p].high, true);
+          pushOrUpdatePivot(p, candles[p].low, false);
+        }
+      }
+    }
+  } else {
+    for (let i = halfDepth * 2; i < scanEnd; i++) {
+      const p = i - halfDepth;
+      let isH = true;
+      let isL = true;
+
+      const ph = candles[p].high;
+      const pl = candles[p].low;
+      for (let d = 1; d <= halfDepth; d++) {
+        if (isH && (candles[p - d].high > ph || candles[p + d].high > ph)) isH = false;
+        if (isL && (candles[p - d].low < pl || candles[p + d].low < pl)) isL = false;
+        if (!isH && !isL) break;
+      }
+
+      if (isH && isL) {
+        if (candles[p].close >= candles[p].open) {
+          pushOrUpdatePivot(p, candles[p].low, false);
+          pushOrUpdatePivot(p, candles[p].high, true);
+        } else {
+          pushOrUpdatePivot(p, candles[p].high, true);
+          pushOrUpdatePivot(p, candles[p].low, false);
+        }
+      } else if (isH) {
         pushOrUpdatePivot(p, candles[p].high, true);
+      } else if (isL) {
         pushOrUpdatePivot(p, candles[p].low, false);
       }
-    } else if (isH) {
-      pushOrUpdatePivot(p, candles[p].high, true);
-    } else if (isL) {
-      pushOrUpdatePivot(p, candles[p].low, false);
     }
   }
 
@@ -439,12 +544,12 @@ export function buildAlternatingPivots(
   candles: Candle[],
   cfg: ZigZagEngineConfig,
   pointSize = 0.0001,
-  opts: { lastBarClosed?: boolean } = {}
+  opts: { lastBarClosed?: boolean; fractalCache?: ZigZagFractalCache } = {}
 ): ZigZagPivot[] {
   if (!candles || candles.length < 5) return [];
   const lastBarClosed = opts.lastBarClosed ?? false;
   if (cfg.mode === 'flagpro_swing') {
     return computeFlagProSwings(candles, cfg, pointSize, lastBarClosed);
   }
-  return computeTradingViewZigZag(candles, cfg, pointSize, lastBarClosed);
+  return computeTradingViewZigZag(candles, cfg, pointSize, lastBarClosed, opts.fractalCache);
 }

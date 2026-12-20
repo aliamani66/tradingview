@@ -77,7 +77,7 @@ function oneWinSetup(): SimulatedTradeSetup {
   };
 }
 
-describe('FlagPro dashboard defaults ($200 balance, 0.01 lot, analyzer tab)', () => {
+describe('FlagPro dashboard defaults ($200 balance, 0.06 lot, analyzer tab)', () => {
   const prevWindow = (globalThis as { window?: unknown }).window;
   const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
 
@@ -101,7 +101,7 @@ describe('FlagPro dashboard defaults ($200 balance, 0.01 lot, analyzer tab)', ()
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   });
 
-  it('uses $200 starting balance and 0.01 lot as simulation fallbacks', () => {
+  it('uses $200 starting balance and 0.06 lot as simulation fallbacks', () => {
     const sim = computePortfolioSimulation([oneWinSetup()], {
       startingBalance: 0,
       lotSize: 0,
@@ -110,15 +110,20 @@ describe('FlagPro dashboard defaults ($200 balance, 0.01 lot, analyzer tab)', ()
       exitModel: 'fixed_2r',
     });
     expect(sim.kpis.startingBalance).toBe(200);
-    // 5 pips * $10 * 0.01 lot = $0.50 risk per R -> 2R win = $1.00
-    expect(sim.kpis.netProfit).toBe(1);
+    // 5 pips * $10 * 0.06 lot = $3.00 risk per R -> 2R win = $6.00
+    expect(sim.kpis.netProfit).toBe(6);
   });
 
-  it('opens on analyzer tab by default with $200 starting balance and 0.01 lot', () => {
+  it('opens on analyzer with $200 starting balance and $10 fixed risk per trade', () => {
     const html = renderToStaticMarkup(React.createElement(FlagProDashboardApp));
-    expect(html).toContain('title="تحلیلگر هوشمند نواحی" data-active="true"');
+    expect(html).toContain('title="سبد استراتژی و فیلتر دستی" data-active="true"');
     expect(html).toContain('title="نمودار رشد و اکوئیتی" data-active="false"');
-    expect(html).toMatch(/aria-label="بالانس شروع"[^>]*value="200"/);
-    expect(html).toMatch(/aria-label="حجم معامله"[^>]*value="0\.01"/);
+    expect(html).toContain('$200');
+    expect(html).toContain('ریسک $10');
+
+    globalThis.localStorage.setItem('flagpro_dash_capital_open_v1', 'true');
+    const expandedHtml = renderToStaticMarkup(React.createElement(FlagProDashboardApp));
+    expect(expandedHtml).toMatch(/aria-label="بالانس شروع"[^>]*value="200"/);
+    expect(expandedHtml).toMatch(/aria-label="ریسک هر معامله"[^>]*value="10"/);
   });
 });

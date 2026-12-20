@@ -387,7 +387,7 @@ export const api = {
     end_date: string;
     proxy_url?: string;
     auto_activate?: boolean;
-    provider?: 'auto' | 'local_hcc' | 'direct' | 'dukascopy';
+    provider?: 'auto' | 'local_hcc' | 'dukascopy';
   }): Promise<{ started: boolean; message: string }> {
     return fetchJson(`${API_BASE}/dukascopy/start`, {
       method: 'POST',

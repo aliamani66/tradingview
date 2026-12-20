@@ -5,6 +5,7 @@ import {
   ZoneFilterRule,
 } from '../types';
 import { tradeMatchesZoneFilter } from '../engine/zoneLock';
+import { isPureNoiseFlag } from '../engine/tradeFilters';
 import {
   computePortfolioSimulation,
   DashboardMoneyConfig,
@@ -15,12 +16,15 @@ import {
   ExitStrategyModel,
   classifyOutcome,
   computeWeeklyStats,
+  computeStagnationStats,
+  StagnationMonthlyStats,
   FIXED_EXIT_CONFIGS,
   PARTIAL_EXIT_CONFIGS,
   resolveEffectiveRForExitModel,
   weekStartMsUtc,
 } from './analyticsEngine';
 import { TP_COUNT } from '../types';
+import { resolveSteppedVolumes } from '../engine/exitModelEvaluator';
 import {
   buildNodeTypeTable,
   buildTimeframeSummary,
@@ -481,7 +485,9 @@ export type StrategyRankSortBy =
   | 'profit_factor'
   | 'category_default'
   | 'weekly_consistency'
-  | 'worst_week';
+  | 'worst_week'
+  | 'min_stagnation'
+  | 'monthly_consistency';
 
 export const SL_MODE_LABELS_FA: Record<StopLossMode, string> = {
   fixed_pips: 'پیپ ثابت (Fixed Pips)',
@@ -535,6 +541,15 @@ export interface OptimizerProfile {
   worstWeekMoney: number;
   /** profitableWeeks / activeWeeks * 100, one decimal; null when there is no active week. */
   profitableWeeksPct: number | null;
+  /** Longest realised-equity stretch without a new high-water mark (rounded days). */
+  maxStagnationDays: number;
+  /** UTC calendar months of the pool with at least one closed trade. */
+  activeMonths: number;
+  /** Months whose closed-trade net money is positive. */
+  profitableMonths: number;
+  totalMonths: number;
+  /** profitableMonths / activeMonths * 100, one decimal; null when no month has trades. */
+  profitableMonthsPct: number | null;
 }
 
 /**
@@ -682,6 +697,8 @@ function searchStrategies(
     excludeH4AndAbove: boolean;
     minSample: number;
     maxEquityDdCapPct?: number;
+    /** Stage-2 filter: drop candidates whose realised equity stays flat longer than this many days (0/undefined = off). */
+    maxStagnationDaysCap?: number;
     lockedSlMode?: StopLossMode;
     lockedExitModel?: ExitStrategyModel;
     debug?: OptimizerDebug;
@@ -706,6 +723,7 @@ function searchStrategies(
     excludeH4AndAbove,
     minSample,
     maxEquityDdCapPct,
+    maxStagnationDaysCap,
     lockedSlMode,
     lockedExitModel,
     debug,
@@ -1054,10 +1072,14 @@ function searchStrategies(
       const partialCfg = PARTIAL_EXIT_CONFIGS[emModel];
       const fixedCfg = FIXED_EXIT_CONFIGS[emModel];
       const isScaleOutBe = emModel === 'scale_out_be';
-      const tp1Frac = partialCfg?.tp1Frac ?? 0;
+      const partialSplit = partialCfg ? resolveSteppedVolumes(partialCfg, lot) : null;
       const runnerLevel = partialCfg?.runnerLevel ?? 2;
       const runnerR = partialCfg?.runnerR ?? 2;
-      const partialWinR = Math.round((tp1Frac + (1 - tp1Frac) * runnerR) * 100) / 100;
+      const partialWinR =
+        partialSplit !== null
+          ? (partialSplit.tp1Vol * 1 + (partialSplit.runnerVol + partialSplit.remainderVol) * runnerR) / lot
+          : 0;
+      const partialBeR = partialSplit !== null ? partialSplit.tp1Vol / lot : 0;
       const fixedTargetLevel = fixedCfg?.targetLevel ?? 4;
       const fixedTargetR = fixedCfg?.targetR ?? 4;
 
@@ -1099,7 +1121,7 @@ function searchStrategies(
             effR = partialWinR;
             effClosed = 1;
           } else if (trHit >= 1 || (!hasBe && hTp >= 1)) {
-            effR = tp1Frac;
+            effR = partialBeR;
             effClosed = trClosed;
           } else if (trClosed || slIsClosedArr[i]) {
             effR = -1;
@@ -1521,10 +1543,13 @@ function searchStrategies(
     accountWiped: boolean;
     subSetups: SimulatedTradeSetup[];
     weekly?: ReturnType<typeof computeWeeklyStats>;
+    stag?: StagnationMonthlyStats;
   }
   const stage2: Stage2Eval[] = [];
   const wipedStage2: Stage2Eval[] = [];
   const weeklyBySig = new Map<string, ReturnType<typeof computeWeeklyStats>>();
+  const stagBySig = new Map<string, StagnationMonthlyStats>();
+  const stagCapActive = maxStagnationDaysCap !== undefined && maxStagnationDaysCap > 0;
 
   for (const cand of mergedMap.values()) {
     const slMode = STOP_LOSS_MODES_ORDER[cand.slIdx];
@@ -1553,7 +1578,7 @@ function searchStrategies(
         slModeOverride: slMode,
         exitModel: em.model,
       },
-      { kpisOnly: true, alreadySorted: true, collectTrades: !lazyWeekly }
+      { kpisOnly: true, alreadySorted: true, collectTrades: !lazyWeekly || stagCapActive }
     );
     if (sim.kpis.closedTrades < Math.max(3, minSample) || sim.kpis.netProfit <= 0) continue;
     if (
@@ -1562,6 +1587,11 @@ function searchStrategies(
       sim.kpis.maxEquityDdPct > maxEquityDdCapPct
     ) {
       continue;
+    }
+    let stag: StagnationMonthlyStats | undefined;
+    if (stagCapActive) {
+      stag = computeStagnationStats(sim.evaluatedTrades, minEntryMs, maxEntryMs);
+      if (stag.maxStagnationDays > maxStagnationDaysCap) continue;
     }
 
     const allowedTfs = tfList.filter((_, idx) => (cand.tfMask & (1 << idx)) !== 0);
@@ -1592,6 +1622,7 @@ function searchStrategies(
       accountWiped,
       subSetups,
       weekly,
+      stag,
     });
   }
 
@@ -1692,6 +1723,11 @@ function searchStrategies(
       totalWeeks: 0,
       worstWeekMoney: 0,
       profitableWeeksPct: null,
+      maxStagnationDays: 0,
+      activeMonths: 0,
+      profitableMonths: 0,
+      totalMonths: 0,
+      profitableMonthsPct: null,
     };
   });
 
@@ -1705,7 +1741,7 @@ function searchStrategies(
   const finalize = (p: OptimizerProfile): void => {
     const e = evalOfProfile.get(p);
     if (!e) return;
-    if (!e.weekly) {
+    if (!e.weekly || !e.stag) {
       const sim = computePortfolioSimulation(
         e.subSetups,
         {
@@ -1715,7 +1751,8 @@ function searchStrategies(
         },
         { kpisOnly: true, alreadySorted: true, collectTrades: true }
       );
-      e.weekly = computeWeeklyStats(sim.evaluatedTrades, minEntryMs, maxEntryMs);
+      if (!e.weekly) e.weekly = computeWeeklyStats(sim.evaluatedTrades, minEntryMs, maxEntryMs);
+      if (!e.stag) e.stag = computeStagnationStats(sim.evaluatedTrades, minEntryMs, maxEntryMs);
     }
     const w = e.weekly;
     p.riskClass = classifyRisk(
@@ -1733,6 +1770,12 @@ function searchStrategies(
     p.totalWeeks = w.totalWeeks;
     p.worstWeekMoney = w.worstWeekMoney;
     p.profitableWeeksPct = w.profitableWeeksPct;
+    const s = e.stag;
+    p.maxStagnationDays = s.maxStagnationDays;
+    p.activeMonths = s.activeMonths;
+    p.profitableMonths = s.profitableMonths;
+    p.totalMonths = s.totalMonths;
+    p.profitableMonthsPct = s.profitableMonthsPct;
   };
   if (!lazyWeekly) scored.forEach(finalize);
 
@@ -1745,6 +1788,7 @@ export function extractTopStrategies(params: {
   excludeH4AndAbove: boolean;
   minSample: number;
   maxEquityDdCapPct?: number;
+  maxStagnationDaysCap?: number;
   lockedSlMode?: StopLossMode;
   lockedExitModel?: ExitStrategyModel;
   topN?: number;
@@ -1837,6 +1881,7 @@ export function extractStrategyCategories(params: {
   excludeH4AndAbove: boolean;
   minSample: number;
   maxEquityDdCapPct?: number;
+  maxStagnationDaysCap?: number;
   lockedSlMode?: StopLossMode;
   lockedExitModel?: ExitStrategyModel;
   riskThresholds: RiskThresholds;
@@ -1949,6 +1994,15 @@ export function sortCategoryProfiles(
       );
     case 'worst_week':
       return out.sort((a, b) => b.worstWeekMoney - a.worstWeekMoney || byRank(a, b));
+    case 'min_stagnation':
+      return out.sort((a, b) => a.maxStagnationDays - b.maxStagnationDays || b.netProfit - a.netProfit);
+    case 'monthly_consistency':
+      return out.sort(
+        (a, b) =>
+          pctDesc(a.profitableMonthsPct, b.profitableMonthsPct) ||
+          a.maxStagnationDays - b.maxStagnationDays ||
+          byRank(a, b)
+      );
     case 'category_default':
     default:
       return out.sort(byRank);
@@ -2089,8 +2143,17 @@ export const LS_ANALYZER_RULES_KEY = 'flagpro_analyzer_rules_v1';
 
 export const DEFAULT_MIN_STOP_PIPS = 2.2;
 
+export function isUnidentifiedSimpleFlag(setup: { roleTag?: string; conciseRole?: string }): boolean {
+  const raw = (setup.roleTag || setup.conciseRole || '').trim();
+  if (!raw) return false;
+  if (isPureNoiseFlag(raw)) return true;
+  const stripped = raw.replace(/^(?:(?:M\d+|H\d+|D\d+|W\d+)\s+)?(?:[▲▼]\s*)?/, '').trim();
+  return stripped === 'Flag' || stripped === 'Flag-BU' || stripped === 'Flag-BE';
+}
+
 export interface AnalyzerRulesConfig {
   excludeH4Plus: boolean;
+  excludeSimpleFlags?: boolean;
   minSample: number;
   minStopPips: number;
   autoRunSmart: boolean;
@@ -2111,9 +2174,10 @@ export function loadAnalyzerRules(): AnalyzerRulesConfig {
           : DEFAULT_MIN_STOP_PIPS;
       return {
         excludeH4Plus: parsed.excludeH4Plus !== false,
+        excludeSimpleFlags: Boolean(parsed.excludeSimpleFlags),
         minSample: Math.max(2, Number(parsed.minSample ?? 3) || 3),
         minStopPips,
-        autoRunSmart: parsed.autoRunSmart !== false,
+        autoRunSmart: Boolean(parsed.autoRunSmart),
         lockOptimizerToSelectedModels: Boolean(parsed.lockOptimizerToSelectedModels),
         preferredGoal: (parsed.preferredGoal as OptimizerGoal) || 'min_dd',
         risk: sanitizeRiskThresholds(parsed.risk),
@@ -2122,9 +2186,10 @@ export function loadAnalyzerRules(): AnalyzerRulesConfig {
   } catch {}
   return {
     excludeH4Plus: true,
+    excludeSimpleFlags: false,
     minSample: 3,
     minStopPips: DEFAULT_MIN_STOP_PIPS,
-    autoRunSmart: true,
+    autoRunSmart: false,
     lockOptimizerToSelectedModels: false,
     preferredGoal: 'min_dd',
     risk: sanitizeRiskThresholds(undefined),

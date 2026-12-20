@@ -283,10 +283,68 @@ def test_early_finalize_clamps_to_ms_and_pause_resume_status(env):
     fin = client.post("/api/backtest/runs/chunk_r2/finalize", json={"early_finalize": True})
     assert fin.status_code == 200
     assert fin.json()["to_ms"] == 1000
+    assert fin.json()["partial"] is True
     listing_after = client.get("/api/backtest/runs", params={"symbol": "XAUUSD"}).json()
     assert listing_after[0]["status"] == "completed"
     assert listing_after[0]["to_ms"] == 1000
     assert listing_after[0]["chunks_total"] == 1
+    assert listing_after[0]["meta"]["partial"] is True
+    assert listing_after[0]["meta"]["originalChunksTotal"] == 3
+    assert listing_after[0]["meta"]["finalizedChunksDone"] == 1
+
+    # A stale worker chunk or second finalize after completion must NOT overwrite the finalized trades
+    stale_chunk = client.post(
+        "/api/backtest/runs/chunk_r2/chunks",
+        json={
+            "chunk_idx": 1,
+            "from_ms": 1000,
+            "to_ms": 2000,
+            "trades": [{"nodeKey": "STALE", "entryTimeMs": 1500}],
+        },
+    )
+    assert stale_chunk.status_code in (400, 409)
+    fin2 = client.post("/api/backtest/runs/chunk_r2/finalize", json={"early_finalize": False})
+    assert fin2.status_code == 200
+    assert fin2.json().get("already_finalized") is True
+    full_after = client.get("/api/backtest/runs/chunk_r2").json()
+    assert [t["nodeKey"] for t in full_after["trades"]] == ["X1"]
+
+
+def test_chunk_counts_on_retry_without_reinflating_history(env, monkeypatch):
+    client, _, _ = env
+    run = dict(id="retry", symbol="EURUSD", from_ms=0, to_ms=3000, step_sec=60,
+               spread_pips=0.8, htf_alignment="epoch", chunk_days=1, chunks_total=3)
+    flagpro_service.start_backtest_run(run)
+
+    def save(idx, trades):
+        return flagpro_service.save_backtest_chunk("retry", {
+            "chunk_idx": idx, "from_ms": idx * 1000, "to_ms": (idx + 1) * 1000,
+            "trades": trades, "meta_patch": {"htfCarry": {}, "nodeCarry": {}},
+        })["trades_count"]
+
+    def unexpected_read(*args):
+        pytest.fail("saving a full checkpoint must not decode prior chunks or carry")
+
+    with monkeypatch.context() as m:
+        m.setattr(flagpro_service.gzip, "decompress", unexpected_read)
+        assert save(0, [{"nodeKey": " A "}, {"id": "B"}, {}, {"boundaryTruncated": True}]) == 3
+        assert save(1, [{"nodeKey": "A"}, {"id": "C"}, {}]) == 5
+        assert save(1, [{"nodeKey": "A"}, {"id": "B"}]) == 3
+        assert save(2, [{"id": "D"}]) == 4
+    full = client.get("/api/backtest/runs/retry").json()
+    assert len(full["trades"]) == full["trades_count"] == 4
+
+    # A pre-index checkpoint gets a NULL key column during the schema upgrade.
+    conn = flagpro_service._get_conn()
+    try:
+        conn.execute("UPDATE flagpro_backtest_chunks SET trade_keys_json=NULL WHERE chunk_idx=0")
+        conn.commit()
+    finally:
+        conn.close()
+    assert save(2, [{"id": "A"}]) == 3
+    with monkeypatch.context() as m:
+        m.setattr(flagpro_service.gzip, "decompress", unexpected_read)
+        assert save(2, [{"id": "D"}]) == 4
 
 
 def test_stitch_tie_order_is_codepoint_by_node_key(env):
@@ -425,7 +483,7 @@ def test_import_start_allows_multi_decade_range_for_local_hcc(env):
     assert "25 years" in too_long.json()["detail"]
 
 
-@pytest.mark.parametrize("source", ["dukascopy", "local_hcc", "yahoo"])
+@pytest.mark.parametrize("source", ["dukascopy", "local_hcc"])
 def test_import_start_passes_source_through(env, source):
     client, _, stub = env
     r = client.post(
@@ -437,14 +495,15 @@ def test_import_start_passes_source_through(env, source):
     assert stub.calls[-1] == ("EURUSD", "2024-01-01", "2024-01-05", source, "http://p:1")
 
 
-def test_import_start_defaults_to_dukascopy_and_rejects_unknown_source(env):
+@pytest.mark.parametrize("bad_source", ["bogus", "yahoo"])
+def test_import_start_defaults_to_dukascopy_and_rejects_unknown_or_yahoo_source(env, bad_source):
     client, _, stub = env
     client.post("/api/backtest/import/start",
                 json={"symbol": "EURUSD", "start_date": "2024-01-01", "end_date": "2024-01-02"})
     assert stub.calls[-1][3] == "dukascopy"
     r = client.post("/api/backtest/import/start",
                     json={"symbol": "EURUSD", "start_date": "2024-01-01", "end_date": "2024-01-02",
-                          "source": "bogus"})
+                          "source": bad_source})
     assert r.status_code == 400
 
 
@@ -452,3 +511,295 @@ def test_import_status_and_cancel(env):
     client, _, _ = env
     assert client.get("/api/backtest/import/status").json() == {"running": False}
     assert client.post("/api/backtest/import/cancel").json() == {"cancelled": False}
+
+
+def test_list_runs_excludes_heavy_carry_while_preserving_resume_get_and_cleanup(env):
+    client, _, _ = env
+    client.post(
+        "/api/backtest/runs/start",
+        json={
+            "id": "carry_r1",
+            "symbol": "EURUSD",
+            "from_ms": 0,
+            "to_ms": 2000,
+            "step_sec": 60,
+            "spread_pips": 0.8,
+            "htf_alignment": "ny_close",
+            "chunk_days": 14,
+            "chunks_total": 2,
+            "meta": {"settings": {"enabled": True}},
+        },
+    )
+    client.post(
+        "/api/backtest/runs/carry_r1/chunks",
+        json={
+            "chunk_idx": 0,
+            "from_ms": 0,
+            "to_ms": 1000,
+            "trades": [{"nodeKey": "K1", "entryTimeMs": 100, "isOpen": False}],
+            "meta_patch": {
+                "htfCarry": {"1h": [{"timestamp": 0}]},
+                "nodeCarry": {"timelines": [{"key": "K1"}], "spentNodeKeys": ["K1"]},
+                "stats": {"steps": 42},
+            },
+        },
+    )
+
+    # list_runs stays lightweight and never transfers giant htfCarry/nodeCarry blobs
+    listing = client.get("/api/backtest/runs", params={"symbol": "EURUSD"}).json()
+    assert len(listing) == 1
+    assert "htfCarry" not in listing[0]["meta"]
+    assert "nodeCarry" not in listing[0]["meta"]
+    assert listing[0]["meta"]["stats"] == {"steps": 42}
+
+    # Dashboard viewing a run (`include_carry=false`) skips carry too
+    slim_run = client.get("/api/backtest/runs/carry_r1", params={"include_carry": False}).json()
+    assert "htfCarry" not in slim_run["meta"]
+    assert "nodeCarry" not in slim_run["meta"]
+    assert len(slim_run["trades"]) == 1
+
+    # Resume fetch (default `include_carry=true`) still receives full carry
+    full_run = client.get("/api/backtest/runs/carry_r1").json()
+    assert full_run["meta"]["htfCarry"] == {"1h": [{"timestamp": 0}]}
+    assert full_run["meta"]["nodeCarry"] == {"timelines": [{"key": "K1"}], "spentNodeKeys": ["K1"]}
+
+    # Finalizing clears stored carry since completed runs never resume
+    fin = client.post("/api/backtest/runs/carry_r1/finalize", json={"early_finalize": False})
+    assert fin.status_code == 200
+    after_fin = client.get("/api/backtest/runs/carry_r1").json()
+    assert "htfCarry" not in after_fin["meta"]
+    assert "nodeCarry" not in after_fin["meta"]
+
+
+def test_init_migrates_legacy_inline_carry_out_of_meta_json(tmp_path, monkeypatch):
+    import sqlite3, json, gzip
+    db_path = str(tmp_path / "legacy.sqlite")
+    monkeypatch.setattr(flagpro_service, "SQLITE_PATH", db_path)
+    flagpro_service.init_flagpro_sqlite()
+
+    conn = sqlite3.connect(db_path)
+    empty_blob = gzip.compress(b"[]")
+    conn.execute(
+        """
+        INSERT INTO flagpro_backtest_runs
+        (id, symbol, from_ms, to_ms, step_sec, spread_pips, htf_alignment,
+         trades_count, created_at_ms, meta_json, trades_gz, status)
+        VALUES (?, ?, 0, 1000, 60, 0.8, 'ny_close', 0, 1, ?, ?, ?)
+        """,
+        (
+            "legacy_paused",
+            "EURUSD",
+            json.dumps({"htfCarry": {"1h": [1]}, "nodeCarry": {"timelines": [2]}, "stats": {"n": 1}}),
+            empty_blob,
+            "paused",
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO flagpro_backtest_runs
+        (id, symbol, from_ms, to_ms, step_sec, spread_pips, htf_alignment,
+         trades_count, created_at_ms, meta_json, trades_gz, status)
+        VALUES (?, ?, 0, 1000, 60, 0.8, 'ny_close', 0, 2, ?, ?, ?)
+        """,
+        (
+            "legacy_done",
+            "XAUUSD",
+            json.dumps({"htfCarry": {"1h": [9]}, "stats": {"n": 2}}),
+            empty_blob,
+            "completed",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    flagpro_service.init_flagpro_sqlite()
+
+    runs = flagpro_service.list_backtest_runs()
+    by_id = {r["id"]: r for r in runs}
+    assert "htfCarry" not in by_id["legacy_paused"]["meta"]
+    assert "nodeCarry" not in by_id["legacy_paused"]["meta"]
+    assert by_id["legacy_paused"]["meta"]["stats"] == {"n": 1}
+    assert "htfCarry" not in by_id["legacy_done"]["meta"]
+
+    paused_full = flagpro_service.get_backtest_run("legacy_paused")
+    assert paused_full["meta"]["htfCarry"] == {"1h": [1]}
+    assert paused_full["meta"]["nodeCarry"] == {"timelines": [2]}
+
+    done_full = flagpro_service.get_backtest_run("legacy_done")
+    assert "htfCarry" not in done_full["meta"]
+
+
+def test_presets_crud_and_name_lookup(env):
+    client, _, _ = env
+
+    assert client.get("/api/backtest/presets").json() == []
+    assert client.get("/api/backtest/presets/missing").status_code == 404
+
+    r = client.post(
+        "/api/backtest/presets",
+        json={
+            "name": "  طلا ۵ دقیقه  ",
+            "description": "بدون ۱ دقیقه",
+            "symbol": "xauusd",
+            "step_sec": 300,
+            "spread_pips": 0.9,
+            "htf_alignment": "ny_close",
+            "config": {"settings": {"entryTimeframe": "5m"}, "btTfConfig": {"stepSec": 300}},
+        },
+    )
+    assert r.status_code == 200
+    saved = r.json()
+    assert saved["id"].startswith("preset_")
+    assert saved["name"] == "طلا ۵ دقیقه"
+    assert saved["symbol"] == "XAUUSD"
+    assert saved["step_sec"] == 300
+    assert saved["spread_pips"] == pytest.approx(0.9)
+    assert saved["htf_alignment"] == "ny_close"
+    assert saved["config"]["settings"]["entryTimeframe"] == "5m"
+
+    # Lookup by id and by name
+    assert client.get(f"/api/backtest/presets/{saved['id']}").json()["name"] == "طلا ۵ دقیقه"
+    assert client.get("/api/backtest/presets/طلا ۵ دقیقه").json()["id"] == saved["id"]
+
+    # Re-saving without id under the same name updates instead of duplicating
+    r2 = client.post(
+        "/api/backtest/presets",
+        json={
+            "name": "طلا ۵ دقیقه",
+            "symbol": "EURUSD",
+            "step_sec": 60,
+            "spread_pips": 0.5,
+            "htf_alignment": "epoch",
+            "config": {"settings": {"entryTimeframe": "1m"}},
+        },
+    )
+    assert r2.status_code == 200
+    updated = r2.json()
+    assert updated["id"] == saved["id"]
+    assert updated["symbol"] == "EURUSD"
+    assert updated["step_sec"] == 60
+    assert len(client.get("/api/backtest/presets").json()) == 1
+
+    # Duplicate name on a distinct id fails cleanly
+    r3 = client.post(
+        "/api/backtest/presets",
+        json={
+            "id": "preset_other",
+            "name": "طلا ۵ دقیقه",
+            "step_sec": 60,
+            "spread_pips": 0.8,
+            "htf_alignment": "ny_close",
+            "config": {},
+        },
+    )
+    assert r3.status_code == 400
+
+    # Delete by name
+    d = client.delete("/api/backtest/presets/طلا ۵ دقیقه")
+    assert d.status_code == 200 and d.json() == {"deleted": True}
+    assert client.get("/api/backtest/presets").json() == []
+    assert client.delete("/api/backtest/presets/طلا ۵ دقیقه").json() == {"deleted": False}
+
+
+def test_presets_validation(env):
+    client, _, _ = env
+    assert client.post("/api/backtest/presets", json={"name": "   "}).status_code == 400
+    assert (
+        client.post("/api/backtest/presets", json={"name": "x", "step_sec": 120}).status_code == 400
+    )
+    assert (
+        client.post("/api/backtest/presets", json={"name": "x", "spread_pips": -1}).status_code == 400
+    )
+    assert (
+        client.post("/api/backtest/presets", json={"name": "x", "htf_alignment": "bad"}).status_code
+        == 400
+    )
+
+
+def test_get_run_include_trades_false_and_bloated_carry_compaction(env):
+    import sqlite3, gzip, json
+    client, _, _ = env
+
+    as_of_ms = 1_755_648_000_000
+    day_ms = 86_400_000
+
+    client.post(
+        "/api/backtest/runs/start",
+        json={
+            "id": "carry_bloat",
+            "symbol": "EURUSD",
+            "from_ms": as_of_ms - 30 * day_ms,
+            "to_ms": as_of_ms + 30 * day_ms,
+            "step_sec": 60,
+            "spread_pips": 0.8,
+            "htf_alignment": "ny_close",
+            "chunk_days": 14,
+            "chunks_total": 4,
+            "meta": {"settings": {"enabled": True}, "engineVersion": 2, "chunkDays": 14},
+        },
+    )
+    client.post(
+        "/api/backtest/runs/carry_bloat/chunks",
+        json={
+            "chunk_idx": 0,
+            "from_ms": as_of_ms - 30 * day_ms,
+            "to_ms": as_of_ms,
+            "trades": [{"nodeKey": "K_trade", "entryTimeMs": as_of_ms - 1000, "isOpen": False}],
+            "meta_patch": {"htfCarry": {"1h": [{"timestamp": 0}]}},
+        },
+    )
+
+    # Inject a realistic bloated nodeCarry (>5000 timelines with stale closed 1m nodes + open node + swap ancestor)
+    open_tl = {
+        "key": "5m|open_1",
+        "tf": "5m",
+        "intervals": [
+            {"fromMs": as_of_ms - 5 * day_ms, "toMs": as_of_ms - 4 * day_ms, "isBuy": True, "box": {"id": "b_open"}},
+            {"fromMs": as_of_ms - 4 * day_ms, "toMs": as_of_ms - 3 * day_ms, "isBuy": True, "box": {"id": "b_open"}},
+            {"fromMs": as_of_ms - 3 * day_ms, "toMs": None, "isBuy": True, "box": {"id": "b_open", "swapParentBoxId": "b_anc"}},
+        ],
+    }
+    anc_tl = {
+        "key": "5m|anc_1",
+        "tf": "5m",
+        "intervals": [
+            {"fromMs": as_of_ms - 20 * day_ms, "toMs": as_of_ms - 10 * day_ms, "isBuy": False, "box": {"id": "b_anc"}},
+        ],
+    }
+    stale_tls = [
+        {
+            "key": f"1m|stale_{i}",
+            "tf": "1m",
+            "intervals": [
+                {"fromMs": as_of_ms - 15 * day_ms, "toMs": as_of_ms - 10 * day_ms, "isBuy": True, "box": {"id": f"bs_{i}"}}
+            ],
+        }
+        for i in range(5100)
+    ]
+    bloated_carry = {
+        "htfCarry": {"1h": [{"timestamp": 0}]},
+        "nodeCarry": {"timelines": [open_tl, anc_tl, *stale_tls], "spentNodeKeys": ["K_trade"]},
+    }
+    conn = sqlite3.connect(flagpro_service.SQLITE_PATH)
+    conn.execute(
+        "INSERT OR REPLACE INTO flagpro_backtest_carry (run_id, carry_gz) VALUES (?, ?)",
+        ("carry_bloat", gzip.compress(json.dumps(bloated_carry).encode("utf-8"))),
+    )
+    conn.commit()
+    conn.close()
+
+    res = client.get(
+        "/api/backtest/runs/carry_bloat",
+        params={"include_carry": True, "include_trades": False},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["trades"] == []
+    assert body["meta"]["htfCarry"] == {"1h": [{"timestamp": 0}]}
+    kept_tls = body["meta"]["nodeCarry"]["timelines"]
+    kept_keys = {t["key"] for t in kept_tls}
+    assert kept_keys == {"5m|open_1", "5m|anc_1"}
+    compacted_open = next(t for t in kept_tls if t["key"] == "5m|open_1")
+    assert len(compacted_open["intervals"]) == 2
+    assert compacted_open["intervals"][0]["fromMs"] == as_of_ms - 5 * day_ms
+    assert compacted_open["intervals"][-1]["toMs"] is None

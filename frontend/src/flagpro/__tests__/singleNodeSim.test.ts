@@ -506,7 +506,7 @@ describe('singleNodeSim shared trade logic', () => {
     expect(fullRes.outcome.isClosed).toBe(true);
     expect(fullRes.outcome.standardR).toBe(10);
     expect(fullRes.outcome.scaleOutHitTP).toBe(6);
-    expect(fullRes.outcome.scaleOutAvgR).toBe(3.4);
+    expect(fullRes.outcome.scaleOutAvgR).toBe(4.33);
     expect(fullRes.outcome.outcomeLabel).toBe('Win_1:10');
     expect(fullRes.outcome.mfeR).toBe(11);
     expect(fullRes.tpTimes[4]).toBe(baseTs + step);
@@ -537,7 +537,7 @@ describe('singleNodeSim shared trade logic', () => {
     expect(trailRes.outcome.isClosed).toBe(false); // fixed SL (2005) not hit and TP6 (2060) not hit
     expect(trailRes.outcome.scaleOutHitTP).toBe(5);
     expect(trailRes.outcome.scaleOutClosed).toBe(true);
-    expect(trailRes.outcome.scaleOutAvgR).toBe(2.8);
+    expect(trailRes.outcome.scaleOutAvgR).toBe(3.33);
     expect(trailRes.outcome.scaleOutExitTimeMs).toBe(baseTs + step); // E-06: pierced trailing stop on the TP5 candle itself
     expect(trailRes.outcome.mfeR).toBe(6.4);
 
@@ -564,7 +564,7 @@ describe('singleNodeSim shared trade logic', () => {
     expect(marubozuRes.outcome.scaleOutHitTP).toBe(2);
     expect(marubozuRes.outcome.scaleOutClosed).toBe(true);
     expect(marubozuRes.outcome.scaleOutExitTimeMs).toBe(baseTs + step);
-    expect(marubozuRes.outcome.scaleOutAvgR).toBe(1.25); // 0.25x1R + 0.25x2R + 0.5x trail(1R)
+    expect(marubozuRes.outcome.scaleOutAvgR).toBe(1.17); // (1 + 2 + 4*1) / 6 (equal 1/6 tranches)
   });
 
   describe('S-06: fixed track maeR is 1 whenever the stop is hit', () => {

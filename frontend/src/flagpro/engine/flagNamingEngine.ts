@@ -14,6 +14,11 @@ import {
 } from '../types';
 import { buildNodeIdentity, formatNodeName, resolveTradeDirection } from './nodeIdentity';
 import { findBarIndexMs } from './pivotTimeMapper';
+import {
+  CandleRangeIndex,
+  CandleRangeIndexCache,
+  getOrBuildRangeIndex,
+} from './candleRangeIndex';
 
 /**
  * Evaluates whether a box passes its timeframe's granular `visibleRoles` checkboxes
@@ -68,9 +73,36 @@ export function resolveAnchorTimeframes(
  * - `'auto_htf'`: uses checked `useAsIndepPivot` higher timeframes (`srcTf > tf`), falling back to `'self'` if none active
  * - Explicit `FlagProTimeframe` (e.g. `'1h'` or `'4h'`): uses strictly that timeframe's Independent Pivots!
  */
+interface PreBucketedIps {
+  byTf: Record<FlagProTimeframe, IndependentPivotItem[]>;
+  lockedByTf: Record<FlagProTimeframe, IndependentPivotItem[]>;
+  sortedAll: IndependentPivotItem[];
+}
+
+function buildPreBucketedIps(indepPivots: IndependentPivotItem[]): PreBucketedIps {
+  const sortedAll = [...indepPivots].sort((a, b) => a.timestampMs - b.timestampMs);
+  const byTf: Record<FlagProTimeframe, IndependentPivotItem[]> = {
+    '1W': [], '1D': [], '4h': [], '1h': [], '15m': [], '5m': [], '1m': [],
+  };
+  const lockedByTf: Record<FlagProTimeframe, IndependentPivotItem[]> = {
+    '1W': [], '1D': [], '4h': [], '1h': [], '15m': [], '5m': [], '1m': [],
+  };
+  for (let i = 0; i < sortedAll.length; i++) {
+    const ip = sortedAll[i];
+    const src = ip.sourceTfs;
+    if (ip.hasIP) {
+      for (let s = 0; s < src.length; s++) byTf[src[s]].push(ip);
+    }
+    if (ip.fromBoxEdgeLock) {
+      for (let s = 0; s < src.length; s++) lockedByTf[src[s]].push(ip);
+    }
+  }
+  return { byTf, lockedByTf, sortedAll };
+}
+
 function resolveAnchorIpsForTimeframe(
   tf: FlagProTimeframe,
-  indepPivots: IndependentPivotItem[],
+  bucketed: PreBucketedIps,
   settings: FlagProSettings
 ): {
   ips: IndependentPivotItem[];
@@ -82,11 +114,8 @@ function resolveAnchorIpsForTimeframe(
   const mode = tfCfg?.originIpSource ?? 'auto_htf';
 
   if (mode === 'self') {
-    const selfIps = indepPivots
-      .filter((ip) => ip.hasIP && ip.sourceTfs.includes(tf))
-      .sort((a, b) => a.timestampMs - b.timestampMs);
     return {
-      ips: selfIps,
+      ips: bucketed.byTf[tf],
       usingCrossTf: false,
       sourceLabel: FLAGPRO_TF_LABELS[tf],
       anchorTfs: [tf],
@@ -95,11 +124,8 @@ function resolveAnchorIpsForTimeframe(
 
   if (mode !== 'auto_htf') {
     const explicitTf = mode as FlagProTimeframe;
-    const explicitIps = indepPivots
-      .filter((ip) => ip.hasIP && ip.sourceTfs.includes(explicitTf))
-      .sort((a, b) => a.timestampMs - b.timestampMs);
     return {
-      ips: explicitIps,
+      ips: bucketed.byTf[explicitTf],
       usingCrossTf: explicitTf !== tf,
       sourceLabel: FLAGPRO_TF_LABELS[explicitTf],
       anchorTfs: [explicitTf],
@@ -109,15 +135,47 @@ function resolveAnchorIpsForTimeframe(
   // 'auto_htf': find checked `useAsIndepPivot` strictly higher timeframes
   const checkedHtfList = resolveAnchorTimeframes(tf, settings);
 
-  if (checkedHtfList.length > 0) {
-    const htfIps = indepPivots
-      .filter(
-        (ip) =>
-          ip.fromBoxEdgeLock &&
-          ip.sourceTfs.some((sTf) => checkedHtfList.includes(sTf))
-      )
-      .sort((a, b) => a.timestampMs - b.timestampMs);
-
+  if (checkedHtfList.length === 1) {
+    const single = bucketed.lockedByTf[checkedHtfList[0]];
+    if (single.length > 0) {
+      return {
+        ips: single,
+        usingCrossTf: true,
+        sourceLabel: FLAGPRO_TF_LABELS[checkedHtfList[0]],
+        anchorTfs: checkedHtfList,
+      };
+    }
+  } else if (checkedHtfList.length > 1) {
+    let m0 = false, m1 = false, m2 = false, m3 = false, m4 = false, m5 = false, m6 = false;
+    for (let i = 0; i < checkedHtfList.length; i++) {
+      const t = checkedHtfList[i];
+      if (t === '1W') m0 = true;
+      else if (t === '1D') m1 = true;
+      else if (t === '4h') m2 = true;
+      else if (t === '1h') m3 = true;
+      else if (t === '15m') m4 = true;
+      else if (t === '5m') m5 = true;
+      else if (t === '1m') m6 = true;
+    }
+    const htfIps: IndependentPivotItem[] = [];
+    const all = bucketed.sortedAll;
+    for (let i = 0; i < all.length; i++) {
+      const ip = all[i];
+      if (!ip.fromBoxEdgeLock) continue;
+      const src = ip.sourceTfs;
+      let hit = false;
+      for (let s = 0; s < src.length; s++) {
+        const t = src[s];
+        if (
+          (t === '1W' && m0) || (t === '1D' && m1) || (t === '4h' && m2) ||
+          (t === '1h' && m3) || (t === '15m' && m4) || (t === '5m' && m5) || (t === '1m' && m6)
+        ) {
+          hit = true;
+          break;
+        }
+      }
+      if (hit) htfIps.push(ip);
+    }
     if (htfIps.length > 0) {
       const label = checkedHtfList.map((t) => FLAGPRO_TF_LABELS[t]).join(',');
       return {
@@ -129,17 +187,40 @@ function resolveAnchorIpsForTimeframe(
     }
   }
 
-  // Fallback to same-TF Independent Pivots when no higher TF lock is active
-  const fallbackIps = indepPivots
-    .filter((ip) => ip.hasIP && ip.sourceTfs.includes(tf))
-    .sort((a, b) => a.timestampMs - b.timestampMs);
-
   return {
-    ips: fallbackIps,
+    ips: bucketed.byTf[tf],
     usingCrossTf: false,
     sourceLabel: FLAGPRO_TF_LABELS[tf],
     anchorTfs: [tf],
   };
+}
+
+interface IndexedBoxCand {
+  box: FlagBoxItem;
+  startMs: number;
+  origIdx: number;
+}
+
+function lowerBoundCandStart(cands: IndexedBoxCand[], minStartMs: number): number {
+  let lo = 0;
+  let hi = cands.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cands[mid].startMs < minStartMs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBoundCandStart(cands: IndexedBoxCand[], ltTimeMs: number): number {
+  let lo = 0;
+  let hi = cands.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cands[mid].startMs < ltTimeMs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /**
@@ -154,13 +235,25 @@ export function processOriginAndLSBoxes(params: {
   const { boxes, indepPivots, settings } = params;
   if (boxes.length === 0 || indepPivots.length === 0) return;
 
+  const bucketedIps = buildPreBucketedIps(indepPivots);
+
+  const boxesByTf = new Map<FlagProTimeframe, FlagBoxItem[]>();
+  for (const b of boxes) {
+    let arr = boxesByTf.get(b.tf);
+    if (!arr) {
+      arr = [];
+      boxesByTf.set(b.tf, arr);
+    }
+    arr.push(b);
+  }
+
   for (const tf of TF_TOP_DOWN_ORDER) {
-    const tfBoxes = boxes.filter((b) => b.tf === tf);
-    if (tfBoxes.length === 0) continue;
+    const tfBoxes = boxesByTf.get(tf);
+    if (!tfBoxes || tfBoxes.length === 0) continue;
 
     const { ips, usingCrossTf, anchorTfs } = resolveAnchorIpsForTimeframe(
       tf,
-      indepPivots,
+      bucketedIps,
       settings
     );
     if (ips.length === 0) continue;
@@ -175,9 +268,61 @@ export function processOriginAndLSBoxes(params: {
         b.lsAnchorIpPrice = undefined;
         b.targetIPTimeMs = 0;
         b.targetIPIsHigh = false;
-        b.rsTags = b.rsTags.filter((t) => t !== 'LS');
+        if (b.rsTags.length > 0) {
+          const lsIdx = b.rsTags.indexOf('LS');
+          if (lsIdx >= 0) b.rsTags.splice(lsIdx, 1);
+        }
       }
     }
+
+    const bullCands: IndexedBoxCand[] = [];
+    const bearCands: IndexedBoxCand[] = [];
+    let bullSorted = true;
+    let bearSorted = true;
+    for (let i = 0; i < tfBoxes.length; i++) {
+      const cand = tfBoxes[i];
+      const item: IndexedBoxCand = {
+        box: cand,
+        startMs: cand.shapeStartMs ?? cand.t1Ms,
+        origIdx: i,
+      };
+      if (cand.isBullish) {
+        if (bullCands.length > 0 && item.startMs < bullCands[bullCands.length - 1].startMs) {
+          bullSorted = false;
+        }
+        bullCands.push(item);
+      } else {
+        if (bearCands.length > 0 && item.startMs < bearCands[bearCands.length - 1].startMs) {
+          bearSorted = false;
+        }
+        bearCands.push(item);
+      }
+    }
+    const cmpCand = (a: IndexedBoxCand, b: IndexedBoxCand) =>
+      a.startMs - b.startMs || a.origIdx - b.origIdx;
+    if (!bullSorted) bullCands.sort(cmpCand);
+    if (!bearSorted) bearCands.sort(cmpCand);
+
+    let bullPreHi = 0;
+    let bearPreHi = 0;
+    let bullPostLo = 0;
+    let bearPostLo = 0;
+    const defaultOriginFallback = FLAGPRO_TF_LABELS[anchorTfs[0] || tf];
+    const computeIpOriginLabel = (ip: IndependentPivotItem): string => {
+      if (anchorTfs.length === 1) {
+        return ip.sourceTfs.includes(anchorTfs[0])
+          ? FLAGPRO_TF_LABELS[anchorTfs[0]]
+          : defaultOriginFallback;
+      }
+      let out = '';
+      for (let a = 0; a < anchorTfs.length; a++) {
+        const aTf = anchorTfs[a];
+        if (ip.sourceTfs.includes(aTf)) {
+          out = out ? `${out},${FLAGPRO_TF_LABELS[aTf]}` : FLAGPRO_TF_LABELS[aTf];
+        }
+      }
+      return out || defaultOriginFallback;
+    };
 
     for (let k = 0; k < ips.length; k++) {
       const ip = ips[k];
@@ -185,33 +330,32 @@ export function processOriginAndLSBoxes(params: {
       const prevPivotTimeMs = k > 0 ? ips[k - 1].timestampMs : 0;
       const nextPivotTimeMs = k < ips.length - 1 ? ips[k + 1].timestampMs : 0;
       const isHigh = ip.isHigh;
-
-      const matchedAnchorLabels = anchorTfs
-        .filter((aTf) => ip.sourceTfs.includes(aTf))
-        .map((aTf) => FLAGPRO_TF_LABELS[aTf]);
-      const ipOriginLabel =
-        matchedAnchorLabels.length > 0
-          ? matchedAnchorLabels.join(',')
-          : FLAGPRO_TF_LABELS[anchorTfs[0] || tf];
+      let cachedIpOriginLabel: string | null = null;
 
       // A) Cross-TF Pre-IP (`LS`) pairing: last matching-direction launch box before `ip`
       if (usingCrossTf && settings.enableLS) {
+        const matchCands = isHigh ? bullCands : bearCands;
+        let hi = isHigh ? bullPreHi : bearPreHi;
+        while (hi < matchCands.length && matchCands[hi].startMs < pivotTimeMs) hi++;
+        if (isHigh) bullPreHi = hi;
+        else bearPreHi = hi;
+
         let lastPreBox: FlagBoxItem | null = null;
-        let maxPreTime = -1;
-        for (const cand of tfBoxes) {
-          if (cand.isBullish !== isHigh) continue;
-          const candStartMs = cand.shapeStartMs ?? cand.t1Ms;
-          if (candStartMs >= pivotTimeMs) continue;
-          if (prevPivotTimeMs > 0 && candStartMs <= prevPivotTimeMs) continue;
-          if (candStartMs > maxPreTime) {
-            maxPreTime = candStartMs;
-            lastPreBox = cand;
+        if (hi > 0) {
+          let idx = hi - 1;
+          const bestStart = matchCands[idx].startMs;
+          if (bestStart > -1 && !(prevPivotTimeMs > 0 && bestStart <= prevPivotTimeMs)) {
+            while (idx > 0 && matchCands[idx - 1].startMs === bestStart) {
+              idx--;
+            }
+            lastPreBox = matchCands[idx].box;
           }
         }
         if (lastPreBox && !lastPreBox.isPreIP) {
+          cachedIpOriginLabel ??= computeIpOriginLabel(ip);
           lastPreBox.isPreIP = true;
           lastPreBox.isLSBull = isHigh;
-          lastPreBox.lsSourceTfTag = ipOriginLabel;
+          lastPreBox.lsSourceTfTag = cachedIpOriginLabel;
           lastPreBox.lsAnchorIpPrice = ip.price;
           lastPreBox.targetIPTimeMs = pivotTimeMs;
           lastPreBox.targetIPIsHigh = isHigh;
@@ -223,29 +367,29 @@ export function processOriginAndLSBoxes(params: {
 
       // B) Post-IP (`Origin` / `OInner`) pairing: first opposite-break box after `ip`
       if (settings.enableOInner) {
+        const oppCands = isHigh ? bearCands : bullCands;
+        const minStart = pivotTimeMs - 60_000;
+        let lo = isHigh ? bearPostLo : bullPostLo;
+        while (lo < oppCands.length && oppCands[lo].startMs < minStart) lo++;
+        if (isHigh) bearPostLo = lo;
+        else bullPostLo = lo;
+
         let firstPostBox: FlagBoxItem | null = null;
-        let minPostTime = Number.POSITIVE_INFINITY;
-
-        for (const cand of tfBoxes) {
-          // High IP pairs with Bearish box (!isBullish); Low IP pairs with Bullish box (isBullish)
-          if (isHigh && cand.isBullish) continue;
-          if (!isHigh && !cand.isBullish) continue;
-          if (cand.isOInner) continue;
-          const candStartMs = cand.shapeStartMs ?? cand.t1Ms;
-          if (candStartMs < pivotTimeMs - 60_000) continue;
-          if (nextPivotTimeMs > 0 && candStartMs >= nextPivotTimeMs) continue;
-
-          if (candStartMs < minPostTime) {
-            minPostTime = candStartMs;
-            firstPostBox = cand;
-          }
+        for (let j = lo; j < oppCands.length; j++) {
+          const item = oppCands[j];
+          if (nextPivotTimeMs > 0 && item.startMs >= nextPivotTimeMs) break;
+          if (item.box.isOInner) continue;
+          firstPostBox = item.box;
+          break;
         }
 
         if (firstPostBox) {
           firstPostBox.isOInner = true;
           firstPostBox.isOInnerBull = !isHigh;
           firstPostBox.isBullish = !isHigh;
-          firstPostBox.originSourceTfTag = usingCrossTf ? ipOriginLabel : '';
+          firstPostBox.originSourceTfTag = usingCrossTf
+            ? (cachedIpOriginLabel ?? computeIpOriginLabel(ip))
+            : '';
           firstPostBox.originAnchorIpPrice = ip.price;
           firstPostBox.originAnchorIpTimeMs = pivotTimeMs;
           firstPostBox.originAnchorIpIsHigh = isHigh;
@@ -259,6 +403,66 @@ export function processOriginAndLSBoxes(params: {
   }
 }
 
+// Preserve detector order for ties. A block can be skipped only when none
+// of its boxes can cover the break or be the first subsequent shape.
+const RS_BLOCK = 16;
+function indexRsPool(boxes: FlagBoxItem[]) {
+  const blocks = [];
+  for (let i = 0; i < boxes.length; i += RS_BLOCK) {
+    let minStart = Infinity, maxStart = -Infinity, maxEnd = -Infinity;
+    let minShape = Infinity, maxShape = -Infinity;
+    const end = Math.min(i + RS_BLOCK, boxes.length);
+    for (let j = i; j < end; j++) {
+      const b = boxes[j];
+      minStart = Math.min(minStart, b.t1Ms);
+      maxStart = Math.max(maxStart, b.t1Ms);
+      maxEnd = Math.max(maxEnd, b.t2Ms);
+      const shape = b.shapeStartMs ?? b.t1Ms;
+      minShape = Math.min(minShape, shape);
+      maxShape = Math.max(maxShape, shape);
+    }
+    blocks.push({ i, end, minStart, maxStart, maxEnd, minShape, maxShape });
+  }
+  return { boxes, blocks };
+}
+
+function findRsTarget(
+  pool: ReturnType<typeof indexRsPool>, tf: FlagProTimeframe,
+  minStart: number, time: number, price: number,
+): FlagBoxItem | null {
+  let overlap: FlagBoxItem | null = null;
+  for (const block of pool.blocks) {
+    if (block.maxStart < minStart || block.minStart > time || block.maxEnd < time) continue;
+    for (let i = block.i; i < block.end; i++) {
+      const b = pool.boxes[i];
+      if (b.t1Ms >= minStart && b.t1Ms <= time && time <= b.t2Ms && price >= b.bottom && price <= b.top) {
+        if (b.tf === tf) return b;
+        overlap ??= b;
+      }
+    }
+  }
+  if (overlap) return overlap;
+
+  let best: FlagBoxItem | null = null;
+  let sameTime = Infinity, anyTime = Infinity;
+  for (const block of pool.blocks) {
+    if (block.maxShape < time || block.minShape >= sameTime) continue;
+    for (let i = block.i; i < block.end; i++) {
+      const b = pool.boxes[i];
+      const shape = b.shapeStartMs ?? b.t1Ms;
+      if (shape < time) continue;
+      if (b.tf === tf && shape < sameTime) {
+        best = b;
+        sameTime = shape;
+      } else if (sameTime === Infinity && shape < anyTime) {
+        best = b;
+        anyTime = shape;
+      }
+    }
+  }
+  return best;
+}
+
 /**
  * 2. Processes RS Breakout Lines from Pre-IP (`LS`) Launch Boxes & tags `RS` boxes.
  */
@@ -267,10 +471,28 @@ export function processRSLinesAndTags(params: {
   chartCandles: Candle[];
   mtfCandles: MtfCandleMap;
   settings: FlagProSettings;
+  rangeCache?: CandleRangeIndexCache;
+  skipOriginLines?: boolean;
 }): RSOriginLineItem[] {
-  const { boxes, chartCandles, mtfCandles, settings } = params;
+  const { boxes, chartCandles, mtfCandles, settings, rangeCache, skipOriginLines = false } = params;
   const rsLines: RSOriginLineItem[] = [];
+  if (!settings.enableRS && (!settings.enableOriginLines || skipOriginLines)) {
+    return rsLines;
+  }
+  const localCache: CandleRangeIndexCache =
+    rangeCache ?? new Map<Candle[], CandleRangeIndex>();
 
+  const bullBoxes: FlagBoxItem[] = [];
+  const bearBoxes: FlagBoxItem[] = [];
+  if (settings.enableRS) {
+    for (let i = 0; i < boxes.length; i++) {
+      if (boxes[i].isBullish) bullBoxes.push(boxes[i]);
+      else bearBoxes.push(boxes[i]);
+    }
+  }
+
+  const bulls = indexRsPool(bullBoxes);
+  const bears = indexRsPool(bearBoxes);
   for (let b = 0; b < boxes.length; b++) {
     const box = boxes[b];
     if (!box.isPreIP || box.targetIPTimeMs <= 0) continue;
@@ -296,30 +518,19 @@ export function processRSLinesAndTags(params: {
     let searchStart = findBarIndexMs(refCandles, startTimeMs);
     if (searchStart < 0) searchStart = 0;
 
-    let breakIdx = refCandles.length - 1;
-    let didBreak = false;
-    for (let k = searchStart + 1; k < refCandles.length; k++) {
-      if (targetIsHigh) {
-        if (refCandles[k].low < linePrice) {
-          breakIdx = k;
-          didBreak = true;
-          break;
-        }
-      } else {
-        if (refCandles[k].high > linePrice) {
-          breakIdx = k;
-          didBreak = true;
-          break;
-        }
-      }
-    }
+    const rIdx = getOrBuildRangeIndex(refCandles, localCache);
+    const hitK = targetIsHigh
+      ? rIdx.findFirstBelowLow(searchStart + 1, refCandles.length, linePrice)
+      : rIdx.findFirstAboveHigh(searchStart + 1, refCandles.length, linePrice);
+    const didBreak = hitK >= 0;
+    const breakIdx = didBreak ? hitK : refCandles.length - 1;
 
     let endTimeMs = refCandles[breakIdx].timestamp;
     if (endTimeMs <= startTimeMs) {
       endTimeMs = refCandles[refCandles.length - 1].timestamp;
     }
 
-    if (settings.enableOriginLines) {
+    if (!skipOriginLines && settings.enableOriginLines) {
       rsLines.push({
         id: `rs_${box.tfTag}_${startTimeMs}_${b}`,
         tf: box.tf,
@@ -337,49 +548,9 @@ export function processRSLinesAndTags(params: {
 
     if (settings.enableRS && didBreak && breakIdx <= refCandles.length - 1) {
       const wantRsBull = !targetIsHigh;
-      let matchedIdx = -1;
+      const target = findRsTarget(wantRsBull ? bulls : bears, box.tf, startTimeMs - 60_000, endTimeMs, linePrice);
 
-      const findOverlapIdx = (sameTfOnly: boolean) => {
-        for (let ob = 0; ob < boxes.length; ob++) {
-          const cand = boxes[ob];
-          if (sameTfOnly && cand.tf !== box.tf) continue;
-          if (cand.isBullish !== wantRsBull) continue;
-          if (cand.t1Ms >= startTimeMs - 60_000) {
-            if (endTimeMs >= cand.t1Ms && endTimeMs <= cand.t2Ms) {
-              if (linePrice >= cand.bottom && linePrice <= cand.top) {
-                return ob;
-              }
-            }
-          }
-        }
-        return -1;
-      };
-
-      matchedIdx = findOverlapIdx(true);
-      if (matchedIdx < 0) matchedIdx = findOverlapIdx(false);
-
-      if (matchedIdx < 0) {
-        const findNextIdx = (sameTfOnly: boolean) => {
-          let bestIdx = -1;
-          let minNextTime = Number.POSITIVE_INFINITY;
-          for (let ob = 0; ob < boxes.length; ob++) {
-            const cand = boxes[ob];
-            if (sameTfOnly && cand.tf !== box.tf) continue;
-            if (cand.isBullish !== wantRsBull) continue;
-            const candStartMs = cand.shapeStartMs ?? cand.t1Ms;
-            if (candStartMs >= endTimeMs && candStartMs < minNextTime) {
-              minNextTime = candStartMs;
-              bestIdx = ob;
-            }
-          }
-          return bestIdx;
-        };
-        matchedIdx = findNextIdx(true);
-        if (matchedIdx < 0) matchedIdx = findNextIdx(false);
-      }
-
-      if (matchedIdx >= 0) {
-        const target = boxes[matchedIdx];
+      if (target) {
         target.isBOFlag = true;
         target.isRSBull = wantRsBull;
         target.rsParentBoxId = box.id;
@@ -402,7 +573,51 @@ export function finalizeBoxLabelsAndStyles(
   boxes: FlagBoxItem[],
   settings: FlagProSettings
 ): void {
-  for (const box of boxes) {
+  const showRefTag = settings.showOriginSourceTag;
+  const isFullChain = settings.labelFormat === 'full_chain';
+
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
+    const hasDp = settings.enableDP && !!box.dpLinks && box.dpLinks.length > 0;
+    const hasMouth = !!box.mouthLinks && box.mouthLinks.length > 0;
+
+    // Fast path for plain Flag boxes (~65% of all boxes across timeframes)
+    if (
+      box.rsTags.length === 0 &&
+      !hasDp &&
+      !hasMouth &&
+      !box.isPreIP &&
+      !box.isOInner &&
+      !box.isBOFlag &&
+      !box.isSwap
+    ) {
+      const isBull = box.isBullish;
+      const baseRole = isBull ? 'Flag-BU' : 'Flag-BE';
+      const label = `${box.tfTag} ${isBull ? '▲' : '▼'} Flag`;
+      box.conciseRoleTag = baseRole;
+      box.fullChainRoleTag = baseRole;
+      box.identity = {
+        tf: box.tf,
+        tfTag: box.tfTag,
+        roles: [],
+        lsRefTfTag: '',
+        originRefTfTag: '',
+        dpRefTfTag: '',
+        mouthParentTfTag: '',
+        swapSourceRole: '',
+        swapGeneration: 0,
+        isBullish: isBull,
+      };
+      box.nodeTypeKey = label;
+      box.displayLabel = label;
+      box.drawColor = box.baseColor;
+      box.drawWidth = box.baseWidth;
+      box.drawStyle = box.baseStyle;
+      const roles = settings.timeframes[box.tf]?.visibleRoles;
+      box.passesRoleFilter = roles ? Boolean(roles.flag) : true;
+      continue;
+    }
+
     let drawColor = box.baseColor;
     let drawWidth = box.baseWidth;
     let drawStyle: FlagLineStyle = box.baseStyle;
@@ -410,7 +625,7 @@ export function finalizeBoxLabelsAndStyles(
     let shortRole = '';
 
     const originSrcSuffix =
-      settings.showOriginSourceTag && box.originSourceTfTag
+      showRefTag && box.originSourceTfTag
         ? `(${box.originSourceTfTag})`
         : '';
 
@@ -503,8 +718,6 @@ export function finalizeBoxLabelsAndStyles(
     }
 
     // DP and Mouth role tags + DP own colour unless Origin or Swap already styles the node
-    const hasDp = settings.enableDP && !!box.dpLinks && box.dpLinks.length > 0;
-    const hasMouth = !!box.mouthLinks && box.mouthLinks.length > 0;
     if (hasDp) {
       const dpDir = box.dpLinks![0].breakDir === 'up' ? '-BU' : '-BE';
       const dpRole = `DP${dpDir}`;
@@ -531,10 +744,12 @@ export function finalizeBoxLabelsAndStyles(
     const identity = buildNodeIdentity(box, settings, 0);
     box.identity = identity;
     box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
-    box.displayLabel = formatNodeName(identity, {
-      showRefTf: settings.showOriginSourceTag,
-      separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
-    });
+    box.displayLabel = showRefTag && !isFullChain
+      ? box.nodeTypeKey
+      : formatNodeName(identity, {
+          showRefTf: showRefTag,
+          separator: isFullChain ? ' > ' : '/',
+        });
     box.drawColor = drawColor;
     box.drawWidth = drawWidth;
     box.drawStyle = drawStyle;

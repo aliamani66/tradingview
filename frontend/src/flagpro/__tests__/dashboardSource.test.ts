@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { StoredRun } from '../backtest/backtestApi';
 import { BacktestTrade } from '../backtest/tradePass';
 import {
-  buildAntiSlFilterAudit,
   buildChainAnalytics,
   buildFourSlModeBattle,
   buildPatternKingsLeaderboard,
@@ -268,7 +267,6 @@ describe('dashboard dataSource conversion and backwards compatibility', () => {
     expect(() => buildPatternKingsLeaderboard(sim.evaluatedTrades)).not.toThrow();
     expect(() => buildFourSlModeBattle(snap.allEvaluatedTrades, MONEY_CFG)).not.toThrow();
     expect(() => buildScaleOutComparison(snap.allEvaluatedTrades, MONEY_CFG)).not.toThrow();
-    expect(() => buildAntiSlFilterAudit(snap.allEvaluatedTrades, MONEY_CFG)).not.toThrow();
     expect(() => buildPeriodBreakdowns(sim.evaluatedTrades)).not.toThrow();
     expect(() => buildChainAnalytics(sim.evaluatedTrades)).not.toThrow();
   });

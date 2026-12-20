@@ -22,7 +22,6 @@ import { DEFAULT_RISK_THRESHOLDS } from '../dashboard/riskClasses';
 import { formatJournalOutcomeText, resolveTradeDisplayTitle } from '../dashboard/DashboardMonitoringTabs';
 import { buildBacktestSettings } from '../backtest/runSettings';
 import {
-  AntiSlFilterId,
   buildPeriodBreakdowns,
   computePortfolioSimulation,
   computeWeeklyStats,
@@ -341,7 +340,7 @@ describe('dashboardBasketSync helpers', () => {
     expect(globalOver.rules?.[0].exitModel).toBe('fixed_4r');
   });
 
-  it('buildScenarioSettingsPatch skips backtest display overrides and round-trips minStopPips & enabledAntiSlFilters', () => {
+  it('buildScenarioSettingsPatch skips backtest display overrides and round-trips minStopPips', () => {
     const btSettings = buildBacktestSettings(DEFAULT_FLAGPRO_SETTINGS);
     const patch = buildScenarioSettingsPatch({
       activeSettings: btSettings,
@@ -351,15 +350,11 @@ describe('dashboardBasketSync helpers', () => {
       minStopPips: 2.2,
       sourceLabel: 'BT Scenario',
       isBacktestSnapshot: true,
-      enabledAntiSlFilters: new Set(['night', 'friction']),
     });
     expect(patch.smartDisplayMode).toBeUndefined();
     expect(patch.enableReactionRadar).toBeUndefined();
     expect(patch.timeframes).toBeUndefined();
     expect(patch.minStopPips).toBe(2.2);
-    expect(patch.filterNightHours).toBe(true);
-    expect(patch.filterLowRewardVsFriction).toBe(true);
-    expect(patch.filterPreLondonHunt).toBe(false);
 
     const sc: SavedDashboardScenario = {
       id: 'sc_filters',
@@ -371,7 +366,6 @@ describe('dashboardBasketSync helpers', () => {
     };
     const hydrated = extractDashboardBasketFromScenario(sc);
     expect(hydrated.minStopPips).toBe(2.2);
-    expect(Array.from(hydrated.enabledAntiSlFilters).sort()).toEqual(['friction', 'night']);
   });
 
   it('shouldAcceptSyncedSnapshot rejects foreign symbols once a symbol is selected', () => {
@@ -647,8 +641,6 @@ describe('dashboardBasketSync helpers', () => {
           grouping: 'exact',
         },
         onClearAnalyzerFilter: () => {},
-        enabledAntiSlFilters: new Set<AntiSlFilterId>(),
-        onClearAntiSlFilters: () => {},
         startingBalance: 200,
         onChangeStartingBalance: () => {},
         lotSize: 0.01,

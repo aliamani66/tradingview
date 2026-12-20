@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Clock, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { MARKET_SESSION_PRESETS, utcHourToIranLabel } from '../dashboard/backtestAnalyzer';
 import { EXIT_MODEL_SHORT_LABELS, NodeGroupingMode } from '../dashboard/nodeTypeTable';
-import { EXIT_STRATEGY_MODELS } from '../engine/exitModelEvaluator';
+import { EXIT_STRATEGY_MODELS, FIXED_EXIT_CONFIGS } from '../engine/exitModelEvaluator';
 import {
   ExitStrategyModel,
   FlagBoxItem,
@@ -445,6 +445,13 @@ export const ZoneLockRulesCard: React.FC<ZoneLockRulesCardProps> = ({
                     {EXIT_MODEL_SHORT_LABELS[m.model] ?? m.title}
                   </option>
                 ))}
+                <optgroup label="تارگت یکجا (Fixed R:R)">
+                  {(Object.keys(FIXED_EXIT_CONFIGS) as ExitStrategyModel[]).map((m) => (
+                    <option key={m} value={m}>
+                      {EXIT_MODEL_SHORT_LABELS[m] ?? m}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </div>
           </div>

@@ -35,14 +35,18 @@ Vitest hides `console.log`; write values to a file or assert on them.
 |---|---|
 | Data shapes (`FlagBoxItem`, `SimulatedTradeSetup`, `SingleSlModeOutcome`, settings) | `types.ts` |
 | Chart pipeline: zigzag -> pivots -> boxes -> roles/names -> trades | `engine/pipeline.ts`, `zigzagEngine.ts`, `independentPivots.ts`, `boxDetector.ts`, `boxExtension.ts`, `flagNamingEngine.ts`, `nodeIdentity.ts`, `chainEngine.ts`, `mouthEngine.ts`, `edgeBreakEngine.ts`, `reactionEngine.ts` |
-| Trade simulation of one node (departure, entry, 3 exit tracks, MAE/MFE) | `engine/singleNodeSim.ts` (`simulateSlTrack`, `simulateSingleNodeTrade`) |
+| Trade simulation of one node (departure, entry, 3 exit tracks, MAE/MFE) | `engine/singleNodeSim.ts` (`simulateSlTrack`, `simulateSingleNodeTrade`), exit models in `engine/exitModelEvaluator.ts` (`EXIT_STRATEGY_MODELS`) |
+| Entry-moment context, motifs & pattern rules | `engine/entryContextEngine.ts`, `subChainMotifEngine.ts`, `patternRule.ts`, `patternFeatures.ts`, `patternEligibility.ts`, `patternRisk.ts` |
 | Stop-loss modes (4) and ATR | `engine/tradeStopLoss.ts` |
 | Live-chart trade list and filters | `engine/tradeSimulator.ts`, `tradeFilters.ts` |
 | Keeping entered trades across recomputes ("frozen" boxes) | `engine/tradeLedger.ts` |
-| Walk-forward backtest (1m steps, no look-ahead) | `backtest/runner.ts`, `asOfSlicer.ts`, `htfBuilder.ts`, `nodeTimeline.ts`, `tradePass.ts`, `backtest.worker.ts`, `backtestApi.ts` |
+| Walk-forward backtest (1m steps, no look-ahead) | `backtest/runner.ts`, `chunkedRunner.ts` (chunked + carry), `asOfSlicer.ts`, `htfBuilder.ts`, `nodeTimeline.ts`, `tradePass.ts`, `runSettings.ts`, `backtest.worker.ts`, `backtestApi.ts`, `headlessRunner.ts` (`npm run backtest:cli`) |
 | Dashboard numbers (R per exit model, money, KPIs, drawdown, equity curve) | `dashboard/analyticsEngine.ts` (`resolveEffectiveRForExitModel`, `computePortfolioSimulation`) |
 | Dashboard tables | `dashboard/nodeTypeTable.ts`, `mouthDpTable.ts`, `dataSource.ts` |
 | Smart analyzer / optimizer ("بررسی هوشمند") | `dashboard/backtestAnalyzer.ts` (`analyzeBacktestRun`, `extractTopStrategies`), UI in `BacktestAnalyzerView.tsx` |
+| Validation lab & truth scan (4-pillar checkup, CPCV, Monte Carlo, Regimes, 36-model truth audit, setup discovery) | `dashboard/validationLab.ts`, `monteCarloEngine.ts`, `regimeValidationEngine.ts`, `truthAuditEngine.ts`, `setupDiscoveryEngine.ts`, UI `DashboardValidationTab.tsx`, `DashboardTruthScanTab.tsx`, `ValidationHelpModal.tsx`, `NodeInspectorModal.tsx` |
+| Pattern Lab (`F-10` + `N-29..N-36`, discovery, 36-model plateau, transfer, SQLite checkpoints & CLI) | `dashboard/patternLab/` (`research.ts`, `PatternLabWorkspace.tsx`, `patternLabApi.ts`, `headlessPatternLab.ts` via `npm run patternlab:cli`), UI `DashboardPatternLabTab.tsx` |
+| Dashboard tabs (ids in `dashboardTypes.ts`, menu in `DashboardSidebar.tsx`) | `BacktestPanel.tsx` (`backtest`), `BacktestAnalyzerView.tsx` (`analyzer`), `DashboardValidationTab.tsx` (`validation`), `DashboardTruthScanTab.tsx` (`truth_scan`), `DashboardPatternLabTab.tsx` (`pattern_lab`), `DashboardEquityTab.tsx` (`equity`), `DashboardKingsTab.tsx` (`kings`), `DashboardReactionTab.tsx` + `reactionTable.ts` (`reaction`), `DashboardOptimizationTabs.tsx` (`scaleout` / `sl_battle` / `timeframes`), `DashboardMonitoringTabs.tsx` (`weekly` / `journal`) |
 | Dashboard shell, basket & filter wiring (`activeSetups`, `analyzerFilter`, scenarios) | `dashboard/FlagProDashboardApp.tsx`, `DashboardHeaderKpis.tsx`, `sync/flagProSyncBus.ts`, `store/useFlagProStore.ts` |
 | Zone lock & rules UI | `engine/zoneLock.ts`, `ui/ZoneLockRulesCard.tsx`, `ui/zoneLockSummary.ts`, `ui/FlagProSidebarPanel.tsx` |
 | Drawing on the chart | `overlay/flagProCanvasLayer.ts`, `useFlagProChartMount.tsx`, `inspectTrade.ts` |
@@ -60,7 +64,7 @@ Vitest hides `console.log`; write values to a file or assert on them.
 4. **Strategy basket (`سبد انتخاب`), full dashboard sync, per-rule execution:**
    - Each basket rule keeps and executes its own `slMode` and `exitModel` in BOTH the dashboard simulation and the Chart FlagPro Indicator, which also exposes an `exitModel` setting next to `slMode`.
    - **First match wins:** a node matching several basket rules executes and counts once, under the first matching rule in basket order, everywhere (Equity, Weekly, Journal, KPIs, Tables, Ledger, Chart).
-   - **All-tab sync:** applying a basket updates Equity, KPIs, Trade Journal (`D1`/`W1` filter + rule/SL/Exit badges + resolved SL), Week-by-Week, Kings/Node-Types/`Mouth-DP` tables, `loss_intel`, Chains, SL Battle, CSV export, Saved Scenarios. On the chart, locked TFs/boxes (e.g. `1m` even with `showBoxes: false`) must force-load, compute, render and trade, bypassing legacy sidebar blockers. Spec: `docs/superpowers/specs/2026-12-03-flagpro-strategy-basket-sync-design.md`.
+   - **All-tab sync:** applying a basket updates Equity, KPIs, Trade Journal (`D1`/`W1` filter + rule/SL/Exit badges + resolved SL), Week-by-Week, Kings/Node-Types/`Mouth-DP` tables, Chains, SL Battle, CSV export, Saved Scenarios. On the chart, locked TFs/boxes (e.g. `1m` even with `showBoxes: false`) must force-load, compute, render and trade, bypassing legacy sidebar blockers. Spec: `docs/superpowers/specs/2026-12-03-flagpro-strategy-basket-sync-design.md`.
 5. **Whole-dollar display only:** every `$` amount in dashboard UI, KPIs, equity curve & tooltips, AI summaries, tables, `CSV` (`NetMoney`) and `BacktestReportModal.tsx` renders as a rounded whole number, never `-$0` (`dashboard/dashboardFormat.ts`: `formatWholeDollar` / `roundWholeDollar`). Internal arithmetic stays unrounded so win/loss, PF, R sums and equity stay exact. `calcProfit.ts` `formatAccountMoney` (MT5 live/cent accounts) is separate.
 6. **Chart cache, replay & overlays:**
    - `_heal_interior_gaps` (`backend/cache_service.py`) heals non-weekend gaps in `ohlcv_candles`.
@@ -70,6 +74,7 @@ Vitest hides `console.log`; write values to a file or assert on them.
    - `▲` / `▼` replace `BU` / `BE` at role start (`M5 ▲ Flag`, `M15 ▼ LS(H4)`).
    - Multi-role separator `/` (`M5 ▲ Origin(H4,H1)/Swap1[Flag]`), TFs comma-separated in parentheses.
    - Multi-gen swaps `Swap1[...]`, `Swap2[...]`, `Swap3[...]` replace `S-` / `S-Swap-G2` (`[H4 ▼] ⊃ M5 ▼ Flag ➔ M5 ▲ Origin(H4)/Swap1[Flag]`).
+8. **Zero selection bias / zero look-ahead rule (2026-12-18):** No plan, feature, dashboard rule, or validation workflow may ever be designed or logged with selection bias, data leakage, or look-ahead. Every discovery/optimization (zones, sub-chains, SL/TP models) must happen strictly inside past `Train` windows after `Purge/Embargo`, pass anti-luck shields (`H1/H2` + `CI95 > 0`), and be evaluated only on unseen `OOS` data—never treat rules selected on a full span as unbiased validation on that same span.
 
 ## Domain in ten lines
 
@@ -95,3 +100,5 @@ Vitest hides `console.log`; write values to a file or assert on them.
 - A running Vite dev server can lock folders during `git checkout` ("cannot stat ... Permission denied"); retry.
 - `frontend/src/__probe__.test.ts` and `frontend/vitest.probe.config.ts` are untracked leftovers; leave them.
 - When delegating, give subagents the file list from the table above so they do not re-explore.
+- "تسکش رو بزن" = only write a ready-to-run task block in `docs/NEXT_TASKS.md` (6 parts: goal, code location, exact change, pitfalls, TDD test, verify commands); do not touch code. Last task id used: `N-38`.
+- Open tasks live in the `## باز` section of `docs/NEXT_TASKS.md` (around line 95). Note: **`F-11`** at the top of `NEXT_TASKS.md` is the owner's #1 strategic research/design problem (deep investigation of which zones, causal chains, and sub-chains genuinely work without zero-output over-complexity and without selection bias) — do NOT auto-code `F-11` with a cheap model without an explicit design session with the owner.

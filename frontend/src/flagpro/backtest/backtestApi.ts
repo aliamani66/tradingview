@@ -3,7 +3,12 @@ import { HtfAlignment } from './htfBuilder';
 import { BacktestRunResult } from './runner';
 import { BacktestTrade } from './tradePass';
 
-const API_BASE = 'http://localhost:8000/api/backtest';
+const envApiRoot = (
+  globalThis as { process?: { env?: Record<string, string | undefined> } }
+).process?.env?.PROCHARTS_API_BASE;
+const API_BASE = envApiRoot
+  ? `${envApiRoot.replace(/\/$/, '')}/api/backtest`
+  : 'http://127.0.0.1:8000/api/backtest';
 const DAY_MS = 86_400_000;
 
 export interface CoverageDay {
@@ -53,6 +58,8 @@ export interface StoredRunSummary {
   createdAtMs: number;
   meta: Record<string, unknown>;
   status?: StoredRunStatus;
+  /** Original unnormalized status from server payload so strict callers can reject unknown statuses. */
+  rawStatus?: unknown;
   completedUntilMs?: number;
   chunkDays?: number;
   chunksDone?: number;
@@ -70,19 +77,78 @@ export interface DataGap {
   expected: number;
 }
 
+export interface BacktestPresetRecord {
+  id: string;
+  name: string;
+  description: string;
+  symbol: string;
+  stepSec: 60 | 300;
+  spreadPips: number;
+  htfAlignment: HtfAlignment;
+  config: Record<string, unknown>;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SaveBacktestPresetInput {
+  id?: string;
+  name: string;
+  description?: string;
+  symbol?: string;
+  step_sec: 60 | 300;
+  spread_pips: number;
+  htf_alignment: HtfAlignment;
+  config: Record<string, unknown>;
+}
+
+export function mapPreset(raw: Record<string, unknown>): BacktestPresetRecord {
+  const stepRaw = Number(raw.step_sec ?? raw.stepSec ?? 60);
+  return {
+    id: String(raw.id ?? ''),
+    name: String(raw.name ?? ''),
+    description: String(raw.description ?? ''),
+    symbol: String(raw.symbol ?? '').toUpperCase(),
+    stepSec: stepRaw === 300 ? 300 : 60,
+    spreadPips: Number(raw.spread_pips ?? raw.spreadPips ?? 0.8),
+    htfAlignment: ((raw.htf_alignment ?? raw.htfAlignment) === 'epoch'
+      ? 'epoch'
+      : 'ny_close') as HtfAlignment,
+    config:
+      raw.config && typeof raw.config === 'object'
+        ? (raw.config as Record<string, unknown>)
+        : {},
+    createdAtMs: Number(raw.created_at_ms ?? raw.createdAtMs ?? 0),
+    updatedAtMs: Number(raw.updated_at_ms ?? raw.updatedAtMs ?? 0),
+  };
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
-  if (!res.ok) {
-    let detail = '';
+  const maxAttempts = 3;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const txt = await res.text();
-      if (txt) detail = `: ${txt}`;
-    } catch {
-      // ignore
+      const res = await fetch(url, init);
+      if (!res.ok) {
+        let detail = '';
+        try {
+          const txt = await res.text();
+          if (txt) detail = `: ${txt}`;
+        } catch {
+          // ignore
+        }
+        throw new Error(`HTTP ${res.status}${detail}`);
+      }
+      return (await res.json()) as T;
+    } catch (err) {
+      lastErr = err;
+      const isNetworkTypeErr = err instanceof TypeError;
+      if (!isNetworkTypeErr || init?.signal?.aborted || attempt >= maxAttempts - 1) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
     }
-    throw new Error(`HTTP ${res.status}${detail}`);
   }
-  return (await res.json()) as T;
+  throw lastErr;
 }
 
 function normalizeRunStatus(raw: unknown): StoredRunStatus {
@@ -123,6 +189,7 @@ export function mapRunSummary(raw: Record<string, unknown>): StoredRunSummary {
         ? (raw.meta as Record<string, unknown>)
         : {},
     status: normalizeRunStatus(raw.status),
+    ...(raw.status !== undefined ? { rawStatus: raw.status } : {}),
     completedUntilMs,
     chunkDays: Number(raw.chunk_days ?? raw.chunkDays ?? 0),
     chunksDone: Number(raw.chunks_done ?? raw.chunksDone ?? 0),
@@ -280,9 +347,16 @@ export const backtestApi = {
     return (Array.isArray(rows) ? rows : []).map(mapRunSummary);
   },
 
-  async getRun(id: string): Promise<StoredRun> {
+  async getRun(
+    id: string,
+    opts?: { includeCarry?: boolean; includeTrades?: boolean },
+  ): Promise<StoredRun> {
+    const qp: string[] = [];
+    if (opts?.includeCarry === false) qp.push('include_carry=false');
+    if (opts?.includeTrades === false) qp.push('include_trades=false');
+    const qs = qp.length > 0 ? `?${qp.join('&')}` : '';
     const raw = await fetchJson<Record<string, unknown>>(
-      `${API_BASE}/runs/${encodeURIComponent(id)}`,
+      `${API_BASE}/runs/${encodeURIComponent(id)}${qs}`,
     );
     const summary = mapRunSummary(raw);
     const trades = Array.isArray(raw.trades) ? (raw.trades as BacktestTrade[]) : [];
@@ -420,6 +494,35 @@ export const backtestApi = {
           ? (raw.rebuilt as Record<string, number>)
           : {},
     };
+  },
+
+  async listPresets(): Promise<BacktestPresetRecord[]> {
+    const rows = await fetchJson<Array<Record<string, unknown>>>(`${API_BASE}/presets`);
+    return (Array.isArray(rows) ? rows : []).map(mapPreset);
+  },
+
+  async getPreset(presetRef: string): Promise<BacktestPresetRecord> {
+    const raw = await fetchJson<Record<string, unknown>>(
+      `${API_BASE}/presets/${encodeURIComponent(presetRef)}`,
+    );
+    return mapPreset(raw);
+  },
+
+  async savePreset(input: SaveBacktestPresetInput): Promise<BacktestPresetRecord> {
+    const raw = await fetchJson<Record<string, unknown>>(`${API_BASE}/presets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    return mapPreset(raw);
+  },
+
+  async deletePreset(presetRef: string): Promise<boolean> {
+    const raw = await fetchJson<{ deleted?: boolean }>(
+      `${API_BASE}/presets/${encodeURIComponent(presetRef)}`,
+      { method: 'DELETE' },
+    );
+    return Boolean(raw.deleted);
   },
 };
 

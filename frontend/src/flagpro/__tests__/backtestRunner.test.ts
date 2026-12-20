@@ -407,6 +407,28 @@ describe('backtestRunner walk-forward guarantees', () => {
     expect(finalized.nodeCount).toBe(ref.stats.nodes);
   });
 
+  it('forwards warm-up entries from the finalizer worker to the next chunk', async () => {
+    const s = buildOriginScenario({ prependWarmupBars: 200 });
+    const spec = makeSpecForScenario(s);
+    const original = globalThis.Worker;
+    class FakeWorker {
+      onmessage?: (e: { data: WorkerResponse }) => void;
+      terminate() {}
+      postMessage(req: WorkerRequest) {
+        this.onmessage?.({ data: req.type === 'walk'
+          ? { type: 'done', timelines: [], stepsRun: 1 }
+          : { type: 'finalized', trades: [], timelines: [], nodeCount: 0, warmupSpentNodeKeys: ['spent'] } });
+      }
+    }
+    try {
+      globalThis.Worker = FakeWorker as unknown as typeof Worker;
+      const result = await runBacktestInWorkers({ spec, m1: s.candles1m, workers: 2 });
+      expect(result.warmupSpentNodeKeys).toEqual(['spent']);
+    } finally {
+      globalThis.Worker = original;
+    }
+  });
+
   it('aborts runBacktestInWorkers immediately during walking and finalizing even when terminated Workers emit no events', async () => {
     const s = buildOriginScenario({ prependWarmupBars: 200 });
     const spec = makeSpecForScenario(s);

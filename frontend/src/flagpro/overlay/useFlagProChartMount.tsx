@@ -31,6 +31,7 @@ import {
 } from './flagProCanvasLayer';
 import { inspectWindowFor, journalInspectSpanFor, replayStartMs } from './inspectTrade';
 import { tradesToInspectForBox } from '../engine/zoneLock';
+import { formatEntryContextSummaryFa } from '../engine/entryContextEngine';
 
 interface UseFlagProChartMountParams {
   paneId: string;
@@ -254,7 +255,10 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         // Entered trades are kept across recomputations. While the replay cut point is being picked
         // the chart shows candles after the replay clock, so nothing is recorded then.
         const isPickingCut = Boolean(latestInp.replay?.isActive && latestInp.replay.isSelectingCut);
-        const m1Candles = mtfCandles['1m'];
+        const execCandles =
+          latestInp.settings.entryTimeframe === '5m'
+            ? mtfCandles['5m'] ?? (latestInp.timeframe === '5m' ? effectiveCandles : undefined)
+            : mtfCandles['1m'];
         const snap = isPickingCut
           ? computed
           : applyTradeLedger({
@@ -267,7 +271,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
                 latestInp.settings,
                 Boolean(latestInp.replay?.isActive)
               ),
-              exitCandles: m1Candles && m1Candles.length > 2 ? m1Candles : effectiveCandles,
+              exitCandles: execCandles && execCandles.length > 2 ? execCandles : effectiveCandles,
               settings: latestInp.settings,
               pointSize: computed.pointSize,
               pipSize: computed.pipSize,
@@ -905,6 +909,7 @@ export const FlagProChartHud: React.FC<{
   const inspectedMode = useFlagProStore((s) => s.inspectedMode);
   const inspectedFocusIndex = useFlagProStore((s) => s.inspectedFocusIndex);
   const timeframeSettings = useFlagProStore((s) => s.settings.timeframes);
+  const slModeSetting = useFlagProStore((s) => s.settings.slMode);
 
   const hoveredBox = propHoveredBox ?? storeHoveredBox;
   const focusedBoxId = propFocusedBoxId ?? storeFocusedBoxId;
@@ -950,6 +955,21 @@ export const FlagProChartHud: React.FC<{
   });
 
   const focusedBox = propFocusedBox ?? storeFocusedBox;
+  const focusedTrade = useFlagProStore((s) => {
+    if (!focusedBoxId) return null;
+    const paneSnap = s.snapshotsByPane[resolvedPaneId];
+    const paneHit =
+      paneSnap?.trades.find((t) => t.boxId === focusedBoxId) ??
+      paneSnap?.allEvaluatedTrades?.find((t) => t.boxId === focusedBoxId);
+    if (paneHit) return paneHit;
+    for (const snap of Object.values(s.snapshotsByPane)) {
+      const hit =
+        snap?.trades.find((t) => t.boxId === focusedBoxId) ??
+        snap?.allEvaluatedTrades?.find((t) => t.boxId === focusedBoxId);
+      if (hit) return hit;
+    }
+    return null;
+  });
   const passport = hoveredBox?.box.passport;
   const focusedPassport = focusedBox?.passport;
   const showInspectBanner =
@@ -958,6 +978,12 @@ export const FlagProChartHud: React.FC<{
     inspectedTrades.length > 0
       ? inspectedTrades[Math.min(inspectedFocusIndex, inspectedTrades.length - 1)]
       : inspectedTrade;
+  const inspectCtxFa = currentInspectTrade
+    ? formatEntryContextSummaryFa(currentInspectTrade, currentInspectTrade.appliedSlMode ?? slModeSetting)
+    : null;
+  const focusCtxFa = focusedTrade
+    ? formatEntryContextSummaryFa(focusedTrade, focusedTrade.appliedSlMode ?? slModeSetting)
+    : null;
 
   return (
     <>
@@ -979,6 +1005,9 @@ export const FlagProChartHud: React.FC<{
           <span dir="ltr" className="font-mono text-[10.5px] text-white font-semibold">
             {currentInspectTrade.nodeName || currentInspectTrade.nodeTypeKey || currentInspectTrade.roleTag}
           </span>
+          {inspectCtxFa && (
+            <span className="text-[10px] text-[#7dd3fc]">{inspectCtxFa}</span>
+          )}
           {inspectedTrades.length > 1 && (
             <div className="inline-flex items-center gap-1 border-r border-[#2a2e39] pr-2">
               <button
@@ -1094,7 +1123,6 @@ export const FlagProChartHud: React.FC<{
                   ⚡ واکنش‌های گره ({focusedPassport.reactionCount} بار واکنش):{' '}
                   <bdi dir="ltr" className="font-mono text-white">
                     {focusedPassport.reactions
-                      .slice(-3)
                       .map(
                         (r) =>
                           `${r.pivotLabel} @ ${new Date(r.timestampMs).toISOString().slice(5, 16).replace('T', ' ')} [${r.movePips}p]`
@@ -1126,6 +1154,11 @@ export const FlagProChartHud: React.FC<{
                   </bdi>
                 </span>
               </div>
+            </div>
+          )}
+          {focusCtxFa && (
+            <div className="text-[10px] text-[#7dd3fc] leading-snug">
+              🧭 زمینهٔ ورود: {focusCtxFa}
             </div>
           )}
         </div>
@@ -1255,7 +1288,7 @@ export const FlagProChartHud: React.FC<{
                 </div>
               );
             }
-            const visibleReactions = hoverReactions.slice(-3);
+            const visibleReactions = hoverReactions;
             return (
               <div className="text-[10.5px] bg-[#ffd700]/10 border border-[#ffd700]/30 rounded px-1.5 py-1 space-y-0.5">
                 <div className="flex items-center justify-between">
@@ -1267,7 +1300,7 @@ export const FlagProChartHud: React.FC<{
                   </span>
                 </div>
                 {visibleReactions.length > 0 ? (
-                  <div className="space-y-0.5 text-[9.5px] text-[#d1d4dc]">
+                  <div className="space-y-0.5 text-[9.5px] text-[#d1d4dc] max-h-[110px] overflow-y-auto">
                     {visibleReactions.map((r, idx) => (
                       <div
                         key={`${r.timestampMs}_${idx}`}
@@ -1337,6 +1370,7 @@ export const FlagProChartHud: React.FC<{
 
           {hoveredBox.trade && (() => {
             const tr = hoveredBox.trade;
+            const hoverCtxFa = formatEntryContextSummaryFa(tr, tr.appliedSlMode ?? slModeSetting);
             const netR = tr.rResult ?? tr.scaleOutAvgR;
             const outcomeClass = !tr.isClosed
               ? 'text-[#2962ff] font-bold'
@@ -1380,6 +1414,9 @@ export const FlagProChartHud: React.FC<{
                       </span>
                     )}
                   </div>
+                )}
+                {hoverCtxFa && (
+                  <div className="text-[10px] text-[#7dd3fc] leading-snug">🧭 {hoverCtxFa}</div>
                 )}
                 <div className="flex justify-between text-[10.5px]">
                   <span className="text-[#9598a1]">نتیجه شبیه‌سازی:</span>

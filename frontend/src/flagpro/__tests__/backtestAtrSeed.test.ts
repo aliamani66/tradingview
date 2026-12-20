@@ -46,6 +46,15 @@ describe('buildCausalAtrSeries uses carried HTF seed bars (E-08)', () => {
   const asOfMs = m1Start + Math.floor(2.5 * WEEK_MS);
   const seedHtf: HtfSeedMap = { '1W': seedBars };
 
+  it('joins a split bucket and excludes seed bars that were still forming at the ATR cut', () => {
+    const split = 120;
+    const seed = buildSeedHtfFromM1(m1, m1[split].timestamp, 'epoch');
+    seed['1W']![0].high = 3000;
+    const rest = m1.slice(split);
+    expect(buildCausalAtrSeries(rest, '1W', 'epoch', asOfMs, 14, seed)[0].high).toBe(3000);
+    expect(buildCausalAtrSeries(rest, '1W', 'epoch', m1[60].timestamp, 14, seed)).toEqual([]);
+  });
+
   it('merges weekly seed bars in front of the built series when the 1m window is too short', () => {
     const bare = buildCausalAtrSeries(m1, '1W', 'epoch', asOfMs, 14);
     expect(bare.length).toBeLessThan(10); // premise: 1m window alone holds only ~2 weekly bars
@@ -112,5 +121,10 @@ describe('insufficient ATR history is flagged, not silently substituted (E-08)',
     const seeded = simulateTimelineTrades({ timelines: full.timelines ?? [], m1: shortM1, spec, onlyNodeKeys, seedHtf });
     expect(seeded.length).toBe(flagged.length);
     expect(seeded.every((t) => t.atrInsufficient === false)).toBe(true);
+
+    // Regression: runBacktestSync itself must forward seedHtf to finalizeSegmentsSync too.
+    const syncSeeded = runBacktestSync({ spec, m1: shortM1, seedHtf });
+    expect(syncSeeded.trades.length).toBeGreaterThan(0);
+    expect(syncSeeded.trades.every((t) => t.atrInsufficient === false)).toBe(true);
   }, 120_000);
 });

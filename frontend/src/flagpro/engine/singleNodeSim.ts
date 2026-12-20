@@ -40,7 +40,27 @@ export function resolveSimulationRoleTag(box: FlagBoxItem): string {
  */
 export type TrackTrailPolicy = 'fixed' | 'scale_out' | 'be_only';
 
+// In-memory only. Preserve unrounded extremes (and their timestamps) when
+// continuing an exit across data blocks. Persisted outcomes stay unchanged.
+interface TrackState {
+  hitTP: number;
+  trailingSl: number;
+  closed: boolean;
+  stoppedOut: boolean;
+  exitTimeMs: number;
+  exitPrice: number;
+  maeR: number;
+  maeTimeMs: number;
+  mfeR: number;
+  mfeTimeMs: number;
+  tpTimes: number[];
+  maeBeforeTp: number[];
+}
+type ModeState = Partial<Record<TrackTrailPolicy, TrackState>>;
+export type ExitState = Partial<Record<StopLossMode, ModeState>>;
+
 function simulateSlTrack(p: {
+  state?: ModeState;
   policy: TrackTrailPolicy;
   isBuy: boolean;
   entryPrice: number;
@@ -56,19 +76,7 @@ function simulateSlTrack(p: {
   spreadMultiplier?: (barTimestampMs: number) => number;
   initialAdverseR?: number;
   initialAdverseTimeMs?: number;
-}): {
-  hitTP: number;
-  closed: boolean;
-  stoppedOut: boolean;
-  exitTimeMs: number;
-  exitPrice: number;
-  maeR: number;
-  maeTimeMs: number;
-  mfeR: number;
-  mfeTimeMs: number;
-  tpTimes: number[];
-  maeBeforeTp: number[];
-} {
+}): TrackState {
   const {
     policy,
     isBuy,
@@ -87,18 +95,20 @@ function simulateSlTrack(p: {
     initialAdverseTimeMs = 0,
   } = p;
 
-  let hitTP = 0;
-  let trailingSl = slPrice;
+  const prior = p.state?.[policy];
+  if (prior?.closed) return prior;
+  let hitTP = prior?.hitTP ?? 0;
+  let trailingSl = prior?.trailingSl ?? slPrice;
   let closed = false;
   let stoppedOut = false;
   let exitTimeMs = 0;
   let exitPrice = exitSeries[exitSeries.length - 1]?.close ?? entryPrice;
-  let maxAdverseR = initialAdverseR;
-  let maeTimeMs = initialAdverseR > 0 ? initialAdverseTimeMs : 0;
-  let maxFavorableR = 0;
-  let mfeTimeMs = 0;
-  const tpTimes: number[] = new Array(TP_COUNT).fill(0);
-  const maeBeforeTp: number[] = new Array(TP_COUNT).fill(0);
+  let maxAdverseR = prior?.maeR ?? initialAdverseR;
+  let maeTimeMs = prior?.maeTimeMs ?? (initialAdverseR > 0 ? initialAdverseTimeMs : 0);
+  let maxFavorableR = prior?.mfeR ?? 0;
+  let mfeTimeMs = prior?.mfeTimeMs ?? 0;
+  const tpTimes: number[] = prior?.tpTimes.slice() ?? new Array(TP_COUNT).fill(0);
+  const maeBeforeTp: number[] = prior?.maeBeforeTp.slice() ?? new Array(TP_COUNT).fill(0);
 
   for (let m = exitStartIdx; m < exitSeries.length; m++) {
     const bar = exitSeries[m];
@@ -196,22 +206,26 @@ function simulateSlTrack(p: {
     }
   }
 
-  return {
+  const result = {
     hitTP,
+    trailingSl,
     closed,
     stoppedOut,
     exitTimeMs,
     exitPrice,
-    maeR: Number(maxAdverseR.toFixed(3)),
+    maeR: maxAdverseR,
     maeTimeMs,
-    mfeR: Number(maxFavorableR.toFixed(2)),
+    mfeR: maxFavorableR,
     mfeTimeMs,
     tpTimes,
     maeBeforeTp,
   };
+  if (p.state) p.state[policy] = result;
+  return result;
 }
 
 export function simulateSingleModeLifecycle(params: {
+  state?: ModeState;
   mode: StopLossMode;
   isBuy: boolean;
   entryPrice: number;
@@ -271,6 +285,7 @@ export function simulateSingleModeLifecycle(params: {
     : 0;
 
   const trackOpts = {
+    state: params.state,
     initialAdverseR,
     initialAdverseTimeMs: entryTimeMs,
     isBuy,
@@ -321,17 +336,17 @@ export function simulateSingleModeLifecycle(params: {
       scaleOutHitTP: scale.hitTP,
       scaleOutAvgR,
       outcomeLabel,
-      maeR: fixed.maeR,
+      maeR: Number(fixed.maeR.toFixed(3)),
       maeTimeMs: fixed.maeTimeMs,
-      mfeR: fixed.mfeR,
+      mfeR: Number(fixed.mfeR.toFixed(2)),
       mfeTimeMs: fixed.mfeTimeMs,
       scaleOutClosed: scale.closed,
       scaleOutExitTimeMs: scale.exitTimeMs,
-      scaleOutMaeR: scale.maeR,
+      scaleOutMaeR: Number(scale.maeR.toFixed(3)),
       beOnlyHitTP: beOnly.hitTP,
       beOnlyClosed: beOnly.closed,
       beOnlyExitTimeMs: beOnly.exitTimeMs,
-      beOnlyMaeR: beOnly.maeR,
+      beOnlyMaeR: Number(beOnly.maeR.toFixed(3)),
       tpTimes: fixed.tpTimes,
       maeBeforeTp: fixed.maeBeforeTp,
       stoppedOut: fixed.stoppedOut,
@@ -346,7 +361,7 @@ export interface SingleNodeSimParams {
   originAnchorPrice: number; // 0 when none
   entrySeries: Candle[]; // candles used for the pattern high/low and the entry scan
   exitSeries: Candle[]; // candles used for exits (1m when available)
-  atrSeries: Candle[]; // box timeframe candles for ATR-based stops
+  atrSeries: Candle[] | (() => Candle[]); // box timeframe candles for ATR-based stops
   settings: FlagProSettings;
   pointSize: number;
   pipSize: number;
@@ -382,7 +397,7 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
     originAnchorPrice,
     entrySeries,
     exitSeries,
-    atrSeries,
+    atrSeries: atrSource,
     settings,
     pointSize,
     pipSize,
@@ -415,41 +430,8 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
   const formEndMs = box.formationTimeMs > 0 ? box.formationTimeMs : box.t1Ms;
   const bEndIdx = Math.max(bStartIdx, findBarIndexMs(entrySeries, formEndMs));
 
-  let patternHigh = box.top;
-  let patternLow = box.bottom;
-
-  if (box.isOInner && originAnchorPrice > 0) {
-    if (originAnchorPrice > patternHigh) patternHigh = originAnchorPrice;
-    if (originAnchorPrice < patternLow) patternLow = originAnchorPrice;
-  }
-
-  for (let ck = bStartIdx; ck <= bEndIdx && ck < entrySeries.length; ck++) {
-    if (entrySeries[ck].high > patternHigh) patternHigh = entrySeries[ck].high;
-    if (entrySeries[ck].low < patternLow) patternLow = entrySeries[ck].low;
-  }
-
   const boxHeight = Math.abs(box.top - box.bottom);
   const entryPrice = isBuy ? box.top : box.bottom;
-  // E-08: no silent 1m substitution for an empty HTF ATR series — the trade is flagged
-  // `atrInsufficient` upstream and the ATR modes degrade to the fixed-pips buffer.
-
-  const activeSlPrice = calculateSetupStopLoss({
-    isBuy,
-    entryPrice,
-    patternHigh,
-    patternLow,
-    boxHeight,
-    evalTimeMs: formEndMs,
-    atrCandles: atrSeries,
-    settings,
-    pipSize: safePip,
-    pointSize,
-    digits,
-  });
-
-  const activeRisk = Math.max(pointSize * 2, Math.abs(entryPrice - activeSlPrice));
-  const activeRiskPips = activeRisk / safePip;
-
   const tfMs = FLAGPRO_TF_SECONDS[box.tf] * 1000;
   const baseTimeMs = formEndMs;
   let confirmTimeMs = box.confirmationTimeMs;
@@ -568,6 +550,40 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
   }
 
   if (!isEntered || entryBarIdx < 0) return null;
+
+  let patternHigh = box.top;
+  let patternLow = box.bottom;
+
+  if (box.isOInner && originAnchorPrice > 0) {
+    if (originAnchorPrice > patternHigh) patternHigh = originAnchorPrice;
+    if (originAnchorPrice < patternLow) patternLow = originAnchorPrice;
+  }
+
+  for (let ck = bStartIdx; ck <= bEndIdx && ck < entrySeries.length; ck++) {
+    if (entrySeries[ck].high > patternHigh) patternHigh = entrySeries[ck].high;
+    if (entrySeries[ck].low < patternLow) patternLow = entrySeries[ck].low;
+  }
+
+  const atrSeries = typeof atrSource === 'function' ? atrSource() : atrSource;
+  // E-08: no silent 1m substitution for an empty HTF ATR series — the trade is flagged
+  // `atrInsufficient` upstream and the ATR modes degrade to the fixed-pips buffer.
+
+  const activeSlPrice = calculateSetupStopLoss({
+    isBuy,
+    entryPrice,
+    patternHigh,
+    patternLow,
+    boxHeight,
+    evalTimeMs: formEndMs,
+    atrCandles: atrSeries,
+    settings,
+    pipSize: safePip,
+    pointSize,
+    digits,
+  });
+
+  const activeRisk = Math.max(pointSize * 2, Math.abs(entryPrice - activeSlPrice));
+  const activeRiskPips = activeRisk / safePip;
 
   const waitBarsToEntry = Math.max(
     1,

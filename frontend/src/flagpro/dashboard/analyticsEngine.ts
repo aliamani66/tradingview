@@ -1,11 +1,5 @@
-import {
-  canonicalizeRoleForFilter,
-  isNightSessionHour,
-  isPreLondonHour,
-  isPureNoiseFlag,
-  isSingleLSPattern,
-  isToxicPattern,
-} from '../engine/tradeFilters';
+import { applySharedPortfolioRiskCaps, validPatternRisk } from '../engine/patternRisk';
+import { buildOpportunityKey, resolveEligibleSlModesAtEntry } from '../engine/patternEligibility';
 import {
   ExitStrategyModel,
   SimulatedTradeSetup,
@@ -16,15 +10,19 @@ import {
 } from '../types';
 import {
   classifyOutcome,
+  DEFAULT_VOLUME_STEP,
   EXIT_STRATEGY_MODELS,
   ExitStrategyMeta,
   FIXED_EXIT_CONFIGS,
   FixedExitConfig,
+  floorToVolumeStep,
   isTradeStillOpen,
   PARTIAL_EXIT_CONFIGS,
   PartialExitConfig,
+  resolveAdaptiveSixStageR,
   resolveEffectiveRForExitModel,
   resolveExitPriceAndReason,
+  resolveSixStageSteppedVolumes,
   resolveSteppedVolumes,
   SteppedVolumeSplit,
   TradeOutcome,
@@ -196,7 +194,10 @@ export function defaultPipValuePerStdLot(symbol: string): number {
 }
 
 export const DEFAULT_STARTING_BALANCE = 200;
-export const DEFAULT_LOT_SIZE = 0.01;
+export const DEFAULT_LOT_SIZE = 0.06;
+export const DEFAULT_RISK_PER_TRADE_USD = 10;
+
+export type PositionSizingMode = 'fixed_lot' | 'fixed_risk_usd';
 
 // Rollover nights between entry and exit: UTC-midnight crossings, weekend nights (Sat/Sun)
 // charge nothing, Wednesday→Thursday charges ×3. shortcut: broker-local rollover approximated
@@ -216,7 +217,11 @@ const countSwapNights = (entryMs: number, exitMs: number): number => {
 
 export interface DashboardMoneyConfig {
   startingBalance: number; // default $200
-  lotSize: number;         // default 0.01 lot
+  lotSize: number;         // default 0.06 lot
+  /** Position sizing mode: fixed lot size (default) or target fixed dollar risk per trade. */
+  sizingMode?: PositionSizingMode;
+  /** Target risk in USD per trade when `sizingMode === 'fixed_risk_usd'`; default $10. */
+  riskPerTradeUsd?: number;
   pipValuePerStdLot: number; // default $10 per pip per 1.00 lot
   commissionPerLot: number;  // default $6 per 1.00 lot
   /** Overnight swap charged per lot per rollover night; default 0 = off. Wednesday night ×3. */
@@ -233,6 +238,10 @@ export interface EvaluatedMoneyTrade {
   setup: SimulatedTradeSetup;
   effectiveR: number;
   riskPips: number;
+  /** Actual MT5 lot volume executed for this trade (0.01-step rounded). */
+  appliedLot?: number;
+  /** True in fixed_risk_usd mode when even min 0.01 lot risked >125% of target riskPerTradeUsd. */
+  isOversizedForRisk?: boolean;
   riskMoney: number;
   grossMoney: number;
   commissionMoney: number;
@@ -317,6 +326,12 @@ export interface PortfolioKpis {
   avgConcurrent: number;
   maxConsecLosses: number;
   maxConsecWins: number;
+  /** Count of closed trades in fixed_risk_usd mode whose min 0.01 lot risked >125% of target budget. */
+  oversizedTradesCount?: number;
+  /** Aggregate net profit/loss in USD contributed by those oversized-stop trades. */
+  oversizedTradesNetMoney?: number;
+  /** Largest single-trade USD risk among those oversized-stop trades. */
+  oversizedMaxRiskMoney?: number;
 }
 
 export interface PatternKingRow {
@@ -345,16 +360,6 @@ export interface PatternKingRow {
   verdict: 'king' | 'profitable' | 'neutral' | 'toxic';
 }
 
-export interface FilterAuditRow {
-  id: string;
-  title: string;
-  removedCount: number;
-  savedStops: number;
-  missedWins: number;
-  precisionPct: number;
-  moneySavedImpact: number;
-}
-
 export interface PeriodBreakdownRow {
   periodKey: string;
   label: string;
@@ -369,6 +374,20 @@ export interface PeriodBreakdownRow {
   profitFactor: number;
 }
 
+const GLOBAL_STEPPED_SPLITS = new Map<string, Map<number, SteppedVolumeSplit | undefined>>();
+function steppedSplitForGlobal(model: string, tradeLot: number): SteppedVolumeSplit | undefined {
+  let byLot = GLOBAL_STEPPED_SPLITS.get(model);
+  if (!byLot) {
+    byLot = new Map();
+    GLOBAL_STEPPED_SPLITS.set(model, byLot);
+  }
+  if (byLot.has(tradeLot)) return byLot.get(tradeLot);
+  const pc = PARTIAL_EXIT_CONFIGS[model as ExitStrategyModel];
+  const split = pc ? resolveSteppedVolumes(pc, tradeLot) : undefined;
+  byLot.set(tradeLot, split);
+  return split;
+}
+
 function setupExecutionKey(s: SimulatedTradeSetup): string {
   return s.id || `${s.tf}|${s.isBuy ? 1 : 0}|${s.entryTimeMs}|${s.entryPrice}`;
 }
@@ -380,13 +399,42 @@ export function computePortfolioSimulation(
     kpisOnly?: boolean;
     alreadySorted?: boolean;
     collectTrades?: boolean;
+    includeRawDrawdown?: boolean;
     perTradeSpecs?: Map<string, { slMode: StopLossMode; exitModel: ExitStrategyModel }>;
   }
 ): {
   kpis: PortfolioKpis;
   curve: EquityPoint[];
   evaluatedTrades: EvaluatedMoneyTrade[];
+  rawMaxEquityDdMoney?: number;
+  rawMaxEquityDdPct?: number;
 } {
+  const lock=cfg.zoneFilter;
+  const policy=lock?.rules?.find(r=>r.patternRisk)?.patternRisk;
+  if (lock && policy && lock.rules) {
+    // Resolve money and rule ownership once, then settle risk before computing KPIs.
+    // Strip only the policy on the two inner calls to prevent recursive admission.
+    if (!validPatternRisk(policy) || lock.rules.some(r=>JSON.stringify(r.patternRisk)!==JSON.stringify(policy))) {
+      throw new Error('سیاست ریسک سبد ناقص یا ناسازگار است.');
+    }
+    const clean={...cfg,...policy.money,usePerRuleModels:true,zoneFilter:{
+      ...lock,rules:lock.rules.map(({patternRisk,...r})=>r),
+    }};
+    const evaluated=computePortfolioSimulation(rawSetups,clean,{collectTrades:true}).evaluatedTrades;
+    const owners=new Map<string,SimulatedTradeSetup>();
+    const trades=evaluated.flatMap(t=>{
+      if(!t.appliedSlMode || !t.appliedExitModel || !t.matchedRuleId ||
+        !resolveEligibleSlModesAtEntry(t.setup,policy.money.minStopPips).eligibleSlModes.includes(t.appliedSlMode)) return [];
+      const key=buildOpportunityKey({...t.setup,symbol:''});
+      if(owners.has(key)) return [];
+      owners.set(key,t.setup);
+      return [{opportunityKey:key,ownerExecutionKey:t.matchedRuleId,entryTimeMs:t.setup.entryTimeMs,
+        exitTimeMs:t.exitTimeMs??0,isClosed:!!t.isClosed,riskMoney:t.riskMoney,netMoney:t.netMoney,
+        appliedLot:t.appliedLot??policy.money.lotSize,slMode:t.appliedSlMode,exitModel:t.appliedExitModel}];
+    });
+    const admission=applySharedPortfolioRiskCaps({...policy,trades,startingBalance:policy.money.startingBalance});
+    return computePortfolioSimulation(admission.accepted.map(t=>owners.get(t.opportunityKey)!),clean,{...opts,alreadySorted:true});
+  }
   const baseSorted = opts?.alreadySorted
     ? rawSetups
     : [...rawSetups].sort((a, b) => a.entryTimeMs - b.entryTimeMs);
@@ -420,9 +468,11 @@ export function computePortfolioSimulation(
     specsByIdx = specs;
   }
   const startBal = Math.max(10, cfg.startingBalance || DEFAULT_STARTING_BALANCE);
-  const lot = Math.max(0.01, cfg.lotSize || DEFAULT_LOT_SIZE);
+  const lot = Math.max(DEFAULT_VOLUME_STEP, cfg.lotSize || DEFAULT_LOT_SIZE);
+  const isRiskSizing = cfg.sizingMode === 'fixed_risk_usd';
+  const targetRiskUsd = Math.max(1, cfg.riskPerTradeUsd ?? DEFAULT_RISK_PER_TRADE_USD);
   const pipVal = Math.max(0.1, cfg.pipValuePerStdLot || 10);
-  const commPerTrade = Math.max(0, (cfg.commissionPerLot || 0) * lot);
+  const commissionPerLotRate = Math.max(0, cfg.commissionPerLot || 0);
 
   let balance = startBal;
   let hwm = startBal;
@@ -443,6 +493,9 @@ export function computePortfolioSimulation(
   let maxConsecWins = 0;
   let sumConcurrent = 0;
   let maxConcurrent = 0;
+  let oversizedTradesCount = 0;
+  let oversizedTradesNetMoney = 0;
+  let oversizedMaxRiskMoney = 0;
 
   const curve: EquityPoint[] = opts?.kpisOnly
     ? []
@@ -526,17 +579,7 @@ export function computePortfolioSimulation(
   };
 
   const minStop = Math.max(0, cfg.minStopPips ?? 0);
-  // Volume-step split per partial exit model is (model, lot)-dependent only — cache outside the loop.
-  const steppedSplitsByModel = new Map<string, SteppedVolumeSplit | undefined>();
-  const steppedSplitFor = (model: string) => {
-    let split = steppedSplitsByModel.get(model);
-    if (!split) {
-      const pc = PARTIAL_EXIT_CONFIGS[model as ExitStrategyModel];
-      split = pc ? resolveSteppedVolumes(pc, lot) : undefined;
-      steppedSplitsByModel.set(model, split);
-    }
-    return split;
-  };
+  const steppedSplitFor = steppedSplitForGlobal;
   const n = sorted.length;
   for (let i = 0; i < n; i++) {
     const s = sorted[i];
@@ -553,6 +596,7 @@ export function computePortfolioSimulation(
       'atr_buffer';
     const chosenSlMode = spec?.slMode ?? perTradeOverride?.slMode ?? defaultSlMode;
     const activeExitModel = spec?.exitModel ?? perTradeOverride?.exitModel ?? cfg.exitModel;
+    if (spec?.rule?.patternRule && !s.slModes?.[chosenSlMode]) continue;
     const resolvedMode = s.slModes
       ? s.slModes[chosenSlMode]
         ? chosenSlMode
@@ -573,23 +617,34 @@ export function computePortfolioSimulation(
       1.5,
       (modeRes ? modeRes.riskPips : resolved.riskPips) || s.riskPips || 5
     );
-    const riskMoney = safeRiskPips * pipVal * lot;
+    const oneLotRiskUsd = safeRiskPips * pipVal;
+    const tradeLot = isRiskSizing
+      ? Math.max(
+          DEFAULT_VOLUME_STEP,
+          floorToVolumeStep(targetRiskUsd / oneLotRiskUsd, DEFAULT_VOLUME_STEP)
+        )
+      : lot;
+    const riskMoney = oneLotRiskUsd * tradeLot;
+    const isOversizedForRisk =
+      isRiskSizing && tradeLot === DEFAULT_VOLUME_STEP && riskMoney > targetRiskUsd * 1.25;
     const isTradeClosed = resolved.effectiveIsClosed;
-    // Volume-step rounding: per-fraction volume floors to the broker lot step; the remainder
-    // closes with the final fraction's exit price (see resolveSteppedVolumes).
+    // Volume-step rounding: per-fraction volume floors to the broker lot step; under fixed-risk
+    // lots < 0.06, `scale_out_be` distributes `k` equal 0.01 tranches across key TP milestones.
     const partialCfg = PARTIAL_EXIT_CONFIGS[activeExitModel];
     let effR = resolved.effectiveR;
-    if (partialCfg && isTradeClosed && effR > 0) {
-      const split = steppedSplitFor(activeExitModel)!;
+    if (isRiskSizing && activeExitModel === 'scale_out_be' && tradeLot < 0.06) {
+      effR = resolveAdaptiveSixStageR(modeRes, s, tradeLot);
+    } else if (partialCfg && isTradeClosed && effR > 0) {
+      const split = steppedSplitFor(activeExitModel, tradeLot)!;
       if (resolved.outcomeLabel.startsWith('Win_1:')) {
         effR =
-          (split.tp1Vol * 1 + (split.runnerVol + split.remainderVol) * partialCfg.runnerR) / lot;
+          (split.tp1Vol * 1 + (split.runnerVol + split.remainderVol) * partialCfg.runnerR) / tradeLot;
       } else if (resolved.outcomeLabel === 'Win_Partial_BE') {
-        effR = split.tp1Vol / lot;
+        effR = split.tp1Vol / tradeLot;
       }
     }
     const grossMoney = isTradeClosed ? effR * riskMoney : 0;
-    const tradeComm = isTradeClosed ? commPerTrade : 0;
+    const tradeComm = isTradeClosed ? commissionPerLotRate * tradeLot : 0;
     const effectiveExitTs =
       isTradeClosed && resolved.effectiveExitTimeMs > 0 && resolved.effectiveExitTimeMs >= s.entryTimeMs
         ? resolved.effectiveExitTimeMs
@@ -600,7 +655,7 @@ export function computePortfolioSimulation(
     const tradeSwap =
       isTradeClosed && swapPerLotPerNight > 0
         ? countSwapNights(s.entryTimeMs, effectiveExitTs > 0 ? effectiveExitTs : s.entryTimeMs + 1) *
-          swapPerLotPerNight * lot
+          swapPerLotPerNight * tradeLot
         : 0;
     const netMoney = isTradeClosed ? r2(grossMoney - tradeComm - tradeSwap) : 0;
     const curMaeMoney = Math.max(0, r2(resolved.maeR * riskMoney));
@@ -644,6 +699,11 @@ export function computePortfolioSimulation(
       totalNetR += effR;
       balance = r2(balance + netMoney);
       if (balance > hwm) hwm = balance;
+      if (isOversizedForRisk) {
+        oversizedTradesCount++;
+        oversizedTradesNetMoney += netMoney;
+        if (riskMoney > oversizedMaxRiskMoney) oversizedMaxRiskMoney = riskMoney;
+      }
     }
 
     // Count concurrent open trades at `s.entryTimeMs` in O(log n) matching legacy semantics
@@ -676,6 +736,8 @@ export function computePortfolioSimulation(
         setup: s,
         effectiveR: resolvedR,
         riskPips: safeRiskPips,
+        appliedLot: tradeLot,
+        isOversizedForRisk,
         riskMoney: r2(riskMoney),
         grossMoney: r2(grossMoney),
         commissionMoney: r2(tradeComm),
@@ -732,6 +794,8 @@ export function computePortfolioSimulation(
   }
 
   flushClosedBefore(Number.POSITIVE_INFINITY);
+  const rawMaxEquityDdMoney = maxEquityDdMoney;
+  const rawMaxEquityDdPct = maxEquityDdPct;
   maxDdMoney = r2(maxDdMoney);
   maxDdPct = r1(maxDdPct);
   maxEquityDdMoney = r2(maxEquityDdMoney);
@@ -781,9 +845,19 @@ export function computePortfolioSimulation(
         totalTrades > 0 ? Number((sumConcurrent / totalTrades).toFixed(1)) : 0,
       maxConsecLosses,
       maxConsecWins,
+      ...(isRiskSizing
+        ? {
+            oversizedTradesCount,
+            oversizedTradesNetMoney: r2(oversizedTradesNetMoney),
+            oversizedMaxRiskMoney: r2(oversizedMaxRiskMoney),
+          }
+        : {}),
     },
     curve,
     evaluatedTrades,
+    ...(opts?.includeRawDrawdown
+      ? { rawMaxEquityDdMoney, rawMaxEquityDdPct }
+      : {}),
   };
 }
 
@@ -966,113 +1040,17 @@ export function buildScaleOutComparison(
     title: m.title,
     shortDesc: m.shortDesc,
     // Model cannot execute at this lot: a fraction's volume floors to 0 at the broker lot step.
-    infeasible: PARTIAL_EXIT_CONFIGS[m.model]
-      ? resolveSteppedVolumes(PARTIAL_EXIT_CONFIGS[m.model]!, lot).flagged
-      : false,
+    infeasible:
+      m.model === 'scale_out_be'
+        ? resolveSixStageSteppedVolumes(lot).flagged
+        : PARTIAL_EXIT_CONFIGS[m.model]
+        ? resolveSteppedVolumes(PARTIAL_EXIT_CONFIGS[m.model]!, lot).flagged
+        : false,
     kpis: computePortfolioSimulation(setups, {
       ...baseCfg,
       exitModel: m.model,
     }).kpis,
   }));
-}
-
-export type AntiSlFilterId =
-  | 'night'
-  | 'pre_london'
-  | 'toxic'
-  | 'single_ls'
-  | 'pure_flag'
-  | 'friction';
-
-export const ANTI_SL_FILTER_DEFS: Array<{
-  id: AntiSlFilterId;
-  title: string;
-  matches: (setup: SimulatedTradeSetup, riskPipsOverride?: number) => boolean;
-}> = [
-  {
-    id: 'night',
-    title: '🌙 فیلتر ساعات شبانه و اسپرد رول‌اور (۲۲:۰۰ تا ۰۴:۰۰)',
-    matches: (setup) => isNightSessionHour(setup.entryTimeMs),
-  },
-  {
-    id: 'pre_london',
-    title: '⏰ فیلتر ساعت ۰۷:۰۰ هانت نقدینگی قبل از لندن',
-    matches: (setup) => isPreLondonHour(setup.entryTimeMs),
-  },
-  {
-    id: 'toxic',
-    title: '⚠️ فیلتر زنجیره‌های فرسایشی سمی (Toxic Chains)',
-    matches: (setup) => isToxicPattern(setup.roleTag || ''),
-  },
-  {
-    id: 'single_ls',
-    title: '🔍 فیلتر باکس‌های منفرد LS بدون تاییدیه تلاقی',
-    matches: (setup) =>
-      isSingleLSPattern(canonicalizeRoleForFilter(setup.roleTag || '')),
-  },
-  {
-    id: 'pure_flag',
-    title: '🚩 فیلتر فلگ‌های ساده بدون تلاقی (Flag-BU / Flag-BE)',
-    matches: (setup) =>
-      setup.identity
-        ? setup.identity.roles.length === 0
-        : isPureNoiseFlag(canonicalizeRoleForFilter(setup.roleTag || '')),
-  },
-  {
-    id: 'friction',
-    title: '💰 فیلتر عدم تناسب ریسک کوچک (< 2.2 پیپ) با کمیسیون بروکر',
-    matches: (setup, riskPipsOverride) =>
-      (riskPipsOverride ?? setup.riskPips ?? 5) < 2.2,
-  },
-];
-
-/** Returns true when a setup is blocked by any active anti-SL filter. */
-export function setupMatchesAnyAntiSlFilter(
-  setup: SimulatedTradeSetup,
-  activeFilters: Set<AntiSlFilterId>,
-  slMode?: StopLossMode
-): boolean {
-  if (activeFilters.size === 0) return false;
-  const riskPips =
-    (slMode ? setup.slModes?.[slMode]?.riskPips : undefined) ??
-    setup.riskPips ??
-    5;
-  for (const def of ANTI_SL_FILTER_DEFS) {
-    if (activeFilters.has(def.id) && def.matches(setup, riskPips)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function buildAntiSlFilterAudit(
-  allEvaluatedSetups: SimulatedTradeSetup[],
-  cfg: DashboardMoneyConfig
-): FilterAuditRow[] {
-  const sim = computePortfolioSimulation(allEvaluatedSetups, cfg);
-  const trades = sim.evaluatedTrades;
-
-  return ANTI_SL_FILTER_DEFS.map((d) => {
-    const caught = trades.filter((t) => d.matches(t.setup, t.riskPips));
-    const savedStops = caught.filter((t) => classifyOutcome(t.netMoney, t.effectiveR) === 'loss').length;
-    const missedWins = caught.filter((t) => classifyOutcome(t.netMoney, t.effectiveR) === 'win').length;
-    const removedCount = caught.length;
-    const precisionPct =
-      removedCount > 0
-        ? Number(((savedStops / removedCount) * 100).toFixed(1))
-        : 0;
-    // If sum of caught trades was negative (-$18), blocking them IMPROVES net P/L by +$18!
-    const sumCaughtMoney = caught.reduce((s, t) => s + t.netMoney, 0);
-    return {
-      id: d.id,
-      title: d.title,
-      removedCount,
-      savedStops,
-      missedWins,
-      precisionPct,
-      moneySavedImpact: Number((-sumCaughtMoney).toFixed(2)),
-    };
-  });
 }
 
 export function buildPeriodBreakdowns(evaluatedTrades: EvaluatedMoneyTrade[]): {
@@ -1218,6 +1196,135 @@ export function computeWeeklyStats(
     worstWeekMoney: activeWeeks > 0 ? Number(Math.min(...sums).toFixed(2)) : 0,
     profitableWeeksPct:
       activeWeeks > 0 ? Number(((profitableWeeks / activeWeeks) * 100).toFixed(1)) : null,
+  };
+}
+
+export interface MonthlyCell {
+  /** 'YYYY-MM' (UTC) */
+  monthKey: string;
+  /** 'MM' (or 'YY/MM' when the whole range spans more than one calendar year) */
+  labelShort: string;
+  trades: number;
+  netMoney: number;
+  state: 'profit' | 'loss_or_flat' | 'no_trade';
+}
+
+export interface StagnationMonthlyStats {
+  maxStagnationDays: number;
+  activeMonths: number;
+  profitableMonths: number;
+  totalMonths: number;
+  profitableMonthsPct: number | null;
+  monthlyCells: MonthlyCell[];
+}
+
+function monthKeyOf(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Longest time (days) for equity to reach a new high-water mark over closed trades, plus
+ * calendar-month (UTC, keyed by entry time) profit distribution across the range.
+ */
+export function computeStagnationStats(
+  trades: EvaluatedMoneyTrade[],
+  rangeFromMs: number,
+  rangeToMs: number
+): StagnationMonthlyStats {
+  const closed = trades
+    .filter((t) => t.isClosed !== false)
+    .map((t) => ({
+      t,
+      exitMs: t.exitTimeMs || t.setup.entryTimeMs,
+    }))
+    .sort(
+      (a, b) =>
+        a.exitMs - b.exitMs ||
+        a.t.setup.entryTimeMs - b.t.setup.entryTimeMs ||
+        (a.t.setup.id ?? '').localeCompare(b.t.setup.id ?? '')
+    );
+
+  // maxStagnationDays
+  let maxStagMs = 0;
+  if (closed.length > 0) {
+    const firstExitMs = closed[0].exitMs;
+    const anchorMs = rangeFromMs > 0 ? Math.min(rangeFromMs, firstExitMs) : firstExitMs;
+    let cumNet = 0;
+    let peakNet = 0;
+    let peakTimeMs = anchorMs;
+    for (const { t, exitMs } of closed) {
+      cumNet = Number((cumNet + t.netMoney).toFixed(4));
+      if (exitMs > peakTimeMs) maxStagMs = Math.max(maxStagMs, exitMs - peakTimeMs);
+      if (cumNet > peakNet + 1e-6) {
+        peakNet = cumNet;
+        peakTimeMs = exitMs;
+      }
+    }
+    if (rangeToMs > peakTimeMs) maxStagMs = Math.max(maxStagMs, rangeToMs - peakTimeMs);
+  }
+  const maxStagnationDays = Math.max(0, Math.round(maxStagMs / 86_400_000));
+
+  // monthly buckets (UTC, by entry time)
+  const sums = new Map<string, { trades: number; netMoney: number }>();
+  for (const t of trades) {
+    if (t.isClosed === false) continue;
+    const key = monthKeyOf(t.setup.entryTimeMs);
+    const cell = sums.get(key) ?? { trades: 0, netMoney: 0 };
+    cell.trades += 1;
+    cell.netMoney += t.netMoney;
+    sums.set(key, cell);
+  }
+
+  // build the full month list of the range (or of the trades' span when the range is invalid)
+  let fromKey = rangeFromMs > 0 && rangeToMs >= rangeFromMs ? monthKeyOf(rangeFromMs) : '';
+  let toKey = rangeFromMs > 0 && rangeToMs >= rangeFromMs ? monthKeyOf(rangeToMs) : '';
+  if (!fromKey) {
+    const keys = [...sums.keys()].sort();
+    fromKey = keys[0] ?? monthKeyOf(rangeFromMs > 0 ? rangeFromMs : Date.now());
+    toKey = keys[keys.length - 1] ?? fromKey;
+  }
+  const monthlyCells: MonthlyCell[] = [];
+  let [y, m] = fromKey.split('-').map(Number);
+  const endY = Number(toKey.split('-')[0]);
+  const endM = Number(toKey.split('-')[1]);
+  const multiYear = endY > y;
+  while (y < endY || (y === endY && m <= endM)) {
+    const key = `${y}-${String(m).padStart(2, '0')}`;
+    const s = sums.get(key);
+    const cellTrades = s?.trades ?? 0;
+    const cellNet = Number((s?.netMoney ?? 0).toFixed(2));
+    monthlyCells.push({
+      monthKey: key,
+      labelShort: multiYear ? `${String(y % 100).padStart(2, '0')}/${String(m).padStart(2, '0')}` : String(m).padStart(2, '0'),
+      trades: cellTrades,
+      netMoney: cellNet,
+      state:
+        cellTrades === 0
+          ? 'no_trade'
+          : cellNet > 0
+            ? 'profit'
+            : 'loss_or_flat',
+    });
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+
+  const activeMonths = monthlyCells.filter((c) => c.trades > 0).length;
+  const profitableMonths = monthlyCells.filter((c) => c.state === 'profit').length;
+  return {
+    maxStagnationDays,
+    activeMonths,
+    profitableMonths,
+    totalMonths: monthlyCells.length,
+    profitableMonthsPct:
+      activeMonths > 0
+        ? Number(((profitableMonths / activeMonths) * 100).toFixed(1))
+        : null,
+    monthlyCells,
   };
 }
 

@@ -1,3 +1,4 @@
+import { admitPatternTrades } from './tradeSimulator';
 import { summarizeTradeStats } from './tradeStatsSummary';
 import { Candle } from '../../types/chart';
 import { evaluateTradeWithExitModel } from './exitModelEvaluator';
@@ -345,7 +346,7 @@ export function applyTradeLedger(params: {
   const allEvaluatedTrades = all.map((e) => e.trade);
   // 'reset': the current lock decides (a recorded trade keeps the node name it had at entry, so re-check it).
   // 'keep': the lock in force when the trade was first recorded decided, so earlier trades stay.
-  const trades = all
+  const candidates = all
     .filter(
       (e) =>
         e.active &&
@@ -354,6 +355,7 @@ export function applyTradeLedger(params: {
     .map((e) => resolveLedgerEntryTrade(e.trade, settings, keepOnLockChange));
 
   // One shared rule (M-01 / M-02): only closed trades are a win or a loss, open ones are outside win rate and net R
+  const trades=admitPatternTrades(candidates,settings);
   const tradeStats = summarizeTradeStats(trades);
 
   return {

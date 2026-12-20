@@ -81,7 +81,7 @@ export function bucketStartMs(tsMs: number, tf: FlagProTimeframe, alignment: Htf
 
   // 1W: walk back to the Sunday trading day (the open's UTC date equals its New York date)
   const openUtcDay = Math.floor(dayStart / DAY_MS);
-  const weekday = new Date(dayStart).getUTCDay();
+  const weekday = (((openUtcDay + 4) % 7) + 7) % 7;
   return nyDayOpenForUtcDay(openUtcDay - weekday);
 }
 

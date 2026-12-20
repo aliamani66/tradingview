@@ -1,4 +1,5 @@
 import {
+  advanceExitBlock,
   finalizeSegmentsSync,
   unpackCandlesFromFloat64,
   walkSegmentWithStats,
@@ -26,7 +27,7 @@ ctx.onmessage = (ev: MessageEvent<WorkerRequest>) => {
     cancelled = false;
     try {
       const m1 = unpackCandlesFromFloat64(msg.m1);
-      const { timelines, stepsRun } = walkSegmentWithStats({
+      const { timelines, stepsRun, firstObservedMs } = walkSegmentWithStats({
         spec: msg.spec,
         m1,
         segFromMs: msg.segFromMs,
@@ -43,7 +44,7 @@ ctx.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         },
       });
 
-      ctx.postMessage({ type: 'done', timelines, stepsRun });
+      ctx.postMessage({ type: 'done', timelines, stepsRun, firstObservedMs });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message === 'cancelled') {
@@ -55,11 +56,21 @@ ctx.onmessage = (ev: MessageEvent<WorkerRequest>) => {
     return;
   }
 
+  if (msg.type === 'advance') {
+    try {
+      const block = advanceExitBlock(msg.spec, msg.block, unpackCandlesFromFloat64(msg.m1));
+      ctx.postMessage({ type: 'advanced', block });
+    } catch (err) {
+      ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+
   if (msg.type === 'finalize') {
     cancelled = false;
     try {
       const m1 = unpackCandlesFromFloat64(msg.m1);
-      const { trades, nodeCount, timelines } = finalizeSegmentsSync({
+      const { trades, nodeCount, timelines, warmupSpentNodeKeys } = finalizeSegmentsSync({
         spec: msg.spec,
         m1,
         segTimelines: msg.segTimelines,
@@ -68,7 +79,7 @@ ctx.onmessage = (ev: MessageEvent<WorkerRequest>) => {
         skipNodeKeys: msg.skipNodeKeys ? new Set(msg.skipNodeKeys) : undefined,
         seedHtf: msg.seedHtf,
       });
-      ctx.postMessage({ type: 'finalized', trades, nodeCount, timelines });
+      ctx.postMessage({ type: 'finalized', trades, nodeCount, timelines, warmupSpentNodeKeys });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message === 'cancelled') {

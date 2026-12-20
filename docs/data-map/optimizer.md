@@ -19,8 +19,7 @@
 |---|---|---|---|
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, define | `OptimizerProfile`, `searchStrategies`, `extractTopStrategies`, `extractStrategyCategories`, `StrategyCategories`, `STRATEGY_CATEGORY_ORDER`, `pickDefaultCategory`, `analyzeBacktestRun`, `TOP_STRATEGIES_QUOTAS` | Defines the profile shape, runs the two-stage search, ranks and groups results and builds the run report. |
 | `frontend/src/flagpro/dashboard/validationLab.ts` | use | `extractStrategyCategories`, `pickDefaultCategory`, `loadAnalyzerRules` | `smart_analyzer` fold selection reuses optimizer categories on the train pool only, skipping `accountWiped` profiles. |
-| `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, show | `extractStrategyCategories`, `analyzeBacktestRun`, `OptimizerProfile`, `StrategyCategoryId`, `STRATEGY_CATEGORY_LABELS_FA` | Runs the category search, shows the tabs and rows and applies the selected profile. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use | `extractStrategyCategories`, `pickDefaultCategory` | Auto-runs `extractStrategyCategories` with `analyzerMaxEqDdCapPct` and saved risk limits and applies the first non-wiped profile in `pickDefaultCategory`. |
+| `frontend/src/flagpro/dashboard/BacktestAnalyzerView.tsx` | use, show | `analyzeBacktestRun` | Builds and shows the per-run manual analysis report (hours, timeframes, zones, recommendations) in the manual basket & filter workbench. |
 
 ## Inconsistencies
 

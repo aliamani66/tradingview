@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Candle } from '../../types/chart';
-import { finalizeSegmentsSync, finalizeWithOpenTradeExtension } from '../backtest/runner';
+import { advanceExitBlock, finalizeSegmentsSync, finalizeWithOpenTradeExtension } from '../backtest/runner';
 import { NodeInterval, NodeTimeline } from '../backtest/nodeTimeline';
 import {
   BacktestRunSpec,
@@ -236,7 +236,7 @@ describe('K-01 — open trades at a chunk border are continued, not deleted', ()
 
     // A second node of the same chunk that already closed inside the chunk's own data.
     // It is added by the first pass only, the way a closed trade of the chunk would be.
-    const seenKeys: Array<Set<string> | undefined> = [];
+    const seenKeys: string[][] = [];
     let closedNeighbour: BacktestTrade | null = null;
     const res = await finalizeWithOpenTradeExtension({
       spec: SPEC,
@@ -244,20 +244,19 @@ describe('K-01 — open trades at a chunk border are continued, not deleted', ()
       segTimelines: [[openTl]],
       segStartsMs: [T0],
       extend: { loadMore: loaderFor(full), untilMs: BASE_TS + TOTAL * M1_MS },
-      runFinalize: (m1, onlyNodeKeys) => {
-        seenKeys.push(onlyNodeKeys);
-        const r = finalizeSegmentsSync({ spec: SPEC, m1, segTimelines: [[openTl]], segStartsMs: [T0], onlyNodeKeys });
-        if (seenKeys.length === 1) {
-          closedNeighbour = { ...r.trades[0], id: 'bt_closed_neighbour', nodeKey: '5m|closed|2', isOpen: false };
-          return { ...r, trades: [...r.trades, closedNeighbour] };
-        }
-        return r;
+      advance: async (block, bars) => {
+        seenKeys.push(block.trades.map(t => t.nodeKey));
+        return advanceExitBlock(SPEC, block, bars);
+      },
+      runFinalize: (m1) => {
+        const r = finalizeSegmentsSync({ spec: SPEC, m1, segTimelines: [[openTl]], segStartsMs: [T0] });
+        closedNeighbour = { ...r.trades[0], id: 'bt_closed_neighbour', nodeKey: '5m|closed|2',
+          isOpen: false, isClosed: true, slModes: {} as BacktestTrade['slModes'] };
+        return { ...r, trades: [...r.trades, closedNeighbour] };
       },
     });
 
-    expect(seenKeys).toHaveLength(2);
-    expect(seenKeys[0]).toBeUndefined();
-    expect(Array.from(seenKeys[1] ?? [])).toEqual(['5m|open|1']);
+    expect(seenKeys).toEqual([['5m|open|1']]);
     const byKey = new Map(res.trades.map((t) => [t.nodeKey, t]));
     expect(Array.from(byKey.keys()).sort()).toEqual(['5m|closed|2', '5m|open|1']);
     expect(byKey.get('5m|closed|2')).toEqual(closedNeighbour);
@@ -295,6 +294,27 @@ describe('K-01 — open trades at a chunk border are continued, not deleted', ()
     expect(res.trades[0].isOpen).toBe(false);
     expect(res.trades[0].exitTimeMs).toBe(BASE_TS + SL_IDX * M1_MS);
     expect(res.boundaryStillOpenTrades).toBe(0);
+  });
+
+  it.each([60, 300] as const)('continues exact exit tracks across many small blocks (%is)', async stepSec => {
+    const full = makeFullSeries();
+    const spec = { ...SPEC, stepSec, spreadPips: 0.1 };
+    const timelines = [makeTimeline('5m|open|1', T0)];
+    if (stepSec === 300) {
+      full[ENTRY_IDX] = flatBar(ENTRY_IDX);
+      full[ENTRY_IDX + 5] = flatBar(ENTRY_IDX + 5, { low: 2009.8 });
+    }
+    // Give trailing and fixed tracks different outcomes before the final stop.
+    full[CUT_IDX + 15] = flatBar(CUT_IDX + 15, { high: 2027 });
+    full[CUT_IDX + 205] = flatBar(CUT_IDX + 205, { low: 2008 });
+    const args = { spec, segTimelines: [timelines], segStartsMs: [T0] };
+    const reference = finalizeSegmentsSync({ ...args, m1: full });
+    expect(reference.trades).toHaveLength(1);
+    const res = await finalizeWithOpenTradeExtension({
+      ...args, m1: full.slice(0, CUT_IDX),
+      extend: { loadMore: loaderFor(full), untilMs: BASE_TS + TOTAL * M1_MS, blockMs: 171 * M1_MS },
+    });
+    expect(res.trades).toEqual(reference.trades);
   });
 
   it('without an extension the result is the plain finalize', async () => {

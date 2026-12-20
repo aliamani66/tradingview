@@ -365,66 +365,6 @@ describe('BacktestAnalyzerView risk threshold UI', () => {
     expect(html).toContain('value="35"');
   });
 
-  it('renders topProfit rows cleanly when riskClass is null (outside high-risk limits)', () => {
-    const nullRiskProfile: OptimizerProfile = {
-      rank: 1,
-      goal: 'max_profit',
-      compositeScore: 60,
-      returnToDdRatio: 2,
-      titleFa: 'test',
-      subtitleFa: 'test',
-      slMode: 'atr_buffer',
-      slModeTitleFa: 'ATR',
-      exitModel: 'scale_out_be',
-      exitModelTitleFa: 'Scale',
-      sessionId: 'all_24h',
-      sessionTitleFa: 'کل روز',
-      allowedTfs: ['M5'],
-      allowedHours: [0, 1, 2],
-      side: 'ALL',
-      selectedZoneKeys: ['M5 Origin(H4) BU'],
-      trades: 10,
-      winRate: 25,
-      profitFactor: 1.5,
-      netProfit: 200,
-      maxDdMoney: 300,
-      maxDdPct: 30,
-      maxEquityDdMoney: 350,
-      maxEquityDdPct: 35,
-      oosConsistent: true,
-      last30Pf: 1.4,
-      last30NetMoney: 80,
-      last30Trades: 4,
-      trainSplitActive: true,
-      riskClass: null,
-      activeWeeks: 4,
-      profitableWeeks: 3,
-      totalWeeks: 4,
-      worstWeekMoney: -20,
-      profitableWeeksPct: 75,
-    };
-    const html = renderToStaticMarkup(
-      React.createElement(BacktestAnalyzerView, {
-        trades: sampleTrades,
-        moneyCfg,
-        activeFilter: null,
-        onApplyToDashboard: () => {},
-        onNotify: () => {},
-        subTab: 'output',
-        activeCategory: 'topProfit',
-        categories: {
-          low: [],
-          medium: [],
-          high: [],
-          topProfit: [nullRiskProfile],
-          totalWeeks: 4,
-        },
-      })
-    );
-    expect(html).toContain('M5');
-    expect(html).toContain('$200');
-  });
-
   it('commitAllRiskDrafts flushes all pending risk limit drafts cleanly and ignores invalid drafts', () => {
     const flushed = commitAllRiskDrafts(T, {
       lowMinWinRate: '72',
@@ -438,7 +378,7 @@ describe('BacktestAnalyzerView risk threshold UI', () => {
     expect(flushed.lowMaxEquityDdPct).toBe(T.lowMaxEquityDdPct);
   });
 
-  it('shows Save & Apply button in risk threshold card and spinning computing indicator while analyzing', () => {
+  it('shows Save & Apply button in risk threshold card', () => {
     const settingsHtml = renderToStaticMarkup(
       React.createElement(BacktestAnalyzerView, {
         trades: sampleTrades,
@@ -451,19 +391,5 @@ describe('BacktestAnalyzerView risk threshold UI', () => {
     );
     expect(settingsHtml).toContain('ذخیره و بازمحاسبه');
     expect(settingsHtml).toContain('ذخیرهٔ خودکار فعال');
-
-    const busyHtml = renderToStaticMarkup(
-      React.createElement(BacktestAnalyzerView, {
-        trades: sampleTrades,
-        moneyCfg,
-        activeFilter: null,
-        onApplyToDashboard: () => {},
-        onNotify: () => {},
-        subTab: 'output',
-        isCalculating: true,
-      })
-    );
-    expect(busyHtml).toContain('در حال محاسبه...');
-    expect(busyHtml).toContain('animate-spin');
   });
 });

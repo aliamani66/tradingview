@@ -4,6 +4,18 @@
 
 ## نقشه راه و تسک‌های آینده (اولویت‌بندی‌شده توسط مالک)
 
+### ⭐ اصلی‌ترین مسئله و مأموریت پروژه (اولویت اول مالک — ثبت‌شده در ۲۰۲۶-۱۲-۲۰)
+
+#### F-11 — بررسی عمیق و حل ریشه‌ایِ مسئلهٔ اصلی مالک: «پیدا کردن واقعاً سودده‌ترین ناحیه، زنجیره و زیرزنجیره بدون پیچیدگیِ فلج‌کننده و بدون سوگیری» ✓ (تکمیل شد — ۲۰۲۶-۱۲-۲۰، تسک‌های `N-37` تا `N-39`)
+- **صورت‌مسئلهٔ اصلی مالک:** تمام هدف موتور بک‌تست و داشبورد این است که در نهایت یک جواب روشن، واقعی و قابل معامله از **همین دیتای بک‌تست فعلی** به تریدر بدهد: **دقیقاً کدام ناحیه (گره)، در دلِ کدام زنجیرهٔ علّی و کدام زیرزنجیره / والد تودرتو واقعاً خوب و ماه‌به‌ماه سودده است؟**
+- **نتیجهٔ جلسهٔ طراحی عمیق با مالک (۲۰۲۶-۱۲-۲۰ — [سند طراحی مصوب](superpowers/specs/2026-12-20-flagpro-monthly-80-20-screener-design.md)):**
+  1. **ادغام یکپارچه در منوی `غربال‌گر ماهانه (۸۰/۲۰)` (`monthly_screener`):** به‌جای ساختن دو ابزار جدا یا دست زدن به `PatternLab`، کل منطق `F-11` در همین منوی واحد و خلوت پیاده‌سازی می‌شود.
+  2. **جلوگیری از خرد شدن نام گره‌ها + کشف زنجیره و والد تودرتو:** افزودن دسته‌بندی پیش‌فرض `تایم‌فریم + نقش اصلی` (`core_role`) کنار `tf_role_family` و `exact`، و اسکن هم‌زمان تک‌ناحیه‌ها + زیرزنجیره‌های علّی/تودرتو (`HTF ⊃ LTF`، سواپ، لنگر `IP`، `DP/Mouth`، جد علّی و فضای باز `Room-to-Wall`) با نمایش جهش عملکرد نسبت به گره خام.
+  3. **دو گزارش کاملاً تفکیک‌شده (هر دو ماه‌به‌ماه روی کل ۸۰٪ اول، بدون نصف کردن تاریخچه):**
+     - **گزارش ۱ — شکارچی‌های وین‌ریت بالا (`1:2` با `WR ≥ 50%`):** نواحی و زنجیره‌های با وین‌ریت بالای ۵۰٪ و سوددهی ماه‌به‌ماه.
+     - **گزارش ۲ — پرتاب‌گرهای ریوارد بالا (`1:6` / `1:4+` حتی با `WR < 50%`):** نواحی و زنجیره‌های قدرتمندی که حتی با وین‌ریت زیر ۵۰٪، روی تارگت‌های بزرگ `1:6` ماه‌به‌ماه سود می‌دهند.
+  4. **ضدسوگیری ۱۰۰٪:** پالایش مرزی ۸۰/۲۰ روی همهٔ مدل‌ها، سپر استاپ همسایه، و آزمون یک‌باره روی ۲۰٪ پایانی قفل‌شده + ارسال یک‌کلیکی به سبد و چارت زنده (به ترتیب در تسک‌های لقمهٔ آمادهٔ **`N-37`، `N-38` و `N-39`** پایین همین فایل).
+
 ### کوتاه‌مدت (اولویت بالا — به ترتیب اجرا)
 
 #### F-02 — تست جامع موتور بک‌تست و راستی‌آزمایی تطابق کامل با ریپلای و بازار زنده — **تکمیل شد ✓ (۲۰۲۶-۱۲-۰۶، بندهای ۵۴ تا ۵۶ فهرست فیچرها)**
@@ -40,7 +52,10 @@
 #### F-06 — جدول احتمال واکنش گره‌ها (پیدا کردن گره‌های واقعاً قوی)
 - **سؤال مالک:** وقتی قیمت به یک گره می‌رسد، چقدر احتمال دارد از آن برگردد؟
 - **تعریف تأییدشدهٔ مالک:** «واکنش» = قیمت قبل از خوردن استاپ به `1R` برسد.
-- **تسک‌ها در همان فایل:** `W-01` انجام شد ✓ (۲۰۲۶-۱۲-۰۵؛ جدول از دیتای موجود، تب «احتمال واکنش گره‌ها»؛ اعداد تا بعد از `F-05` قطعی نیستند)، `W-02` ثبت «مبدأ/مقصد» قیمت روی هر معامله (با `N-10` یکی است؛ بعد از `F-05`)، `W-03` ساخت و آزمون استراتژی روی گره‌های قوی.
+- **تسک‌ها در همان فایل:**
+  - `W-01` انجام شد ✓ (۲۰۲۶-۱۲-۰۵؛ جدول از دیتای موجود، تب «احتمال واکنش گره‌ها»).
+  - `W-02` انجام شد ✓ (۲۰۲۶-۱۲-۰۶، همان `N-10` / تسک‌های `C-02` تا `C-05`، بند ۶۹ فهرست فیچرها).
+  - `W-03` انجام شد ✓ (۲۰۲۶-۱۲-۰۶؛ با تکمیل بخش «آزمون اعتبارسنجی» در `F-07` پوشش داده شده و کار کدنویسی دیگری ندارد).
 - **ترتیب نسبت به `F-05` (تصمیم مالک، ۲۰۲۶-۱۲-۰۵):** بعد از `F-05`. `W-01` را می‌شود زودتر ساخت، ولی عددهایش تا بعد از `F-05` قطعی نیستند.
 
 #### F-07 — بخش تازهٔ داشبورد: «آزمون اعتبارسنجی استراتژی» (`Walk-Forward` و `Purged K-Fold`) ✓ (تکمیل شد — ۲۰۲۶-۱۲-۰۶)
@@ -52,68 +67,66 @@
 - **انجام شد (۲۰۲۶-۱۲-۰۶):** هر ۶ تسک پلن اجرا و کامل شد — `docs/superpowers/plans/2026-12-05-flagpro-validation-lab.md` (موتور `dashboard/validationLab.ts` با Walk-Forward/Purged K-Fold و پالایش نشتی، تب «آزمون اعتبارسنجی» در داشبورد، سبد از نواحی پایدار). این طراحی جایگزین طرح قبلی ۸۰/۲۰ holdout شد. گیت‌های نهایی: `tsc` صفر خطا، ۴۵ تست اعتبارسنجی سبز، build موفق.
 - این بخش جایگزین آزمونِ `W-03` از `F-06` است. موتور بک‌تست را دست نمی‌زند، پس مستقل از `F-05` قابل ساخت است (عددهایش ایرادهای باز موتور را با خود دارند).
 
-### بعداً (تصمیم مالک، ۲۰۲۶-۱۲-۰۵)
+#### F-08 — فیلتر ضد درجا زدن، بازطراحی تب‌بندی، اجرای دستی و موتور حقیقت‌سنج آماری پایتونی (`V-02` تا `V-12`) ✓ (تکمیل شد — ۲۰۲۶-۱۲-۰۶، بندهای ۶۶ تا ۶۸ فهرست فیچرها)
+- هر ۱۱ تسک (`V-02` تا `V-12`) طبق `docs/superpowers/plans/2026-12-06-flagpro-stagnation-and-zone-sorting-tasks.md` کامل شد (جزئیات در بخش «انجام‌شده»).
 
-#### F-01 — اصلاح موتور زیگزاگ برای کشیدن کامل همهٔ گره‌های ریز و درشت
+#### F-09 — بازطراحی یک‌کلیکی «چکاپ ۴گانهٔ اعتبارسنجی»، موتور کاوشگر زیرزنجیره‌های علّی/تودرتو و تب مستقل «اسکن حقیقت‌سنج و ستاپ‌یاب» (`A-01` تا `A-04`) ✓ (تکمیل شد — ۲۰۲۶-۱۲-۱۸، بند ۸۰ فهرست فیچرها)
+- **تصمیم مالک (۲۰۲۶-۱۲-۱۸):** هر ۴ تسک (`A-01` تا `A-04`) طبق `docs/superpowers/plans/2026-12-17-flagpro-advanced-validation-suite-tasks.md` اجرا و تایید شد (جزئیات در بخش «انجام‌شده»).
+
+### ⛔ معلق / فعلاً انجام نشود (تصمیم مالک — ۲۰۲۶-۱۲-۱۸)
+
+> **قانون برای مدل اجرایی:** تسک‌های این بخش (`F-01`، `F-04` و همچنین `N-07`، `N-08`، `N-09`، `N-11`، `N-12`) فعلاً لازم نیست انجام شوند. هنگام اجرای «تسک‌های باز / صف اجرا» از روی این‌ها رد شو و فقط سراغ **صف اجرای فوری** برو.
+
+#### F-01 — اصلاح موتور زیگزاگ برای کشیدن کامل همهٔ گره‌های ریز و درشت [⛔ فعلاً انجام نشود]
 - **هدف:** موتور زیگزاگ (`frontend/src/flagpro/engine/zigzagEngine.ts` و اتصال آن به `boxDetector.ts` / `independentPivots.ts`) طوری اصلاح شود که با جزئیات کامل، **همهٔ گره‌های ریز و درشت** (تمام چرخش‌ها و سوئینگ‌های معتبر بدون جا افتادن ریزگره‌ها) را تشخیص دهد و بکشد.
 - **الزام همگام‌سازی:** این تغییر باید به‌طور کامل و یکسان **هم در خود اندیکاتور (چارت زنده و ریپلای)** و **هم در موتور بک‌تست** اعمال شود.
-- **وضعیت:** به گفتهٔ مالک در ۲۰۲۶-۱۲-۰۵ فعلاً عقب افتاد («موتور زیگزاگ را بعداً درست می‌کنیم») و کارِ کوتاه‌مدت بدون آن پیش می‌رود. قبل از `F-04` باید انجام شده باشد. طرح و فهرست تسک هنوز نوشته نشده است.
+- **وضعیت:** **فعلاً لازم نیست انجام شود** (تصمیم مالک ۲۰۲۶-۱۲-۰۶ و تأیید مجدد ۲۰۲۶-۱۲-۱۸). فقط با دستور صریح مالک باز شود.
 
-### بلندمدت (آخرین مرحله)
-
-#### F-04 — تبدیل نهایی اندیکاتور و استراتژی به اکسپرت متاتریدر (`MT5 Expert Advisor`)
+#### F-04 — تبدیل نهایی اندیکاتور و استراتژی به اکسپرت متاتریدر (`MT5 Expert Advisor`) [⛔ فعلاً انجام نشود — آخرین مرحله]
 - **پیش‌شرط قطعی:** فقط پس از تکمیل `F-01`، `F-02` و `F-05` (`F-03` انجام شده است) و اطمینان صددرصدی از اینکه موتور بک‌تست و اندیکاتور دقیقاً مطابق با لایو بازار و بدون خطا کار می‌کنند.
 - **هدف نهایی:** تبدیل کامل منطق اندیکاتور `FlagPro` (زیگزاگ اصلاح‌شده، تشخیص گره‌ها و نقش‌ها، قوانین سبد انتخاب / قفل نواحی، ورود لیمیت، محاسبه `SL` و مدیریت خروج پلکانی `TP`) به یک **اکسپرت متاتریدر ۵ (`MQL5 EA`)** قابل اجرا روی حساب واقعی/دمو.
+- **وضعیت:** **فعلاً لازم نیست انجام شود** (تصمیم مالک ۲۰۲۶-۱۲-۰۶ و تأیید مجدد ۲۰۲۶-۱۲-۱۸).
 
 ---
 
-## باز (موارد فنی ثبت‌شدهٔ قبلی)
+## باز (صف اجرای فوری + موارد معلق)
 
-- **کار مشخص دارند:** `N-02`، `N-05`، `N-10` (همان `W-02` از `F-06`)، `N-11` و `N-12`.
-- **فعلاً کاری ندارند:** `N-07` (تصمیم: همان که هست بماند)، `N-08` (پیشنهاد، منتظر تصمیم مالک) و `N-09` (فقط اگر چک‌باکس‌های قدیمی سایدبار لازم شد).
+- **▶ صف اجرای فوری:** پذیرش نهایی عملیاتی `F-10` در مرورگر باز است ([آزمایش‌های باقی‌مانده](F10-INTEGRATION.md)).
+- **⛔ معلق / فعلاً لازم نیست انجام شود (اجرا نشوند):** `F-01` (اصلاح زیگزاگ)، `F-04` (اکسپرت `MT5`)، `N-07` (همان که هست بماند)، `N-08` (پیشنهاد فیلتر فوق‌خلوت)، `N-09` (فیلترهای قدیمی سایدبار)، `N-11` (تست‌های سرعت)، `N-12` (چک چشمی دستی).
+- **انجام‌شده در ۲۰۲۶-۱۲-۰۷ تا ۱۲-۲۰:** `N-02`، `N-14..N-41`، `F-09` و `F-11` (به بخش «انجام‌شده» در انتهای فایل منتقل شدند).
 
-### N-02 — لبه‌ی چپِ به‌ارث‌رسیده وقتی گره‌ی بعدی گره‌ی زنده‌ی قبلی را جایگزین می‌کند
+### F-10 — منوی مستقل «کشف الگو و ساخت سبد» [پذیرش نهایی ۵۸ کارت باز است]
 
-- بخش اصلی انجام شد: گره‌ی بعدی دیگر گره‌ای را که قبل از شکل‌گیری‌اش شکسته شده جایگزین نمی‌کند، و دهانه‌یاب زمان را با لبه‌ی خود گره (`shapeStartMs`) می‌سنجد.
-- باقی‌مانده: وقتی جایگزینی درست است (گره‌ی قبلی هنوز نشکسته)، گره‌ی جدید لبه‌ی چپ گره‌ی قبلی را می‌گیرد و ممکن است کندل‌های آن بخش از سقف یا کف گره‌ی جدید بیرون بزنند.
-- نمونه‌ی واقعی: XAUUSD ۱ دقیقه، ۲۰ نوامبر ۲۰۲۶؛ گره‌ی ۰۵:۰۹–۰۵:۱۰ (سقف ۳۵۲۶٫۸) لبه‌ی چپ ۰۵:۰۳ را می‌گیرد که سقف کندلش ۳۵۲۸٫۹ است.
-- محل: مرحله‌ی ۴ در `frontend/src/flagpro/engine/boxDetector.ts` (`b2.t1Ms = b1.t1Ms`).
+1. **هدف** کشف نقش، زیرزنجیره و ترکیب مشترک بین نام‌های متفاوت، سنجش جداگانهٔ آینده و خانوادهٔ ندیده و ساخت سبد قابل رصد.
+2. **محل** [طراحی مسیر کاربر و معیارها](superpowers/specs/2026-12-19-flagpro-pattern-lab-design.md) و [۵۸ کارت اجرایی با ترتیب، فایل و تست](superpowers/plans/2026-12-19-flagpro-pattern-lab-tasks.md). ریشهٔ کد `frontend/src/flagpro/` است. مسیر خودکار و عملکرد در `PL-32A`، `PL-32B` و `PL-33A` آمده است. کاربر ناحیه یا مدل انتخاب نمی‌کند.
+3. **اجرا** پس از شروع پیاده‌سازی از `PL-01` آغاز کن. در هر نوبت بخش «وضعیت اجرا»، قرارداد مشترک، کارت موردنظر و بخش مرتبط از طرح به‌ویژه جدول زمان §۳ و قواعد سبد §۵٫۶ را بخوان. تب `pattern_lab` کنار `truth_scan` اضافه می‌شود. هیچ‌یک از دو تب قبلی جایگزین نمی‌شوند. کارت‌های حرف‌دار را مطابق ترتیب فایل انجام بده. پروفایل ثابت `PL-02A`، سقف دو شرط و سهمیه `PL-15A`، ضریب سود دقیق `PL-17A`، نقشهٔ مدل و فلات `PL-18A/19A`، حذف سه برد و فشار هزینه `PL-19B/19C`، ثبت فرضیه‌ها `PL-20A` و گزارش پنج‌وضعیتی `PL-31A/35A` جزو طراحی اصلی‌اند.
+4. **دام‌ها** کشف و انتخاب فقط در گذشتهٔ پالایش‌شده، آزمون خانواده با حذف کامل آن در آموزش، ثبت سابقهٔ مشاهدهٔ صندوق، اجرای اولین قانون با مدل اختصاصی و انتقال صریح کپی سبد. مثبت شدن نمونهٔ قبلی معیار تحویل نیست. تقویم گسترشی ثابت است. برای هر ستاپ هر ۳۶ ترکیب استاپ و خروج در بخش کشف رقابت می‌کنند. بهترین جفت پایدار همان ستاپ پیش از تأیید ثابت می‌شود. انتخاب برنده با بیشترین سود یک سلول، استفاده از PF گرد شده، جایگزینی پس از تأیید و اجبار وین‌ریت ۵۰٪ ممنوع است. نتایج یک قاعدهٔ محلی و مدرک تعمیم آن جدا هستند. حذف معامله بر اساس خروج مدل‌های دیگر مختص مرحلهٔ کشف است. سبدِ فاقد سقف معتبر صرفاً پیش‌نمایش پژوهشی دارد.
+5. **تست اول** برای `PL-01` رندر منوی جدید و حفظ دو گزینهٔ قبلی را در `frontend/src/flagpro/__tests__/patternLabMenu.test.ts` قبل از تغییر منو بررسی کن. سناریوهای سایر بسته‌ها در کارت خودشان آمده‌اند.
+6. **بررسی** از `frontend` دستور اختصاصی کارت، `npx tsc --noEmit` و `node scripts/dataMapCheck.mjs` را اجرا کن. پایان کار با `npx vitest run` و `npm run build` است.
 
-### N-05 — دیتای Yahoo: کندل‌های ناهم‌تراز
-
-- در دیتای واردشده چند کندل با زمانِ غیرِ سرِ بازه هست (۵ تا در H1 و ۱ تا در ۵ دقیقه؛ آخرین کندل زنده‌ی Yahoo).
-- کار: هنگام وارد کردن، زمان کندل‌ها به ابتدای بازه گرد شود یا این کندل‌ها کنار گذاشته شوند (`parse_yahoo_chart_json` در `backend/dukascopy_service.py`).
-
-### N-07 — گره‌های موقتِ یک‌کندلی در ریپلای
+### N-07 — گره‌های موقتِ یک‌کندلی در ریپلای [⛔ فعلاً انجام نشود]
 
 - در اجرای دقیقه‌به‌دقیقه روی دیتای واقعی (XAUUSD ۱ دقیقه، ۲۰ نوامبر ۲۰۲۶، ۰۵:۰۰ تا ۰۹:۰۰ UTC) پنج گره فقط یک کندل دیده شدند و بعد دیگر ساخته نشدند، چون یکی از دو پیوتشان در زیگزاگ نبود. نمونه: گره‌ی صعودی M1 بین ۳۵۵۷٫۸ و ۳۵۶۲٫۱ در ۰۶:۵۷.
 - حدس تأییدنشده: از `buildPivotsWithFrontierBreakoutRecovery` در `frontend/src/flagpro/engine/boxDetector.ts` می‌آید که گره را قبل از ثبت پیوت توسط زیگزاگ می‌کشد.
 - تصمیم لازم: ملاک فقط زیگزاگ باشد (گره دیرتر ظاهر شود) یا رفتار فعلی بماند. فعلاً تصمیم: همین که هست بماند.
 
-### N-08 — ظاهر و پنهان شدن گره‌ها با «فیلتر فوق‌خلوت» در ریپلای
+### N-08 — ظاهر و پنهان شدن گره‌ها با «فیلتر فوق‌خلوت» در ریپلای [⛔ فعلاً انجام نشود]
 
 - در همان اجرا (پیش از اصلاح `N-03` در ۲۰۲۶-۱۲-۰۲) از ۱۱۲ بار غیب شدن گره، ۴۶ بار فقط فیلتر فوق‌خلوت (`selectSmartVisibleBoxes`) گره‌ی موجود را پنهان کرده بود و ۲۴ بار گره‌ی FTR بود. بخش FTR با حذف گره‌های مصنوعی در `N-03` بسته شد؛ ۴۶ موردِ فیلتر هنوز باز است.
 - پیشنهاد مطرح‌شده و انجام‌نشده: گره‌ای که یک بار نمایش داده شد تا وقتی نشکسته روی چارت بماند.
 - راه فعلی: برداشتن تیک «فیلتر فوق‌خلوت» در پنل.
 
-### N-09 — برگرداندن قفل سلاطین و فیلترهای ضد استاپ (جزئی)
+### N-09 — برگرداندن قفل سلاطین و فیلترهای ضد استاپ (جزئی) [⛔ فعلاً انجام نشود]
 
 - **بخش انجام‌شده در داشبورد و سبد انتخاب:** انتخاب نواحی سودده از روی آمار داشبورد و ارسال آن‌ها به چارت از طریق قفل نواحی (`ZoneLock` / سبد انتخاب) و همچنین فیلترهای ضد استاپ در داشبورد (`ANTI_SL_FILTER_DEFS`) پیاده شده و فعال هستند.
 - **بخش باقی‌مانده در موتور چارت:** کلید قدیمی `TRADE_FILTERS_ACTIVE = false` در `frontend/src/flagpro/engine/tradeFilters.ts` همچنان خاموش است تا فهرست ثابت ۱۸ سلطان قدیمی در `isQualifiedGoldenKing` اعمال نشود؛ اگر نیاز به استفادهٔ مستقیم از چک‌باکس‌های قدیمی سایدبار بود باید این بخش بازنگری شود.
 
-### N-10 — استخراج قوانین هوشمند از بک‌تست با هوش مصنوعی (زمینه لحظه ورود و فاصله تا محدوده مهم)
+### N-11 — تست‌های سرعت که در اجرای کامل گاهی رد می‌شوند [⛔ فعلاً انجام نشود]
 
-- **ثبت زمینه لحظه ورود (`entryContext` روی `BacktestTrade`):** در لحظه ورود هر معامله (بدون نگاه به آینده)، ذخیره شود که نزدیک‌ترین باکس **مخالفِ** نسوخته تایم‌فریم بالاتر (`H4`, `H1`, `15m`) چقدر با `entryPrice` فاصله داشته (بر حسب پیپ، `ATR` و ضریب `R` تا برخورد — Room to Opposing Zone)، و آیا گره داخل یک باکس هم‌جهت یا خلاف جهت تایم بالاتر بوده است.
-- **ارتباط:** بخش «مقصد» در تسک `W-02` از `F-06` همین است؛ با هم انجام شوند.
-- **خروجی تحلیلی آماده:** اسکریپت/دکمه خروجی آمار شرطی (بر پایه `nodeTypeKey` + تایم‌فریم + فاصله تا مانع + سشن + سایز باکس) برای کشف قوانین فیلتر (مثل «ورود نکردن وقتی نزدیک محدوده مهم مخالف هستیم») و آزمون روی ۳۰٪ خارج از نمونه.
+- سه تست زمان‌سنجی روی لب مرزند و وقتی همهٔ تست‌ها با هم اجرا می‌شوند (`npx vitest run`) گاهی بی‌تغییر در کد رد می‌شوند: `smartOptimizer.test.ts` (سقف ۲۵۰ میلی‌ثانیه)، `dashboardNodeTypes.test.ts` (سقف ۲۰۰) و `dashboardAnalytics.test.ts` (سقف ۳۰۰).
+- **تصمیم مالک (۲۰۲۶-۱۲-۰۶):** این تست‌ها جزو بیلد نیستند و کمی دیرتر اجرا شدنشان اهمیتی ندارد؛ کاری روی آن انجام نشود.
 
-### N-11 — تست‌های سرعت که در اجرای کامل گاهی رد می‌شوند
-
-- سه تست زمان‌سنجی روی لب مرزند و وقتی همهٔ تست‌ها با هم اجرا می‌شوند (`npx vitest run`) گاهی بی‌تغییر در کد رد می‌شوند: `smartOptimizer.test.ts` (سقف ۲۵۰ میلی‌ثانیه)، `dashboardNodeTypes.test.ts` (سقف ۲۰۰) و `dashboardAnalytics.test.ts` (سقف ۳۰۰). هر سه سقف هنوز در کد هست.
-- ثبت اولیه: وضعیت اجرای `docs/superpowers/plans/2026-12-03-flagpro-logic-review-fix-tasks.md` (۲۰۲۶-۱۲-۰۳). در اجرای کامل ۲۰۲۶-۱۲-۰۵ (پیش از شروع تسک‌ها) `smartOptimizer` و `dashboardAnalytics` قرمز بودند و ۵۸۷ تست دیگر سبز.
-- کار: این سه تست در اجرای کامل پایدار سبز شوند. تا آن موقع قبل از قضاوت، هر کدام سه بار جدا اجرا شود.
-
-### N-12 — نگاه کردن به صفحه برای سه تغییر ۱۲-۰۳ (`M-03`، `M-05`، `M-06`)
+### N-12 — نگاه کردن به صفحه برای سه تغییر ۱۲-۰۳ (`M-03`، `M-05`، `M-06`) [⛔ فعلاً انجام نشود — چک چشمی دستی]
 
 - این سه مورد فقط با تست بررسی شده‌اند و «نگاه کردن به رابط روی صفحه» در وضعیت اجرای `docs/superpowers/plans/2026-12-03-data-map-inconsistency-fix-tasks.md` به‌عنوان مانده ثبت شده است: شمارش «N+ باز» کنار ستون تعداد (`M-03`)، نشان ریسک جدول نوع گره با همان افت شناور تحلیلگر (`M-05`)، و حالت «پاک کردن / نگه داشتن قبلی‌ها» در قفل نواحی (`M-06`).
 - کار: یک بار با چشم روی داشبورد و چارت بررسی شود؛ اگر درست بود همین مورد بسته شود.
@@ -124,11 +137,256 @@
 
 > توجه: فهرست کامل فیچرها و تسک‌های کلان انجام‌شده (`M-01..M-08`، بازبینی منطقی `S-01..S-06` / `D-01..D-07` / `O-01..O-08` / `C-01`، یکپارچه‌سازی سبد انتخاب و بازطراحی داشبورد) در فایل‌های `docs/FLAGPRO_FEATURES_LOG.md` و `docs/superpowers/plans/2026-12-03-flagpro-logic-review-fix-tasks.md` به‌عنوان انجام‌شده ثبت شده‌اند. از فهرست `N-xx` این فایل نیز موارد زیر در کد انجام و بسته شده‌اند:
 
+### N-40 و N-41 — ۵ تارگت مستقل و آمار هفتگی در غربال‌گر ماهانه [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+- **N-40:** تفکیک کامل گزارش‌های غربال‌گر ماهانه به ۵ ترک مستقل `rr_1to2`, `rr_1to3`, `rr_1to4`, `rr_1to6`, `rr_1to10` (`MONTHLY_SCREENER_TRACKS_ORDER`) با فیلتر ۶دکمه‌ای + شمارنده، `perTrackVaultSummary` و fallback ایمن `resolveMonthlyScreenerTracks`.
+- **N-41:** اتصال `computeWeeklyStats` به ردیف‌های غربال‌گر ماهانه (نمایشی محض) و نمایش خط رنگی `هفته‌ها: X مثبت · Y منفی · Z بی‌معامله (از N هفته)` زیر نوار ماه‌ها + به‌روزرسانی `docs/data-map/weekly-stats.md`.
+
+### N-37 تا N-39 (`F-11`) — غربال‌گر ماهانه نواحی و زنجیره‌ها (۸۰/۲۰) [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+- **N-37:** پشتیبانی `FIXED_EXIT_CONFIGS` در `VALID_EXIT_MODELS` (`zoneLock.ts`، `useFlagProStore.ts`، `ZoneLockRulesCard.tsx`) بدون تغییر طول ۹تایی `EXIT_STRATEGY_MODELS` + افزودن `CoreNodeRole`، `selfCoreRole` و `ancestorRoleContains` به `SubChainMotifSpec` و `resolveCoreRoleOfTarget` (`subChainMotifEngine.ts`). تست‌های `zoneLock.test.ts`، `subChainMotifEngine.test.ts` و `flagProSyncBus.test.ts` سبز.
+- **N-38:** موتور خالص `dashboard/monthlyConsistentScreener.ts` با پارتیشن ۸۰/۲۰ پالایش‌شده روی تمام مدل‌های فعال، دسته‌بندی `core_role`، کشف ماه‌به‌ماه تک‌ناحیه + زنجیره/والد تودرتو (حداکثر ۲ تکه) در دو گزارش مجزای `۱:۲ وین‌ریت بالا` و `۱:۶ ریوارد بالا (حتی WR < 50%)` و آزمون یک‌بارهٔ ۲۰٪ (`evaluateMonthlyScreenerVault`). تست `monthlyConsistentScreener.test.ts` (۴/۴) سبز.
+- **N-39:** منوی مستقل `monthly_screener` در سایدبار (بعد از `pattern_lab`)، کامپوننت `DashboardMonthlyScreenerTab.tsx` و اتصال کامل به `FlagProDashboardApp.tsx` با `unmaskedRawPool`، ثبت `exposure.ts`، هشدار ضدسوگیری، پیش‌نمایش روی چارت و ارسال قوانین به سبد/چارت زنده. تست `monthlyScreenerTabUi.test.tsx`، `patternLabMenu.test.ts`، `truthScanStandaloneTab.test.ts`، `dataMapCheck`، `tsc --noEmit` و `npm run build` همه سبز.
+
+### N-29 — ذخیرهٔ نتایج «کشف الگو و ساخت سبد» (`PatternLab`) در SQLite بک‌اند + API [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+1. **هدف و علت ریشه‌ای:** در حال حاضر نتایج `PatternLab` فقط در حافظهٔ مرورگر و `localStorage` (`session.ts`) می‌مانند. برای اینکه اجرای از راه دور (`CLI`) بتواند خروجی پژوهش را ذخیره کند و کاربر بعداً از داشبورد ببیند، نیاز به جدول SQLite و اندپوینت REST مشابه اجراهای بک‌تست داریم.
+2. **محل دقیق در کد:**
+   - `Pro-Charts/backend/flagpro_service.py`: تابع `init_flagpro_sqlite` (حدود خط ۲۸ تا ۱۲۰) و انتهای فایل برای توابع CRUD.
+   - `Pro-Charts/backend/backtest_api.py`: کنار روت‌های `/runs` و `/presets` (حدود خط ۲۲۹ تا ۲۵۵).
+   - فایل جدید: `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/patternLabApi.ts`.
+3. **تغییر دقیق موردنیاز:**
+   - در `init_flagpro_sqlite` جدول `flagpro_pattern_lab_runs` را بساز با ستون‌های: `id TEXT PRIMARY KEY`, `run_id TEXT NOT NULL`, `symbol TEXT NOT NULL`, `profile_signature TEXT NOT NULL`, `status TEXT NOT NULL`, `preview_only INTEGER NOT NULL`, `selected_count INTEGER NOT NULL`, `net_money REAL NOT NULL`, `max_dd_money REAL NOT NULL`, `created_at_ms INTEGER NOT NULL`, `config_json TEXT NOT NULL`, `result_json TEXT NOT NULL` + ایندکس روی `(run_id, created_at_ms DESC)`.
+   - در `flagpro_service.py` چهار تابع اضافه کن: `save_pattern_lab_run(payload)`، `list_pattern_lab_runs(run_id: Optional[str] = None)` (فقط خلاصه بدون `result_json` سنگین)، `get_pattern_lab_run(pl_run_id)` (کامل با `config` و `result`)، و `delete_pattern_lab_run(pl_run_id)`.
+   - در `backtest_api.py` چهار اندپوینت زیر `/api/backtest/pattern-lab/runs` اضافه کن: `POST /`، `GET /` (با query اختیاری `run_id`)، `GET /{pl_run_id}` (۴۰۴ اگر نبود)، `DELETE /{pl_run_id}`.
+   - در `patternLabApi.ts` کلاینت تایپ‌شده (`saveRun`, `listRuns`, `getRun`, `deleteRun`) بساز که پایهٔ URL را عین `backtestApi.ts` (با پشتیبانی از `process.env.PROCHARTS_API_BASE` یا `http://127.0.0.1:8000`) بخواند.
+4. **مراقب باش خراب نشود (دام‌ها):**
+   - هرگز معاملات ۲۰٪ صندوق قفل‌شده (`vaultRows`) یا وضعیت مشاهدهٔ صندوق در `result_json` ذخیره نشود؛ فقط خروجی پژوهش روی ۸۰٪ نخست (`ResearchResult` + `PatternLabConfig`).
+   - در تست‌های بک‌اند همیشه دیتابیس موقت (`tmp_path`) بده تا به `flagpro_analytics.sqlite` اصلی دست نخورد.
+   - پس از تغییر `.py` بک‌اند برای تست زنده باید ری‌استارت شود.
+5. **تست TDD (اول قرمز، بعد سبز):**
+   - فایل جدید: `Pro-Charts/backend/tests/test_pattern_lab_store.py` — تست ذخیره، لیست با فیلتر `run_id` (مرتب نزولی زمانی و بدون برگرداندن `result_json` در لیست)، دریافت کامل یک رکورد، ۴۰۴ برای شناسهٔ ناموجود، و حذف.
+6. **دستورات راستی‌آزمایی نهایی:**
+   - از `Pro-Charts`: `backend\.venv\Scripts\python.exe -m pytest backend\tests\test_pattern_lab_store.py -q` و کل `backend\.venv\Scripts\python.exe -m pytest backend\tests -q`
+   - از `Pro-Charts/frontend`: `npx tsc --noEmit` و `node scripts/dataMapCheck.mjs`
+   - ثبت خلاصه در `Pro-Charts/docs/FLAGPRO_FEATURES_LOG.md` و انتقال `N-29` به بخش «انجام‌شده».
+
+### N-30 — موتور و اسکریپت CLI اجرای از راه دور «کشف الگو و ساخت خودکار سبد» (`npm run patternlab:cli`) [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+1. **هدف و علت ریشه‌ای:** مالک می‌خواهد مثل `npm run backtest:cli` بتواند کشف الگو و ساخت خودکار سبد (`PatternLab`) را از ترمینال / ریموت (SSH، اسکریپت یا ایجنت) بدون باز کردن مرورگر اجرا کند و نتیجه مستقیم در SQLite بک‌اند ذخیره شود.
+2. **محل دقیق در کد:**
+   - فایل جدید: `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/headlessPatternLab.ts`
+   - فایل جدید: `Pro-Charts/frontend/scripts/runPatternLabHeadless.mjs` (الگو از `Pro-Charts/frontend/scripts/runBacktestHeadless.mjs`)
+   - `Pro-Charts/frontend/package.json` (بخش `scripts`، کنار `backtest:cli` خط ۴۰)
+   - مراجع خواندنی (بدون تغییر در منطقشان): `research.ts`، `split.ts` (`splitPatternLabDataset`)، `config.ts` (`createDefaultPatternLabConfig`)، `profile.ts` (`buildResearchProfile`)، `patternLab.worker.ts`، `backtestApi.ts`، `patternLabApi.ts` (`N-29`).
+3. **تغییر دقیق موردنیاز:**
+   - در `headlessPatternLab.ts`:
+     - تابع `parsePatternLabCliArgs(argv)` با سه زیرفرمان:
+       - `run`: پرچم‌های `--run-id <id>` یا `--latest` (با `--symbol <SYM>` اختیاری)، `--max-open-risk <num>` + `--max-open-risk-unit pct|usd`، `--max-dd <num>` + `--max-dd-unit pct|usd`، `--lot <n>`، `--balance <n>`، `--commission <n>`، `--min-stop-pips <n>`، `--concurrency <n>`، `--no-save`، `--json`.
+       - `list`: پرچم‌های `--run-id <id>`، `--json`.
+       - `show`: پرچم‌های `--id <plRunId>`، `--json`.
+     - تابع `runHeadlessPatternLabCli(argv, deps?)`:
+       1. بک‌تست هدف را از `backtestApi.getRun(runId)` می‌خواند و دقیقاً با همان شروط `DashboardPatternLabTab.tsx` (تکمیل‌شده، غیرناقص، حداقل `anchorMonths` ماه در بخش ۸۰٪ پژوهش) اعتبارسنجی می‌کند؛ اگر ناقص بود با پیام فارسی و خروج غیرصفر متوقف می‌شود.
+       2. با `splitPatternLabDataset` داده را ۸۰/۲۰ جدا می‌کند و **صرفاً `devDataset.rows` و `cutoffMs`** را به `research()` می‌دهد (هرگز به `vaultRows` دست نمی‌زند).
+       3. پژوهش را با `research()` (با `Worker` شیم‌شده یا هم‌زمانی ۱ در صورت `--concurrency 1`) اجرا می‌کند و درصد پیشرفت را روی `stderr` چاپ می‌کند.
+       4. اگر `--no-save` نبود، نتیجه را با `patternLabApi.saveRun(...)` در SQLite ذخیره می‌کند.
+       5. خلاصهٔ نهایی (`plRunId`, `runId`, `symbol`, `selectedCount`, `previewOnly`, `netMoney`, `maxDdMoney`, `rules`, `stopReason`) را به‌صورت خوانا (یا JSON تمیز در حالت `--json`) روی `stdout` چاپ می‌کند.
+   - در `scripts/runPatternLabHeadless.mjs`: عین `runBacktestHeadless.mjs` دو باندل `esbuild` (`headlessPatternLab.ts` و `patternLab.worker.ts`) در `os.tmpdir()` بسازد، شیم `globalThis.Worker` (روی `node:worker_threads`) و `globalThis.navigator = { hardwareConcurrency: os.cpus().length }` را نصب کند و `runHeadlessPatternLabCli(process.argv.slice(2))` را اجرا کند.
+   - در `package.json`: `"patternlab:cli": "node scripts/runPatternLabHeadless.mjs"` اضافه شود.
+4. **مراقب باش خراب نشود (دام‌ها):**
+   - **قانون ضدنشت:** هرگز `vaultRows` نباید وارد `ResearchInput.rows` یا ورکر شود؛ در تست ثابت کن اگر تگ صندوق روی ردیف ۲۰٪ پایانی باشد، به `research` نمی‌رسد.
+   - `runResearch.ts` از `new URL('./patternLab.worker.ts', import.meta.url)` استفاده می‌کند که در باندل `esbuild` مسیرش تغییر می‌کند؛ در `headlessPatternLab.ts` کارخانهٔ ساخت ورکر (`createWorker`) را تزریق‌پذیر نگه دار و در `runPatternLabHeadless.mjs` از مسیر باندل‌شدهٔ `WORKER_OUT_FILE` استفاده کن تا مرورگر و `runResearch.ts` دست نخورند.
+   - اگر سقف ریسک (`--max-open-risk` و `--max-dd`) داده نشود، خروجی باید دقیقاً مثل مرورگر `previewOnly: true` ثبت شود (هرگز سقف ریسک جعلی نساز).
+5. **تست TDD (اول قرمز، بعد سبز):**
+   - فایل جدید: `Pro-Charts/frontend/src/flagpro/__tests__/headlessPatternLab.test.ts`
+   - سناریوها: (۱) پارس همهٔ پرچم‌های `run`/`list`/`show` و خطای پرچم نامعتبر، (۲) رد شدن بک‌تست ناقص یا کوتاه‌تر از ۱۲ ماه پژوهش، (۳) تضمین عدم عبور `vaultRows` به `research()` (فقط ۸۰٪ با `cutoffMs`)، (۴) ذخیرهٔ خودکار نتیجه از طریق `patternLabApi.saveRun` و عدم ذخیره با `--no-save`، (۵) خروجی معتبر JSON با `--json`.
+6. **دستورات راستی‌آزمایی نهایی:**
+   - از `Pro-Charts/frontend`: `npx vitest run src/flagpro/__tests__/headlessPatternLab.test.ts`، `npx tsc --noEmit`، `node scripts/dataMapCheck.mjs`، `npm run build`
+   - تست دودی CLI در صورت روشن بودن بک‌اند: `npm run patternlab:cli -- list --json`
+   - ثبت در `Pro-Charts/docs/FLAGPRO_FEATURES_LOG.md` و انتقال `N-30` به بخش «انجام‌شده».
+
+### N-31 — نمایش و بارگذاری نتایج اجراهای از راه دور در تب «کشف الگو و ساخت سبد» (`PatternLabWorkspace.tsx`) [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+1. **هدف و علت ریشه‌ای:** پس از اجرای از راه دور با `npm run patternlab:cli` (`N-30`)، کاربر باید وقتی داشبورد را در مرورگر باز می‌کند، لیست اجراهای ذخیره‌شدهٔ `PatternLab` برای همان بک‌تست را ببیند و با یک کلیک بارگذاری کند تا بتواند جدول الگوها، سبد، ماتریس فلات، انتقال به سناریو و آزمون یک‌بارهٔ صندوق ۲۰٪ را رویش انجام دهد.
+2. **محل دقیق در کد:**
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` (بخش state و `useEffect` بالای کامپوننت و کنار `RunPanel`، خطوط ۷۰ تا ۲۰۰).
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/patternLabApi.ts` (ساخته‌شده در `N-29`).
+3. **تغییر دقیق موردنیاز:**
+   - با تغییر `ctx.runId`، فقط فهرست سبک `patternLabApi.listRuns(ctx.runId)` را بخوان و در کارت کوچک «نتایج ذخیره‌شده / اجرای از راه دور» نمایش بده (تاریخ، تعداد قانون انتخابی، سود خالص، برچسب پیش‌نمایش/رسمی، دکمهٔ «بارگذاری» و دکمهٔ «حذف»).
+   - با کلیک «بارگذاری»، `patternLabApi.getRun(plRunId)` را بخوان و `config` و نتیجهٔ پژوهش (`ResearchResult`) را در state ورک‌اسپیس بنشان؛ `finalResult` (صندوق ۲۰٪) را ریست کن تا کاربر فقط در صورت تمایل و به‌صورت دستی دکمهٔ آزمون صندوق ۲۰٪ را بزند.
+   - پس از اتمام موفق اجرای مرورگری در `PatternLabWorkspace.tsx` نیز نتیجه را به‌صورت غیرمسدودکننده (با `try/catch` بی‌خطر در صورت قطعی بک‌اند) با `patternLabApi.saveRun(...)` ذخیره کن و لیست را رفرش کن.
+4. **مراقب باش خراب نشود (دام‌ها):**
+   - **قانون ورود بی‌حرکت (`idle on mount`):** بارگذاری فهرست خلاصه‌ها هرگز نباید باعث اجرای خودکار `runResearch` یا خواندن خودکار `vaultRows` شود؛ `runState` در ورود باید `idle` بماند.
+   - اگر بک‌اند خاموش یا در تست‌ها `fetch` ناموجود بود، خطای شبکه نباید ورک‌اسپیس را کرش کند (فقط لیست خالی یا پیام ملایم).
+   - انتقال سبد (`buildManualScenarioExport`) و آزمون صندوق ۲۰٪ (`evaluateFinalVault`) روی نتیجهٔ بارگذاری‌شده باید دقیقاً با همان قوانین نسخهٔ تثبیت‌شده (`previewOnly` و `exposureStatus`) کار کنند.
+5. **تست TDD (اول قرمز، بعد سبز):**
+   - فایل جدید: `Pro-Charts/frontend/src/flagpro/__tests__/patternLabRemoteLoad.test.tsx`:
+   - سناریوها: (۱) در mount فقط `listRuns` صدا زده می‌شود و هیچ پژوهشی خودکار اجرا نمی‌شود، (۲) کلیک «بارگذاری» روی یک نتیجهٔ ذخیره‌شدهٔ CLI جدول الگوها و سبد را پر می‌کند بدون اینکه `readVaultTrades` صدا زده شود، (۳) خطای شبکه در `listRuns` باعث کرش کامپوننت نمی‌شود.
+6. **دستورات راستی‌آزمایی نهایی:**
+   - از `Pro-Charts/frontend`: `npx vitest run src/flagpro/__tests__/patternLabRemoteLoad.test.tsx`، `npx tsc --noEmit`، `node scripts/dataMapCheck.mjs`، `npm run build`
+   - ثبت در `Pro-Charts/docs/FLAGPRO_FEATURES_LOG.md` و انتقال `N-31` به بخش «انجام‌شده».
+
+### N-32 — بازطراحی چیدمان، کنترل‌ها و تب‌بندی داخلی صفحهٔ «کشف الگو و ساخت سبد» [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+1. **هدف و علت ریشه‌ای:** صفحهٔ فعلی `PatternLab` از نظر رابط کاربری خام و شلوغ است: دکمه‌ها، `<select>`ها، چک‌باکس‌ها، ورودی فایل و `<details>`ها در `PatternLabWorkspace.tsx` بدون کلاس طراحی داشبورد رندر شده‌اند، بیش از ۱۲ بخش پشت‌سرهم در یک ستون طولانی ریخته شده‌اند، مبالغ دلاری به‌جای `formatWholeDollar` با `.toFixed(2)` نمایش داده می‌شوند و `JSON.stringify(selected.rule)` خام به تریدر نشان داده می‌شود.
+2. **محل دقیق در کد:**
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` (خطوط ۲۶۰، ۳۳۹ تا ۵۳۱)
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/RunPanel.tsx` (خطوط ۸۷ تا ۲۰۹)
+   - `Pro-Charts/frontend/src/flagpro/dashboard/DashboardPatternLabTab.tsx` (خطوط ۴۰ تا ۹۲)
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/patternLab.css` (در صورت نیاز به کلاس‌های مکمل کوچک)
+3. **تغییر دقیق موردنیاز:**
+   - **حذف کامل المان‌های خام HTML و یکدست‌سازی با طراحی FlagPro** (الگو از `DashboardTruthScanTab.tsx`: کلاس‌های `fp-card`، `fp-subcard`، `fp-btn-primary`، `fp-btn-secondary`، `fp-profit`، `fp-loss`، `fp-warn`، `fp-muted`، `pl-num`):
+     - فیلتر تایم‌فریم و جهت (خطوط ۳۴۹–۳۶۳): تبدیل به دکمه‌های چیپ/پیل قابل کلیک (با حفظ `<input type="checkbox">` دسترسی‌پذیر در کنار برچسب فارسی).
+     - نوار سقف ریسک (خطوط ۳۸۹–۴۲۵): استایل تمیز برای `<select>` و `<input>` روی تم تیره + چیدمان مرتب در یک کارت واحد با برچسب واضح «وضعیت رسمی / پیش‌نمایش».
+     - دکمه‌های اقدام (خطوط ۵۰۲–۵۰۸: ارزیابی صندوق ۲۰٪، ذخیره در سناریوی دستی، دانلود JSON) و دکمهٔ «بستن ویرایش پژوهشی» (خط ۴۷۳): همه با `fp-btn-primary` / `fp-btn-secondary` و آیکون `lucide-react` استایل‌دهی شوند.
+     - بخش رصد دمو و ورود فایل JSON (خطوط ۵۱۰–۵۲۷): داخل یک `fp-card` تمیز با دکمهٔ انتخاب فایل استایل‌دار و سوییچ/چک‌باکس مرتب.
+   - **تب‌بندی داخلی نتایج پس از اجرا (`activeSnap`):** به‌جای یک ستون عمودی ۱۲بخشی، ۴ تب تمیز زیر هدر نتایج بساز:
+     1. `سبد و خلاصه` (`BasketPanel`، لیست مرتب قوانین با عنوان فارسی به‌جای `executionKey` خام، `SpreadPanel`، ویرایشگر نسخهٔ پژوهشی و نوار دکمه‌های اقدام).
+     2. `الگوها و نقشهٔ ۳۶ مدل` (`SearchCounts`، `PatternTable` و با کلیک روی هر ردیف نمایش کارت جزئیات + `PlateauGrid` + `PatternDetails`).
+     3. `آزمون آینده و انتقال` (تبدیل لیست خام `stepReports` خط ۴۸۱ به جدول استاندارد با ستون‌های تاریخ، ورود، رد، تسویه + `FamilyMatrix`).
+     4. `صندوق ۲۰٪ و رصد دمو` (`FinalPanel` + بخش رصد دمو + `ForwardPanel`).
+   - **فارسی‌سازی قانون و رعایت قانون دلار رند:**
+     - تابع کمکی خالص `formatPatternRuleFa(rule)` بساز و جایگزین `JSON.stringify(selected.rule)` در خط ۴۹۷ کن تا شرط‌های قانون (تایم‌فریم، جهت، نقش، زنجیره، والد تودرتو، روند، فضای حرکت، سشن) به زبان سادهٔ تریدری نمایش داده شوند.
+     - همهٔ مبالغ دلاری خام `.toFixed(2)` در خطوط ۲۶۱، ۴۵۷، ۴۷۰، ۴۷۹ و ۴۹۶ را با `formatWholeDollar(..., { signed: true })` از `dashboardFormat.ts` جایگزین کن.
+4. **مراقب باش خراب نشود (دام‌ها):**
+   - هیچ منطق محاسباتی، آماری یا ضدنشتی (`split`، `research`، `freeze`، `finalEvaluation`، `exportBasket`) تغییر نکند — این تسک صرفاً لایهٔ نمایش است.
+   - برای نشکستن تست‌های موجود (`patternLabPanel.test.ts`، `patternLabIntegrated.test.ts`، `patternLabMenu.test.ts`، `patternLabAcceptance.test.ts`) تمام `data-testid`، `aria-label`، `role="status"`، `role="alert"` و متن کلیدی دکمه‌ها («کشف و ساخت خودکار سبد»، «لغو»، «ارزیابی مجزای ۲۰٪ پایانی (صندوق)»، «ذخیرهٔ قوانین در سناریوی دستی جداگانه»، «دانلود گزارش JSON») حفظ شوند.
+   - توجه: اگر تستی در `patternLabIntegrated.test.ts` انتظار دارد بخشی بدون کلیک روی تب داخلی در DOM باشد، قبل از تب‌بندی تست‌ها را چک کن و در صورت نیاز تب پیش‌فرض یا تست را هماهنگ کن بدون حذف هیچ assertion منطقی.
+5. **تست TDD (اول قرمز، بعد سبز):**
+   - فایل جدید: `Pro-Charts/frontend/src/flagpro/__tests__/patternLabUiPolish.test.tsx`
+   - سناریوها: (۱) `formatPatternRuleFa` خروجی فارسی خوانا بدون `{` و `"` تولید می‌کند، (۲) پس از اجرا ۴ تب داخلی رندر می‌شوند و جابه‌جایی بین تب‌ها محتوای هر بخش را نشان می‌دهد، (۳) هیچ مبلغ دلاری اعشاری مثل `.00` در کارت سبد و آزمون بیرونی دیده نمی‌شود و هیچ `<button>` بدون کلاس طراحی (`fp-btn-` یا کلاس دکمه) وجود ندارد.
+6. **دستورات راستی‌آزمایی نهایی:**
+   - از `Pro-Charts/frontend`: `npx vitest run src/flagpro/__tests__/patternLabUiPolish.test.tsx` و سپس همهٔ تست‌های `PatternLab`: `npx vitest run src/flagpro/__tests__/patternLab*.test.ts`
+   - `npx tsc --noEmit`، `node scripts/dataMapCheck.mjs`، `npm run build`
+   - ثبت در `Pro-Charts/docs/FLAGPRO_FEATURES_LOG.md` و انتقال `N-32` به بخش «انجام‌شده».
+
+### N-33 — ارتقای دیداری جدول الگوها، نقشهٔ ۳۶ مدل، کارت سبد و صندوق ۲۰٪ [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+1. **هدف و علت ریشه‌ای:** کامپوننت‌های نمایشی زیرمجموعهٔ `PatternLab` (`PatternTable.tsx`، `PlateauGrid.tsx`، `BasketPanel.tsx`، `FinalPanel.tsx`، `FamilyMatrix.tsx`) فاقد نشانگرهای رنگی وضعیت (بج سبز/زرد/قرمز)، رنگ‌بندی سود/زیان، مرتب‌سازی تعاملی جدول (با وجود آماده بودن تابع `sortPatternRowsForDisplay`)، هایلایت ردیف انتخاب‌شده و برچسب فارسی مدل‌های استاپ/خروج هستند.
+2. **محل دقیق در کد:**
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/PatternTable.tsx`
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/PlateauGrid.tsx`
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/BasketPanel.tsx`
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/FinalPanel.tsx`
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/FamilyMatrix.tsx`
+3. **تغییر دقیق موردنیاز:**
+   - **`PatternTable.tsx`:**
+     - مرتب‌سازی کلیکی روی سرستون‌های `الگو`، `کشف`، `آینده` و `معامله / هفته` با اتصال به تابع موجود `sortPatternRowsForDisplay` + فلش جهت مرتب‌سازی.
+     - فیلتر سریع بالای جدول (`همه` / `تأییدشده` / `امیدوارکننده` / `ردشده`) فقط برای نمایش.
+     - نشان وضعیت (`badge`) رنگی برای هر `evidenceStatus` (`verified_in_test` سبز `fp-profit`، `promising` زرد `fp-warn`، `fragile`/`rejected` قرمز `fp-loss`، `insufficient_data` خاکستری `fp-muted`).
+     - رنگ‌بندی مثبت/منفی مبالغ (`fp-profit` / `fp-loss`) و prop اختیاری `selectedExecutionKey?: string | null` برای هایلایت ردیف انتخاب‌شده با `border-r-2 border-violet-500 bg-violet-500/10`.
+   - **`PlateauGrid.tsx`:**
+     - جایگزینی کدهای انگلیسی خام `slMode` و `exitModel` با برچسب‌های فارسی کوتاه از `SL_MODE_LABELS_FA` (`backtestAnalyzer.ts`) و `EXIT_MODEL_SHORT_LABELS` (`nodeTypeTable.ts`).
+     - رنگ‌بندی حاشیه و پس‌زمینهٔ کارت هر سلول بر اساس وضعیت (`winner` زمردی، `runnerUp` کهربایی، `qualified` فیروزه‌ای، `rejected` قرمز محو، `missing_data` خاکستری کم‌رنگ) + رنگ سود/زیان روی مبلغ.
+   - **`BasketPanel.tsx`، `FinalPanel.tsx` و `FamilyMatrix.tsx`:**
+     - ارتقای کارت‌های KPI به سبک `DashboardTruthScanTab.tsx` (نوار کناری `border-r-4`، اعداد درشت‌تر `pl-num`، رنگ‌بندی `fp-profit`/`fp-loss` برای سود آموزش و صندوق ۲۰٪، بج رنگی واضح برای «مشاهده نشده» در برابر «بازبینی تاریخی» و «پیش‌نمایش»).
+4. **مراقب باش خراب نشود (دام‌ها):**
+   - `PatternTable`، `PlateauGrid` و `FinalPanel` فقط نمایشی‌اند؛ مرتب‌سازی و فیلتر جدول هرگز نباید آرایهٔ ورودی را mutate کند یا روی ترتیب سبد اثر بگذارد.
+   - تست‌های موجود `patternLabTable.test.ts`، `patternLabPlateauUi.test.ts`، `patternLabBasket.test.ts` و `patternLabFinal.test.ts` را حفظ کن (مثلاً `data-plateau-cell={c.executionKey}` و متن‌های کلیدی وضعیت).
+5. **تست TDD (اول قرمز، بعد سبز):**
+   - افزودن تست در `Pro-Charts/frontend/src/flagpro/__tests__/patternLabTable.test.ts` و `patternLabPlateauUi.test.ts`: (۱) کلیک روی سرستون `کشف` ردیف‌ها را مرتب می‌کند و فیلتر «تأییدشده» فقط ردیف‌های `verified_in_test` را نشان می‌دهد، (۲) ردیف انتخاب‌شده با `selectedExecutionKey` هایلایت می‌شود، (۳) در `PlateauGrid` برچسب فارسی مدل خروج/استاپ نمایش داده می‌شود و سلول `winner` کلاس متمایز دارد.
+6. **دستورات راستی‌آزمایی نهایی:**
+   - از `Pro-Charts/frontend`: `npx vitest run src/flagpro/__tests__/patternLabTable.test.ts src/flagpro/__tests__/patternLabPlateauUi.test.ts src/flagpro/__tests__/patternLabBasket.test.ts src/flagpro/__tests__/patternLabFinal.test.ts`
+   - سپس `npx vitest run src/flagpro/__tests__/patternLab*.test.ts`، `npx tsc --noEmit`، `node scripts/dataMapCheck.mjs`، `npm run build`
+   - ثبت در `Pro-Charts/docs/FLAGPRO_FEATURES_LOG.md` و انتقال `N-33` به بخش «انجام‌شده».
+
+### N-34 — بهینه‌سازی عمیق سرعت موتور `PatternLab` برای دیتای ۱۰ ساله (پیش‌محاسبهٔ یک‌باره + واحدهای اتمی موازی) [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+1. **هدف و علت ریشه‌ای:** روی دیتای ۲ ساله فقط ۲ گام `Walk-Forward` داریم (~۱۵ بار `fit`)، اما روی **دیتای ۱۰ ساله** (۸۰٪ = ۹۶ ماه، `anchor=12`، `step=3`) ۲۸ گام داریم ← **حدود ۱۹۷ بار `fit()`**! در کد فعلی سه گلوگاه بزرگ وجود دارد:
+   - هر `fit()` در `research.ts` (خطوط ۶۲–۷۸) کل `toPatternFacts` و **۳۶ بار `computePortfolioSimulation`** (`buildModelOutcomes`) را از صفر روی کل تاریخچه تکرار می‌کند (~۷,۰۰۰ شبیه‌سازی تکراری!).
+   - در `modelGrid.ts:101` و `selectStableModel.ts:213` تابع `summarizeNet` دو بار اجرا می‌شود و `evaluatePlateau` (`plateau.ts:176`) روی همهٔ ۳۶ سلول اجرا می‌شود حتی وقتی اکثرشان در `support` یا `net <= 0` رد شده‌اند.
+   - در `research.ts:316–320` کل ۲۸ گام `history` و هر خانواده به‌صورت یک تسک غول‌پیکر اجرا می‌شوند، نه گام‌به‌گام موازی.
+2. **محل دقیق در کد:**
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/research.ts` (`indexRows`، `fit`، `runHistory`، `research` خطوط ۳۹–۱۸۶ و ۳۱۰–۳۷۵)
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/outcomes.ts` (`buildModelOutcomes`)
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/selectStableModel.ts` (خطوط ۱۶۳–۲۳۰) و `plateau.ts` (`evaluatePlateau` خطوط ۱۵۳–۲۴۵)
+3. **تغییر دقیق موردنیاز:**
+   - **پیش‌محاسبهٔ یک‌بارهٔ جدول ۳۶ مدل و `PatternFacts` در سطح `ResearchInput`:** یک بار در شروع `research()` (یا در کش ورکر `patternLab.worker.ts`) `indexRows` و `buildModelOutcomes` را روی کل `input.rows` (تا `cutoffMs`) محاسبه کن. در هر پنجرهٔ `fit()` به‌جای شبیه‌سازی مجدد، فقط ردیف‌های همان پنجره را با شرط `entryTimeMs >= start && entryTimeMs < effectiveEndMs` فیلتر و خروجی‌های عبوری از مرز (`exitTimeMs >= effectiveEndMs`) را ماسک کن (مقدار `netMoney/riskMoney/appliedLot` معاملهٔ بسته‌شده قبل از مرز، مستقل از پنجره و کاملاً یکسان است).
+   - **حذف دوبارهٔ `summarizeNet` و فلات تنبل (`Lazy Plateau`):** در `selectStableModel.ts` از آمار محاسبه‌شدهٔ `grid` استفاده کن (یا `summarizeNet` را فقط یک‌بار اجرا کن) و `evaluatePlateau` را فقط برای سلول‌هایی حساب کن که گیت‌های ارزان (`support`، `passesNetPositive`، `meanNetR > 0`، `passesBothHalves`، `passesPf`) را رد نکرده‌اند؛ ساخت `tradeMaps` هر همسایه هم تنبل (فقط در صورت نیاز) باشد.
+   - **خرد کردن تسک‌ها به واحدهای اتمی `(scope, stepIndex)`:** در `research.ts` به‌جای ۸ تسک بزرگ (`today`، `history`، `6 families`)، هر گام `Walk-Forward` و هر گام انتقال خانواده را یک واحد مستقل (`today`، `history:0..K-1`، `transfer:<family>:0..K-1`) کن تا استخر ورکر همهٔ هسته‌ها را متعادل پر کند و در `N-35` هر گام جداگانه ذخیره شود.
+4. **مراقب باش خراب نشود (دام‌ها):**
+   - **قانون طلایی برابری دقیق (`Bit-for-Bit Parity`):** خروجی بهینه‌شده (قوانین انتخابی، ترتیب سبد، `netMoney`، `ci95Low`، `Walk-Forward` و `Transfer`) باید **عیناً با نسخهٔ قبلی برابر باشد**؛ هیچ آستانه‌ای شل نشود و هیچ معامله‌ای که بعد از `effectiveEndMs` بسته می‌شود نباید در پنجرهٔ `discovery` یا `inner_validation` نشت کند.
+   - برای `exactMaxEquityDdPct` در تساوی‌شکن `selectStableModel.ts:268` همان تابع `computeSingleRuleExactDdPct` فقط روی سلول‌های واجد شرایط اجرا شود (تغییر نکند).
+   - در `transfer` هر گام باید دقیقاً همان دفترچهٔ پیوستهٔ `runWalkForward` را پس از جمع‌آوری نتایج گام‌های `0..K-1` به ترتیب زمانی بسازد (ترتیب اجرا در ورکر هرچه باشد، تجمیع نهایی همیشه `stepIndex` صعودی است).
+5. **تست TDD (اول قرمز، بعد سبز):**
+   - فایل جدید: `Pro-Charts/frontend/src/flagpro/__tests__/patternLabPerfParity.test.ts`
+   - سناریوها: (۱) روی یک فیکسچر چندگامه، خروجی `research()` با واحدهای اتمی و جدول پیش‌محاسبه‌شده **دقیقاً** برابر خروجی مرجع است (تعداد معاملات، `selectedKeys`، `completeLedger.netMoney` و `transfer.familyRows`)، (۲) تأیید می‌شود `buildModelOutcomes` در طول کل اجرا فقط یک‌بار (نه به تعداد گام‌ها × خانواده‌ها) صدا زده می‌شود، (۳) هیچ معاملهٔ عبوری از `effectiveEndMs` در پنجره‌های میانی نشت نمی‌کند.
+6. **دستورات راستی‌آزمایی نهایی:**
+   - از `Pro-Charts/frontend`: `npx vitest run src/flagpro/__tests__/patternLabPerfParity.test.ts` و سپس `npx vitest run src/flagpro/__tests__/patternLab*.test.ts`
+   - `npx tsc --noEmit`، `node scripts/dataMapCheck.mjs`، `npm run build`
+   - ثبت در `Pro-Charts/docs/FLAGPRO_FEATURES_LOG.md` و انتقال `N-34` به بخش «انجام‌شده».
+
+### N-35 — ذخیرهٔ گام‌به‌گام (`Checkpoint`) و ادامهٔ کار (`Resume`) در SQLite برای `PatternLab` [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+1. **هدف و علت ریشه‌ای:** در اجرای طولانی (به‌خصوص دیتای چندساله و ۱۰ ساله)، اگر صفحه ریلود شود، برق برود یا اتصال قطع شود، کل محاسبات قبلی از بین می‌رود. باید مثل بک‌تست تکه‌تکه (`F-03` / `K-03`) هر واحد اتمیِ تمام‌شده (`N-34`) بلافاصله در SQLite ذخیره شود و اجرای ناتمام دقیقاً از واحد بعدی ادامه پیدا کند.
+2. **محل دقیق در کد:**
+   - `Pro-Charts/backend/flagpro_service.py`: کنار جدول `flagpro_pattern_lab_runs` (`N-29`).
+   - `Pro-Charts/backend/backtest_api.py`: زیر `/api/backtest/pattern-lab/runs`.
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/patternLabApi.ts` (`N-29`).
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/research.ts` و `runResearch.ts` و `headlessPatternLab.ts` (`N-30`).
+3. **تغییر دقیق موردنیاز:**
+   - **بک‌اند SQLite:**
+     - در جدول `flagpro_pattern_lab_runs` ستون‌های `units_done INTEGER NOT NULL DEFAULT 0`، `units_total INTEGER NOT NULL DEFAULT 0` و `algorithm_version TEXT NOT NULL DEFAULT 'pl-v1'` را اضافه کن (با migration امن برای جدول موجود).
+     - جدول جدید `flagpro_pattern_lab_checkpoints` بساز با کلید ترکیبی `(pl_run_id TEXT NOT NULL, unit_key TEXT NOT NULL, PRIMARY KEY (pl_run_id, unit_key))` و ستون‌های `payload_json TEXT NOT NULL`، `completed_at_ms INTEGER NOT NULL`.
+     - چهار اندپوینت در `backtest_api.py` اضافه کن:
+       - `POST /api/backtest/pattern-lab/runs/start`: ایجاد رکورد با وضعیت `running`، `units_total` و `config_json` (یا برگرداندن چک‌پوینت‌های موجود هنگام `resume_pl_run_id`).
+       - `POST /api/backtest/pattern-lab/runs/{pl_run_id}/unit`: ذخیرهٔ یک واحد تمام‌شده (`unit_key`, `payload`) و افزایش `units_done` (idempotent با `INSERT OR REPLACE`).
+       - `POST /api/backtest/pattern-lab/runs/{pl_run_id}/finalize`: ذخیرهٔ `result_json` نهایی، تغییر وضعیت به `completed` و پاک‌سازی چک‌پوینت‌های میانی (یا نگه داشتن اختیاری).
+       - `PATCH /api/backtest/pattern-lab/runs/{pl_run_id}/status`: ثبت وضعیت `paused` / `cancelled` / `error`.
+   - **موتور `research.ts` و `headlessPatternLab.ts`:**
+     - به `research(input, options)` دو آپشن اضافه کن: `initialUnits?: ReadonlyMap<string, UnitOutput>` (واحدهای از قبل انجام‌شده که دیگر به ورکر فرستاده نمی‌شوند) و `onUnitComplete?: (unitKey: string, output: UnitOutput) => Promise<void> | void`.
+     - قبل از `resume`، تطابق دقیق `(run_id, profile.signature, algorithm_version)` را چک کن؛ در صورت هرگونه ناسازگاری (تغییر سقف ریسک، تایم‌فریم یا نسخهٔ موتور) مثل قاعدهٔ `K-03` با پیام فارسی روشن متوقف شو و هرگز بی‌صدا ادامه نده.
+     - در `headlessPatternLab.ts` پرچم `--resume <plRunId>` اضافه کن تا از CLI هم بتوان اجرای ناتمام را ادامه داد.
+4. **مراقب باش خراب نشود (دام‌ها):**
+   - هرگز چک‌پوینت یک `profile.signature` یا `run_id` دیگر نباید به اجرای جدید تزریق شود.
+   - `unit_key` باید دترمینستیک و ثابت باشد (مثلاً `today`، `history:0`، `transfer:Origin:0`) تا با تغییر ترتیب تکمیل ورکرها، نتیجهٔ نهایی بعد از `resume` **بیت‌به‌بیت** با اجرای یک‌سره برابر باشد.
+   - هیچ دادهٔ صندوق ۲۰٪ (`vaultRows`) هرگز در `flagpro_pattern_lab_checkpoints` ذخیره نشود.
+   - در تست‌های `pytest` همیشه از `tmp_path` استفاده کن.
+5. **تست TDD (اول قرمز، بعد سبز):**
+   - بک‌اند: `Pro-Charts/backend/tests/test_pattern_lab_checkpoints.py` — تست `start` ← ذخیرهٔ ۲ واحد ← خواندن مجدد برای `resume` ← ذخیرهٔ واحد سوم ← `finalize` و تست رد شدن `resume` در صورت تغییر `profile_signature`.
+   - فرانت: `Pro-Charts/frontend/src/flagpro/__tests__/patternLabResume.test.ts` — تست قطع کردن `research()` پس از ۵۰٪ واحدها، شروع مجدد با `initialUnits` و اثبات اینکه (۱) واحدهای قبلی دوباره اجرا نمی‌شوند و (۲) نتیجهٔ نهایی دقیقاً برابر اجرای بدون توقف است.
+6. **دستورات راستی‌آزمایی نهایی:**
+   - از `Pro-Charts`: `backend\.venv\Scripts\python.exe -m pytest backend\tests\test_pattern_lab_checkpoints.py -q`
+   - از `Pro-Charts/frontend`: `npx vitest run src/flagpro/__tests__/patternLabResume.test.ts`، `npx tsc --noEmit`، `node scripts/dataMapCheck.mjs`، `npm run build`
+   - ثبت در `Pro-Charts/docs/FLAGPRO_FEATURES_LOG.md` و انتقال `N-35` به بخش «انجام‌شده».
+
+### N-36 — حفظ وضعیت اجرا در مرورگر پس از ریلود صفحه و کنترل «ادامهٔ اجرای ناتمام» در داشبورد [انجام شد ✓ ۲۰۲۶-۱۲-۲۰]
+
+1. **هدف و علت ریشه‌ای:** اکنون اگر کاربر در تب «کشف الگو و ساخت سبد» دکمهٔ اجرا را بزند و صفحه را ریلود کند یا تب را ببندد، UI به حالت `idle` برمی‌گردد و کاربر نمی‌فهمد چند گام ذخیره شده و چطور ادامه دهد. باید دقیقاً مثل بخش «بک‌تست عمیق»، اجرای ناتمام تشخیص داده شود و با یک کلیک از همان گام ادامه پیدا کند.
+2. **محل دقیق در کد:**
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` (`handleStart`، `handleCancel` و `useEffect` بارگذاری لیست)
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/RunPanel.tsx` (نوار وضعیت و دکمهٔ ادامه)
+   - `Pro-Charts/frontend/src/flagpro/dashboard/patternLab/patternLabApi.ts` (`N-35`)
+3. **تغییر دقیق موردنیاز:**
+   - هنگام کلیک «کشف و ساخت خودکار سبد» در `PatternLabWorkspace.tsx`: ابتدا `patternLabApi.startRun(...)` را صدا بزن (در صورت در دسترس بودن بک‌اند) و با تکمیل هر واحد در `onUnitComplete`، آن را با `patternLabApi.saveUnit(...)` ذخیره کن؛ در پایان `patternLabApi.finalizeRun(...)` و هنگام لغو دستی `patternLabApi.updateStatus(id, 'paused')` بزن.
+   - هنگام باز شدن تب یا تغییر `ctx.runId`: در لیست برگردانده‌شده از `patternLabApi.listRuns(ctx.runId)` اگر رکوردی با وضعیت `running` یا `paused` وجود داشت، یک بنر واضح بالای `RunPanel` نشان بده: «اجرای ناتمام پیدا شد: X از Y گام ذخیره شده» با دو دکمه:
+     - **«ادامه از گام X+1»** (که چک‌پوینت‌ها را از سرور می‌خواند، `config` ذخیره‌شدهٔ همان اجرا را ست می‌کند و `runResearch` را با `initialUnits` ادامه می‌دهد).
+     - **«حذف اجرای ناتمام»** (پاک کردن رکورد ناتمام از سرور).
+   - نمایش پیشرفت دقیق گام‌ها در `RunPanel.tsx` کنار نوار پیشرفت (مثلاً `۱۴ از ۳۰ گام · ۴۷٪`).
+4. **مراقب باش خراب نشود (دام‌ها):**
+   - **قانون ورود بی‌حرکت (`idle on mount`):** پیدا شدن اجرای ناتمام هرگز نباید به‌صورت خودکار اجرا را شروع کند؛ فقط بنر «ادامه» نشان داده شود و شروع ادامه منوط به کلیک کاربر باشد.
+   - اگر کاربر وسط اجرا صفحه را ریلود کرد، آخرین گام‌های تمام‌شده در SQLite مانده‌اند و پس از ریلود بنر «ادامه» ظاهر می‌شود.
+   - اگر بک‌اند خاموش بود، اجرای مرورگری همچنان بدون کرش (فقط بدون ذخیرهٔ چک‌پوینت سروری) کار کند.
+5. **تست TDD (اول قرمز، بعد سبز):**
+   - فایل جدید: `Pro-Charts/frontend/src/flagpro/__tests__/patternLabUiResume.test.tsx`
+   - سناریوها: (۱) وقتی `listRuns` یک اجرای `paused` با `unitsDone=5, unitsTotal=12` برمی‌گرداند، بنر «ادامه» نمایش داده می‌شود و هیچ پژوهشی خودکار اجرا نمی‌شود، (۲) کلیک «ادامه» چک‌پوینت‌های ذخیره شده را به `runResearch` پاس می‌دهد و پس از اتمام `finalizeRun` صدا زده می‌شود، (۳) کلیک «لغو» وسط اجرا وضعیت را `paused` ثبت می‌کند و چک‌پوینت‌های قبلی را پاک نمی‌کند.
+6. **دستورات راستی‌آزمایی نهایی:**
+   - از `Pro-Charts/frontend`: `npx vitest run src/flagpro/__tests__/patternLabUiResume.test.tsx` و سپس `npx vitest run src/flagpro/__tests__/patternLab*.test.ts`
+   - `npx tsc --noEmit`، `node scripts/dataMapCheck.mjs`، `npm run build`
+   - ثبت در `Pro-Charts/docs/FLAGPRO_FEATURES_LOG.md` و انتقال `N-36` به بخش «انجام‌شده».
+
 ### N-03 — گره‌های FTR رادار واکنش [انجام شده ✓]
 - تابع ساخت باکس مصنوعی `findSurgicalFtrBaseBoxForPivot` و گره‌های مصنوعی `FTR` از `frontend/src/flagpro/engine/reactionEngine.ts` به‌طور کامل حذف شد (مطابق قانون قطعی «فقط باکس‌های واقعی — ممنوعیت ساخت گره مصنوعی»).
 
 ### N-06 — کندل‌های ریزِ ساختگی بیرون از بازه‌ی دیتای واقعی [انجام شده ✓]
 - متد `_ensure_window_subcandles` در `backend/cache_service.py` اصلاح شد و دیگر هیچ کندل ریزی از روی تایم بالاتر ساخته نمی‌شود (فقط ریسمپل صعودی از کندل‌های ریزِ واقعی انجام می‌شود؛ دارای تست اختصاصی در `backend/tests/test_no_synthetic_candles.py`).
+
+### V-01 — روشن‌شدن دکمه‌ها، اجرای زنده و تنظیم خودکار تب «آزمون اعتبارسنجی» [انجام شده ✓]
+- در `dashboard.css` قاعدهٔ `.fp-btn-secondary[data-active='true']` اضافه شد؛ دکمه‌های تب دیگر خاموش به‌نظر نمی‌رسند.
+- در `validationLab.ts` تابع خالص `buildAutoValidationConfig` (۳ سطح: متعادل / سخت‌گیرانه / آزادتر) اضافه شد که ۹ پارامتر عددی را از روی طول بک‌تست و تعداد معاملات می‌سازد.
+- در `DashboardValidationTab.tsx`: نوار «✨ تنظیم خودکار با این بک‌تست و اجرای آزمون» + ۳ دکمهٔ سطح، توضیح یک‌خطی ساده زیر دکمه‌های نوع آزمون/انتخاب، ۹ فیلد عددی داخل کشوی بستهٔ «تنظیمات دستی پیشرفته»، و اجرای خودکار آزمون هنگام ورود به تب و هر تغییر تنظیمات (دکمهٔ اجرای دستی هم مانده).
+- **تست:** `frontend/src/flagpro/__tests__/validationLabAutoPreset.test.ts` (۶ تست جدید) — ۳۱ تست سبز در ۵ فایل، `tsc --noEmit` صفر خطا، `dataMapCheck` خروج ۰. ثبت: بند ۶۵ در `FLAGPRO_FEATURES_LOG.md`.
+- **چک چشمی نشده (در مرورگر):** روشن‌شدن دکمه‌ها، ظاهر کشو و نوار تنظیم خودکار → با `N-12` انجام شود.
 
 ### B-01 — کرش صفحه هنگام جمع‌کردن پنل سمت راست (`RightWatchlist`) [انجام شده ✓]
 - هوک `useFlagProStore` به بالای `if (!watchlistVisible) return null;` منتقل شد و تست رگرسیون در `frontend/src/components/__tests__/RightWatchlistHooks.test.ts` اضافه شد.
@@ -149,3 +407,67 @@
 
 ### K-01 — معامله‌های باز در مرز تکه‌های بک‌تست عمیق [انجام شده ✓]
 - معاملهٔ باز در تکه‌های میانی تا بسته شدن با کندل‌های بعدی دنبال می‌شود (حداکثر ۱۸۰ روز بعد از مرز؛ بعد از آن «باز» می‌ماند) و دیگر حذف نمی‌شود. تعدادش در پیام پایان اجرا و در `meta.stats` اجرا ثبت می‌شود (بند ۳۳ فهرست فیچرها).
+
+### N-05 — حذف کامل ایمپورت دیتا از Yahoo [انجام شده ✓]
+- به دستور مالک، ایمپورت مستقیم و فال‌بک خودکار از Yahoo هم در بک‌تست و هم در سرویس چارت کاملاً حذف و غیرفعال شد (بند ۶۴ فهرست فیچرها).
+
+### F-08 — فیلتر ضد درجا زدن، بازطراحی تب‌بندی و موتور حقیقت‌سنج آماری پایتونی (`V-02`..`V-12`) [انجام شده ✓]
+- موتور رکود و آمار ماهانه (`analyticsEngine.ts`)، فیلتر پایداری در `validationLab.ts`، سورت و نوار ماهانه و چک‌باکس در `DashboardValidationTab.tsx`، فیلتر رکود بهینه‌ساز (`backtestAnalyzer.ts`/`DashboardEquityTab.tsx`)، انتقال به بررسی هوشمند، اجرای دستی + `Dirty State`، تب‌بندی ۵تایی، مودال راهنمای فارسی (`ValidationHelpModal.tsx`)، موتور ۳۶ مدل حقیقت‌سنج (`truthAuditEngine.ts`)، بازرس تک‌گره (`NodeInspectorModal.tsx`) و زیرتب `truth_scan` پیاده و تست شدند (بندهای ۶۶ تا ۶۸ فهرست فیچرها).
+
+### N-10 / W-02 — زمینهٔ لحظهٔ ورود، مانع روبرو، روند جاری و ستاپ‌یاب تریدری (`C-02`..`C-05`) [انجام شده ✓]
+- موتور علیّتی `entryContextEngine.ts`، اتصال هم‌تراز به بک‌تست (`tradePass.ts`، `BACKTEST_ENGINE_VERSION = 2`)، چارت (`tradeSimulator.ts`)، لودر (`dataSource.ts`) و ۱۲ ستون CSV؛ شروط زمینه در `zoneLock.ts` و ۴ بُعد واکنش در `reactionTable.ts`؛ موتور کشف ستاپ تریدری `setupDiscoveryEngine.ts` با دکمهٔ افزودن یک‌کلیکی در تب اعتبارسنجی پیاده و تست شدند (بند ۶۹ فهرست فیچرها).
+
+### N-02، N-14، N-15، N-16 و رفع لیست اجراهای بک‌تست عمیق [انجام شده ✓ (۲۰۲۶-۱۲-۰۷)]
+- **`N-02`:** حذف ارث‌بری کورکورانهٔ `b2.t1Ms = b1.t1Ms` در مرحلهٔ ۴ `boxDetector.ts` + تست در `overlapDedup.test.ts`.
+- **`N-14`:** انتقال اخطار کمبود دیتا (`BacktestGapsInlineBanner`) به زیر ردیف انتخاب بازه در `BacktestPanel.tsx` بدون `justify-between` + تست در `dashboardBacktestPanel.test.ts`.
+- **`N-15`:** حذف دراپ‌داون «تایم ورود و شبیه‌سازی» و استنتاج خودکار `60/300` از تیک `1m` (`deriveStepSecFromTimeframeConfig` و `toggleBacktestTimeframeField` در `backtestPanelLogic.ts`) + آزادسازی چک‌باکس‌های `1m` در `BacktestPanel.tsx`.
+- **`N-16`:** فشرده‌سازی هدر ثابت داشبورد (`DashboardHeaderKpis.tsx` و `FlagProDashboardApp.tsx`) با کشوی جمع‌شوندهٔ سرمایه (`flagpro_dash_capital_open_v1`)، دکمهٔ `KPI`، سوآچ‌های فشردهٔ تم و حذف ردیف تکراری `Tier 2` + تست در `dashboardCompactHeader.test.ts`.
+- **رفع نمایش‌ندادن اجراهای قبلی بک‌تست عمیق:** جداسازی `htfCarry`/`nodeCarry` به جدول فشردهٔ `flagpro_backtest_carry` در `flagpro_service.py` و مهاجرت دیتای قبلی (کاهش حجم SQLite از `۶۴۲ MB` به `۴۰ MB`) و پاک‌سازی در `finalize_backtest_run` (بند ۷۲ فهرست فیچرها).
+
+### N-17 — ذخیرهٔ پریست تنظیمات و اجرای بک‌تست از طریق بات (`OpenClaw`) [انجام شده ✓ (۲۰۲۶-۱۲-۰۸)]
+- جدول `flagpro_backtest_presets` و مسیرهای `/api/backtest/presets` در `flagpro_service.py` و `backtest_api.py` با جستجوی دوطرفه (`id` یا نام یکتا).
+- نوار پریست‌ها در `BacktestPanel.tsx` (`backtestPanelLogic.ts` + `backtestApi.ts`) برای ذخیره/اعمال/حذف پریست‌های نام‌گذاری‌شده از رابط داشبورد.
+- اجرای هدلس موازی (`headlessRunner.ts` + `frontend/scripts/runBacktestHeadless.mjs` با `node:worker_threads`، اسکریپت `npm run backtest:cli`) با خروجی خلاصهٔ فارسی/`JSON` و ذخیره در `flagpro_backtest_runs` (بند ۷۳ فهرست فیچرها).
+
+### N-18 — نمایش زمینهٔ لحظهٔ ورود (`entryContext`) در کارت هاور/فوکوس چارت و جدول ژورنال معاملات داشبورد [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- `formatEntryContextSummaryFa(setup, slMode?)` در `entryContextEngine.ts` با بازمقیاس `RoomR` روی مدل استاپ فعال (`resolveRoomRForSlMode`) و خروجی `null` برای معاملات بدون `entryContext`؛ اتصال در `buildJournalCsvRows` و جستجوی متنی ژورنال (`FlagProDashboardApp.tsx`).
+- نمایش `🧭` در کارت هاور، کادر فوکوس گره، نوار بازبینی ژورنال (`useFlagProChartMount.tsx`) و ستون شرح معامله در ژورنال معاملات (`DashboardMonitoringTabs.tsx`)؛ به‌روزرسانی `docs/data-map/entry-context.md` و تست جدید `entryContextUiDisplay.test.ts` (بند ۷۴ فهرست فیچرها).
+
+### N-19 — حذف «بررسی هوشمند» گذشته‌نما از UI داشبورد و تبدیل تب به «سبد استراتژی و فیلتر دستی» [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- تغییر عنوان تب به «سبد استراتژی و فیلتر دستی» (`DashboardSidebar.tsx`)، تغییر دکمهٔ انتقال نواحی اعتبارسنجی به «ارسال به فیلتر دستی و سبد» (`DashboardValidationTab.tsx`) و پیش‌فرض `autoRunSmart: false` در `backtestAnalyzer.ts`.
+- حذف اجرای خودکار بهینه‌ساز در `FlagProDashboardApp.tsx` و حذف دکمهٔ «بررسی هوشمند»، بنر محاسبه، جدول «۲۰ استراتژی برتر» و چک‌باکس‌های بهینه‌ساز از `BacktestAnalyzerView.tsx` همراه با هم‌ترازی ۶ فایل نقشهٔ داده و تست جدید `manualBasketWorkbenchUi.test.ts` (بند ۷۵ فهرست فیچرها).
+
+### N-20 — تفکیک تب «بک‌تست عمیق» به دو زیرتب مستقل: «اجرا و لیست اجراها» و «دانلود و مخزن دیتا» [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- تفکیک `BacktestPanel.tsx` به دو زیرتب `run` (پیش‌فرض با انتخابگر مستقیم جفت‌ارز، دکمه‌های نمادهای مخزن، خلاصهٔ پوشش، پریست‌ها، تنظیمات تایم‌فریم و جدول اجراها) و `data` (فرم دانلود و جزئیات پوشش مخزن) با حفظ polling در والد و ۲ تست جدید در `dashboardBacktestPanel.test.ts` (بند ۷۶ فهرست فیچرها).
+
+### N-21 — حالت «ریسک دلاری ثابت در هر معامله (مثلاً `$10`)» بدون حذف هیچ معامله‌ای + گزارش شفاف باکس‌های بزرگ + اعمال `excludeH4Plus` در هدر [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- افزودن `sizingMode` (`'fixed_lot' | 'fixed_risk_usd'`), `riskPerTradeUsd`, `appliedLot`, `isOversizedForRisk` و شمارنده‌های `oversizedTradesCount`/`oversizedTradesNetMoney`/`oversizedMaxRiskMoney` در `analyticsEngine.ts` + تابع `resolveAdaptiveSixStageR` در `exitModelEvaluator.ts` برای انطباق پله‌ای `scale_out_be` روی لات‌های زیر `0.06`.
+- افزودن `resolveHeaderActiveSetups` (فیلتر `H4/D1/W1` هنگام فعال‌بودن `excludeH4Plus`) و ستون `AppliedLot`/`OversizedRisk` در CSV و ژورنال (`FlagProDashboardApp.tsx`، `DashboardMonitoringTabs.tsx`) به‌همراه سوییچ دکمهٔ خلاصه و بنر هشدار فارسی در `DashboardHeaderKpis.tsx`، هم‌ترازی ۳ فایل `docs/data-map/` و ۵ تست جدید در `fixedDollarRiskSizing.test.ts` (بند ۷۷ فهرست فیچرها).
+
+### N-22 — اصلاح شمارش واقعی «تعداد واکنش به گره» و نمایش کامل لیست واکنش‌ها بدون `.slice(-3)` [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- افزودن `hasPriceDepartedBoxBetween` و ادغام مراجعه-محور نوسان‌های درجا درون باکس در `reactionEngine.ts` (نگه‌داری برچسب `isIp` و عمیق‌ترین تست داخل باکس حتی در اسکن معکوس)؛ حذف `.slice(-3)` از نوار فوکوس و کارت هاور در `useFlagProChartMount.tsx` با اسکرول `max-h-[110px] overflow-y-auto` و افزودن ۲ تست در `passportReactions.test.ts` (بند ۷۸ فهرست فیچرها).
+
+### N-23 — حذف کامل دو تب قدیمی «هوش باخت‌ها و استاپ‌ها» (`loss_intel`) و «دقت فیلترهای ضد استاپ» (`filters`) از داشبورد و پاک‌سازی فیلترهای Anti-SL [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- حذف کامل `'filters'` و `'loss_intel'` از `dashboardTypes.ts`، `DashboardSidebar.tsx` و `DashboardMonitoringTabs.tsx`، و پاک‌سازی `ANTI_SL_FILTER_DEFS`، `setupMatchesAnyAntiSlFilter`، `buildAntiSlFilterAudit`، `rawAntiSlPool`، `flagpro_antisl_filters_v1` و چیپ‌های ضد استاپ از `analyticsEngine.ts`، `FlagProDashboardApp.tsx` و `DashboardHeaderKpis.tsx` (به‌همراه هم‌ترازی تست‌ها، ۸ فایل `docs/data-map/` و ۳ تست جدید در `removeLegacyMonitoringTabs.test.ts` — بند ۷۹ فهرست فیچرها).
+
+### F-09 (`A-01..A-04`) — چکاپ ۴گانهٔ یک‌کلیکی اعتبارسنجی، موتور کاوشگر زیرزنجیره‌ها و تب مستقل حقیقت‌سنج [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- **`A-01`:** ساخت `subChainMotifEngine.ts` برای استخراج زیرزنجیره‌های ۲ و ۳ تکه‌ای با بهترین `(slMode, exitModel)` از ۳۶ حالت و سپر ضدشانس + اتصال `matchesSubChainMotif` به `zoneLock.ts`/`zoneLockSummary.ts` و اولویت خودکار در سبد (`upsertRuleSortedBySpecificity`).
+- **`A-02`:** حذف `DashboardChainsTab.tsx` و ایجاد تب مستقل `DashboardTruthScanTab.tsx` (`truth_scan`) در گروه اول `DashboardSidebar.tsx` با اجرای دستی، پیش‌نمایش روی چارت (`👁️`) و افزودن مستقیم به سبد.
+- **`A-03`:** افزودن `runCpcvValidation` (`N=4..8, k=2` با پاک‌سازی چندبلوکی و `PBO`)، حالت‌های `active_basket` و `discover_stable` در `validationLab.ts` + موتور `monteCarloEngine.ts` (۱۰۰۰ سناریو و لات امن `recommendedSafeLot`) + موتور علیّتی `regimeValidationEngine.ts`.
+- **`A-04`:** بازطراحی `DashboardValidationTab.tsx` به چکاپ ۴گانهٔ یک‌کلیکی (نوار فرمان، کشوی پیش‌فرض بستهٔ `⚙️ تنظیمات فنی`، کارت حکم سلامت ۰..۱۰۰ با لات امن، ۴ کارت قابل‌کلیک با راهنمای `ⓘ` در `ValidationHelpModal.tsx` و دکمهٔ `👁️ روی چارت`) + اتصال کامل در `FlagProDashboardApp.tsx` (۹۰ تست سبز در ۱۵ فایل، `dataMapCheck` خروج ۰، `tsc` و `vite build` موفق — بند ۸۰ فهرست فیچرها).
+
+### N-24 — افزودن راهنمای `ⓘ` برای معرفی ۴ ستون «چکاپ ۴گانه» کنار دکمهٔ اجرا و شرح «روند ماه‌به‌ماه» جدول اعتبارسنجی [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- افزودن موضوع `'monthly_trend'` و بازنویسی `health_score_hero` در `ValidationHelpModal.tsx` به‌همراه اتصال `<ValidationInfoTrigger>` کنار دکمهٔ `▶ اجرای چکاپ ۴گانه` و سرستون `روند ماه‌به‌ماه` در `DashboardValidationTab.tsx` (بند ۸۴ فهرست فیچرها).
+
+### N-25 — اصلاح چیدمان، ثبات ترتیب لیست و شفاف‌سازی «کارت‌های ۱ تا ۴» در پنجرهٔ راهنمای اعتبارسنجی [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- حذف `.filter((t) => t.id !== active.id)` برای ثبات ترتیب لیست با `data-active`، هدر چسبان غیر-`absolute` و چیدمان دو-ستونه در ۳ گروه ثابت در `ValidationHelpModal.tsx` + تست در `validationHelpModal.test.ts` (بند ۸۵ فهرست فیچرها).
+
+### N-26 — انتخاب دسته‌جمعی زیرزنجیره‌ها و افزودن یک‌جای آن‌ها به سبد و چارت در تب حقیقت‌سنج [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- افزودن `checkedSubChains`، چک‌باکس انتخاب همه/ردیف و دکمهٔ `+ افزودن انتخابی‌ها به سبد و چارت` در `DashboardTruthScanTab.tsx` و اتصال به `handleAddRulesToBasketWithPriority` واحد در `FlagProDashboardApp.tsx` + تست رفتاری در `truthScanStandaloneTab.test.ts` (بند ۸۶ فهرست فیچرها).
+
+### N-27 — اصلاح حالت «جداکردن خودکار» (`discover_stable`) در `validationLab.ts` [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- افزایش سقف `trainDays` برای بازه‌های `>= 180` روز به `180` روز در `buildAutoValidationConfig`، کاهش سقف حداقل نمونهٔ زیرزنجیره‌ها به `subMinTotal = Math.max(2, Math.min(10, config.minTrainTrades))` در `discoverTrainSliceStrategy`، و افزودن سپر ضدشانس `passesAntiLuckShieldInTrain` (`H1/H2` مثبت با `PF >= 1.05` + `weeklyBlockBootstrapCi95 > 0`) فقط برای کاندیداهای تک‌ناحیهٔ `byZone` + تست TDD در `validationLabCpcv.test.ts` (بند ۸۷ فهرست فیچرها).
+
+### N-28 — صندوق قفل‌شدهٔ ۲۰٪ پایانی (`Final 20% Lockbox`) در تب «بک‌تست عمیق» و نوار بالای «آزمون اعتبارسنجی» [انجام شده ✓ (۲۰۲۶-۱۲-۱۸)]
+- افزودن پارتیشن ۸۰/۲۰ ضدنشت (`partitionBacktestLockboxPool` با `purgeTrainingSetupsMultiBlock(..., checkAllModels: true)`)، ارزیابی سبد روی ۲۰٪ قفل‌شده (`evaluateBasketOnLockbox` با `formatWholeDollar` و `LockboxUiReport`) و ذخیرهٔ سوییچ در `localStorage` (`loadLockboxEnabled`/`saveLockboxEnabled`) در `validationLab.ts`.
+- ماسک‌کردن `snapshot` روی ۸۰٪ اول در `FlagProDashboardApp.tsx` (تأثیر یکپارچه روی کل تب‌ها و `validationRunKey`)، پیش‌نمایش معاملات ۲۰٪ روی چارت از `unmaskedRawPool` با مدل‌های اختصاصی سبد، ردیابی دست‌کاری سبد پس از دیدن صندوق (`basketModifiedAfterReveal`) و افزودن کارت `backtest-lockbox-card` در `BacktestPanel.tsx` و بنر `validation-lockbox-banner` در `DashboardValidationTab.tsx` + ۵ تست TDD در `backtestLockbox.test.ts` (بند ۸۹ فهرست فیچرها).

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Candle } from '../../types/chart';
 import { StoredRunSummary } from '../backtest/backtestApi';
+import { AsOfMtfSlicer, buildSeedHtfFromM1 } from '../backtest/asOfSlicer';
 import { runChunkedBacktest } from '../backtest/chunkedRunner';
 import { DEFAULT_ENGINE_SETTINGS } from '../backtest/engineSettings';
 import {
@@ -60,6 +61,42 @@ function makeApi(patches: Array<Record<string, unknown>>, spec: BacktestRunSpec)
 }
 
 describe('chunked backtest loads a longer HTF-only history at start (E-09)', () => {
+  it('reuses overlapping M1 ranges and restores a partially formed week without future bars', async () => {
+    const day = 1440 * M1_MS;
+    const start = Date.UTC(2026, 2, 4, 12, 17);
+    const spec: BacktestRunSpec = {
+      id: 'rolling', symbol: 'XAUUSD', fromMs: start + 5 * day, toMs: start + 8 * day,
+      stepSec: 60, htfAlignment: 'ny_close', warmupMs: 5 * day, runoffMs: day,
+      pointSize: 0.01, digits: 2, spreadPips: 0, settings: buildBacktestSettings(scenarioSettings()),
+    };
+    const all = Array.from({ length: 10 * 1440 }, (_, i) => ({
+      timestamp: start - day + i * M1_MS, open: i, high: i + 1, low: i - 1, close: i, volume: 1,
+    }));
+    const loaded = new Set<number>();
+    const reference = new AsOfMtfSlicer(all, spec.htfAlignment);
+    await runChunkedBacktest({
+      spec, api: makeApi([], spec), signal: new AbortController().signal, onProgress: () => {},
+      engineSettings: { ...DEFAULT_ENGINE_SETTINGS, chunkDays: 1, interChunkCooldownMs: 0 },
+      loadM1: async (_, from, to) => {
+        const bars = all.filter(c => c.timestamp >= from && c.timestamp < to);
+        expect(bars.some(b => loaded.has(b.timestamp))).toBe(false);
+        bars.forEach(b => loaded.add(b.timestamp));
+        return bars;
+      },
+      executeChunk: async ({ spec: s, m1, seedHtf, seedLastClosed, extend }) => {
+        const first = s.fromMs - s.warmupMs;
+        expect(seedHtf).toEqual(buildSeedHtfFromM1(all, first, spec.htfAlignment));
+        const slicer = new AsOfMtfSlicer(m1, spec.htfAlignment, undefined, seedHtf, seedLastClosed);
+        expect(slicer.advanceTo(s.fromMs).mtfCandles).toEqual(reference.advanceTo(s.fromMs).mtfCandles);
+        expect(m1[m1.length - 1].timestamp).toBe(s.toMs + day - M1_MS);
+        if (extend) await extend.loadMore(s.toMs + day, extend.untilMs);
+        return { spec: s, trades: [], timelines: [],
+          stats: { steps: 0, nodes: 0, trades: 0, openTrades: 0, elapsedMs: 0 } };
+      },
+    });
+    expect(loaded.size).toBe(all.length);
+  });
+
   it('loads DEFAULT_HTF_HISTORY_MS of extra 1m for the seed, carries its weekly bars, and does not walk them', async () => {
     const s = buildOriginScenario({ prependWarmupBars: 480, onlyOneNode: true, pullbackBox1: 'after_reg' });
     const warmupMs = 2 * 86_400_000;

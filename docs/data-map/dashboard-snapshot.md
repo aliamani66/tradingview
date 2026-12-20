@@ -18,6 +18,7 @@
 |---|---|---|---|
 | `frontend/src/flagpro/backtest/backtestApi.ts` | define, carry | `StoredRunSummary`, `StoredRunStatus`, `StoredRun`, `mapRunSummary`, `listRuns`, `getRun`, `startRun`, `saveRunChunk`, `finalizeRun`, `setRunStatus` | API client and types for stored and chunked backtest runs (`/api/backtest/runs*`). |
 | `frontend/src/flagpro/backtest/chunkedRunner.ts` | carry, use | `StoredRunSummary`, `StoredRunStatus`, `runChunkedBacktest` | Runs date chunks, saves per-chunk progress via `saveRunChunk`, handles Pause/Resume status updates and finalization. A trade still open where a chunk's data ends is followed with later candles until it closes (at most `OPEN_TRADE_EXTENSION_MAX_MS` past the border, then it stays open); the counts `boundaryOpenTrades` and `boundaryStillOpenTrades` are kept in the run's `meta.stats`. |
+| `frontend/src/flagpro/backtest/headlessRunner.ts` | use, carry | `executeHeadlessBacktest`, `StoredRun`, `StoredRunSummary` | Runs `runChunkedBacktest` headlessly, loads the saved `StoredRun`, and converts it via `runToSnapshot` for summary KPI reporting. |
 | `frontend/src/flagpro/dashboard/backtestPanelLogic.ts` | compute | `StoredRunSummary`, `isRunResumable`, `formatRunProgressBadge` | Determines resumable run status and formats incomplete progress badges. |
 | `frontend/src/flagpro/dashboard/BacktestPanel.tsx` | show, use | `storedRuns`, `StoredRunSummary` | Lists stored/resumable runs with Resume, View Partial, Early Finalize, and Delete actions. |
 | `frontend/src/flagpro/dashboard/DashboardHeaderKpis.tsx` | show, carry | `DashboardSource`, `storedRuns`, `describeRun`, `FlagProComputedSnapshot` | Source selector (live or a stored run) and header symbol/timeframe from the snapshot. |
@@ -29,3 +30,6 @@
 | `frontend/src/flagpro/store/useFlagProStore.ts` | carry | `snapshotsByPane`, `setPaneSnapshot`, `FlagProComputedSnapshot` | In-memory store of the latest snapshot per chart pane. |
 | `frontend/src/flagpro/sync/flagProSyncBus.ts` | carry | `publishFlagProSnapshot`, `fetchFlagProSnapshotFromDb`, `FlagProComputedSnapshot` | Sends the compact snapshot to the dashboard tab, localStorage and the backend. |
 | `frontend/src/flagpro/types.ts` | define | `FlagProComputedSnapshot` | Shape of the snapshot (`trades`, `allEvaluatedTrades`, `stats`, `activeSettings`). |
+| `frontend/src/flagpro/dashboard/DashboardPatternLabTab.tsx` | show | `StoredRunSummary` | Lists saved backtests and shows which runs have sufficient research history. |
+| `frontend/src/flagpro/dashboard/patternLab/source.ts` | use | `buildLabSource`, `StoredRun`, `FlagProComputedSnapshot` | Validates completed `StoredRun` paired with its `FlagProComputedSnapshot` and computes allowed-span quality counts. |
+| `frontend/src/flagpro/dashboard/patternLab/runIssue.ts` | use | `runIssue` | Check backtest completion and research span. |

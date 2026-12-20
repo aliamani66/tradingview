@@ -9,8 +9,14 @@ import {
   MtfCandleMap,
   TF_TOP_DOWN_ORDER,
 } from '../types';
+import { packTfMinutePairKey } from './boxDetector';
 import { resolveAnchorTimeframes } from './flagNamingEngine';
 import { findBarIndexMs } from './pivotTimeMapper';
+import {
+  CandleRangeIndex,
+  CandleRangeIndexCache,
+  getOrBuildRangeIndex,
+} from './candleRangeIndex';
 
 /**
  * First break of one edge of a confirmed independent-pivot node (spec 6.3), shared by DP and mouth.
@@ -74,19 +80,38 @@ function resolveParentTimeframes(settings: FlagProSettings): Set<FlagProTimefram
  * - Bearish parent (`box.isBullish === false`): lower edge (`bottom`, `down`)
  * One forward scan finds the mouth break; the leg start is one bounded scan per event.
  */
+export interface EdgeBreakCacheEntry {
+  formationTimeMs: number;
+  confirmationTimeMs: number;
+  isTop: boolean;
+  edgePrice: number;
+  pivotTimeMs: number;
+  pickedSec: number;
+  legSec: number;
+  afterMs: number;
+  breakTimeMs: number;
+  legStartTimeMs: number;
+  legStartPrice: number;
+}
+
 export function computeEdgeBreakEvents(params: {
   boxes: FlagBoxItem[];
   chartCandles: Candle[];
   chartTf: string;
   mtfCandles: MtfCandleMap;
   settings: FlagProSettings;
+  rangeCache?: CandleRangeIndexCache;
+  edgeBreakCache?: Map<number, EdgeBreakCacheEntry>;
 }): EdgeBreakEvent[] {
-  const { boxes, chartCandles, chartTf, mtfCandles, settings } = params;
+  const { boxes, chartCandles, chartTf, mtfCandles, settings, rangeCache, edgeBreakCache } = params;
   const parentTfs = resolveParentTimeframes(settings);
   if (parentTfs.size === 0) return [];
 
   const series = collectSeries(chartCandles, chartTf, mtfCandles);
   if (series.length === 0) return [];
+
+  const localCache: CandleRangeIndexCache =
+    rangeCache ?? new Map<Candle[], CandleRangeIndex>();
 
   const chartSec = getTimeframeSeconds(chartTf);
   const chartStartMs =
@@ -110,33 +135,86 @@ export function computeEdgeBreakEvents(params: {
     const formCloseOffsetMs =
       box.confirmationTimeMs > 0 && picked.sec < sourceSec ? sourceSec * 1000 : 0;
     const afterMs = box.formationTimeMs + formCloseOffsetMs;
-    let breakIdx = -1;
-    const startIdx = findBarIndexMs(searchCandles, afterMs) + 1;
-    for (let k = startIdx; k < searchCandles.length; k++) {
-      const c = searchCandles[k];
-      if (isTop ? c.high > box.top : c.low < box.bottom) {
-        breakIdx = k;
-        break;
+    const edgePrice = isTop ? box.top : box.bottom;
+    const pivotTimeMs = isTop ? box.topPivotTimeMs : box.bottomPivotTimeMs;
+    const legPicked = pickSeriesEntry(series, parentSec, pivotTimeMs) ?? picked;
+
+    const edgeCacheKey = edgeBreakCache
+      ? (box._numKey ?? (box._numKey = packTfMinutePairKey(box.tf, box.topPivotTimeMs, box.bottomPivotTimeMs)))
+      : 0;
+    if (edgeBreakCache) {
+      const hit = edgeBreakCache.get(edgeCacheKey);
+      if (
+        hit &&
+        hit.formationTimeMs === box.formationTimeMs &&
+        hit.confirmationTimeMs === box.confirmationTimeMs &&
+        hit.isTop === isTop &&
+        hit.edgePrice === edgePrice &&
+        hit.pivotTimeMs === pivotTimeMs &&
+        hit.pickedSec === picked.sec &&
+        hit.legSec === legPicked.sec &&
+        hit.afterMs === afterMs &&
+        legPicked.candles[0].timestamp <= pivotTimeMs
+      ) {
+        events.push({
+          parentBoxId: box.id,
+          parentTf: box.tf,
+          parentTfTag: FLAGPRO_TF_LABELS[box.tf],
+          edge,
+          edgePrice,
+          breakDir: isTop ? 'up' : 'down',
+          breakTimeMs: hit.breakTimeMs,
+          legStartTimeMs: hit.legStartTimeMs,
+          legStartPrice: hit.legStartPrice,
+        });
+        continue;
       }
     }
+
+    const startIdx = findBarIndexMs(searchCandles, afterMs) + 1;
+    const rIdx = getOrBuildRangeIndex(searchCandles, localCache);
+    const breakIdx = isTop
+      ? rIdx.findFirstAboveHigh(startIdx, searchCandles.length, box.top)
+      : rIdx.findFirstBelowLow(startIdx, searchCandles.length, box.bottom);
     if (breakIdx < 0) continue;
 
     const breakTimeMs = searchCandles[breakIdx].timestamp;
-    const pivotTimeMs = isTop ? box.topPivotTimeMs : box.bottomPivotTimeMs;
 
     // 2. Leg start: furthest price against the break in [edge pivot, break candle)
-    const legCandles = pickSeries(series, parentSec, pivotTimeMs) ?? searchCandles;
+    const legCandles = legPicked.candles;
     const legFrom = Math.max(0, findBarIndexMs(legCandles, pivotTimeMs));
     const legTo = Math.max(legFrom, findBarIndexMs(legCandles, breakTimeMs - 1));
-    let legStartTimeMs = legCandles[legFrom].timestamp;
-    let legStartPrice = isTop ? legCandles[legFrom].low : legCandles[legFrom].high;
-    for (let k = legFrom + 1; k <= legTo; k++) {
-      const c = legCandles[k];
-      // `<=` / `>=`: on equal extremes the later one starts the leg
-      if (isTop ? c.low <= legStartPrice : c.high >= legStartPrice) {
-        legStartPrice = isTop ? c.low : c.high;
-        legStartTimeMs = c.timestamp;
-      }
+    const legRangeIdx =
+      legCandles === searchCandles ? rIdx : getOrBuildRangeIndex(legCandles, localCache);
+    const legStartIdx = isTop
+      ? legRangeIdx.findMinLowLastIdx(legFrom, legTo)
+      : legRangeIdx.findMaxHighLastIdx(legFrom, legTo);
+    const legStartTimeMs = legCandles[legStartIdx].timestamp;
+    const legStartPrice = isTop ? legCandles[legStartIdx].low : legCandles[legStartIdx].high;
+
+    const isBreakClosed =
+      picked.sec === 60 ? breakIdx < searchCandles.length : breakIdx < searchCandles.length - 1;
+    const isLegClosed =
+      legPicked.sec === 60 ? legTo < legCandles.length : legTo < legCandles.length - 1;
+    if (
+      edgeBreakCache &&
+      isBreakClosed &&
+      isLegClosed &&
+      legCandles[0].timestamp <= pivotTimeMs
+    ) {
+      edgeBreakCache.set(edgeCacheKey, {
+        formationTimeMs: box.formationTimeMs,
+        confirmationTimeMs: box.confirmationTimeMs,
+        isTop,
+        edgePrice,
+        pivotTimeMs,
+        pickedSec: picked.sec,
+        legSec: legPicked.sec,
+        afterMs,
+        breakTimeMs,
+        legStartTimeMs,
+        legStartPrice,
+      });
     }
 
     events.push({
@@ -144,7 +222,7 @@ export function computeEdgeBreakEvents(params: {
       parentTf: box.tf,
       parentTfTag: FLAGPRO_TF_LABELS[box.tf],
       edge,
-      edgePrice: isTop ? box.top : box.bottom,
+      edgePrice,
       breakDir: isTop ? 'up' : 'down',
       breakTimeMs,
       legStartTimeMs,
@@ -159,6 +237,14 @@ export function computeEdgeBreakEvents(params: {
  * same-direction node with both pivots after the leg start, confirmed at or before the break,
  * and the latest formation.
  */
+interface DpCandidate {
+  box: FlagBoxItem;
+  minPivotMs: number;
+  confirmMs: number;
+  formMs: number;
+  origIdx: number;
+}
+
 export function assignDpLinks(params: {
   events: EdgeBreakEvent[];
   boxes: FlagBoxItem[];
@@ -181,19 +267,77 @@ export function assignDpLinks(params: {
     if (!tfBoxes) continue;
     const anchorTfs = resolveAnchorTimeframes(tf, settings);
     if (anchorTfs.length === 0) continue;
+    const anchorSet = new Set(anchorTfs);
+    const tfSec = FLAGPRO_TF_SECONDS[tf];
+
+    const bullCands: DpCandidate[] = [];
+    const bearCands: DpCandidate[] = [];
+    for (let i = 0; i < tfBoxes.length; i++) {
+      const b = tfBoxes[i];
+      if (b.isOInner && settings.enableOInner && b.isOInnerBull !== b.isBullish) {
+        continue;
+      }
+      const cand: DpCandidate = {
+        box: b,
+        minPivotMs: Math.min(b.topPivotTimeMs, b.bottomPivotTimeMs),
+        confirmMs: b.confirmationTimeMs,
+        formMs: b.formationTimeMs,
+        origIdx: i,
+      };
+      if (b.isBullish) bullCands.push(cand);
+      else bearCands.push(cand);
+    }
+    const cmpDesc = (a: DpCandidate, b: DpCandidate) =>
+      b.formMs - a.formMs || a.origIdx - b.origIdx;
+    bullCands.sort(cmpDesc);
+    bearCands.sort(cmpDesc);
+
+    const DP_BLK_SHIFT = 4;
+    const DP_BLK_SIZE = 1 << DP_BLK_SHIFT;
+    const buildDpBlocks = (cands: DpCandidate[]) => {
+      const nb = (cands.length + DP_BLK_SIZE - 1) >>> DP_BLK_SHIFT;
+      const blkMaxMinPivot = new Float64Array(nb);
+      const blkMinConfirm = new Float64Array(nb);
+      for (let b = 0; b < nb; b++) {
+        const s = b << DP_BLK_SHIFT;
+        const e = Math.min(cands.length, s + DP_BLK_SIZE);
+        let maxMinP = Number.NEGATIVE_INFINITY;
+        let minConf = Number.POSITIVE_INFINITY;
+        for (let k = s; k < e; k++) {
+          const c = cands[k];
+          if (c.minPivotMs > maxMinP) maxMinP = c.minPivotMs;
+          if (c.confirmMs < minConf) minConf = c.confirmMs;
+        }
+        blkMaxMinPivot[b] = maxMinP;
+        blkMinConfirm[b] = minConf;
+      }
+      return { cands, nb, blkMaxMinPivot, blkMinConfirm };
+    };
+
+    const bullIdx = buildDpBlocks(bullCands);
+    const bearIdx = buildDpBlocks(bearCands);
 
     for (const ev of events) {
-      if (!anchorTfs.includes(ev.parentTf)) continue;
-      if (FLAGPRO_TF_SECONDS[ev.parentTf] <= FLAGPRO_TF_SECONDS[tf]) continue;
+      if (!anchorSet.has(ev.parentTf)) continue;
+      if (FLAGPRO_TF_SECONDS[ev.parentTf] <= tfSec) continue;
       const wantBull = ev.breakDir === 'up';
+      const pool = wantBull ? bullIdx : bearIdx;
+      const { cands, nb, blkMaxMinPivot, blkMinConfirm } = pool;
 
       let best: FlagBoxItem | null = null;
-      for (const b of tfBoxes) {
-        if (b.isBullish !== wantBull) continue;
-        if (b.isOInner && settings.enableOInner && b.isOInnerBull !== wantBull) continue;
-        if (Math.min(b.topPivotTimeMs, b.bottomPivotTimeMs) <= ev.legStartTimeMs) continue;
-        if (b.confirmationTimeMs > ev.breakTimeMs) continue;
-        if (!best || b.formationTimeMs > best.formationTimeMs) best = b;
+      const legStart = ev.legStartTimeMs;
+      const brkTs = ev.breakTimeMs;
+      for (let b = 0; b < nb && !best; b++) {
+        if (blkMaxMinPivot[b] <= legStart || blkMinConfirm[b] > brkTs) continue;
+        const s = b << DP_BLK_SHIFT;
+        const e = Math.min(cands.length, s + DP_BLK_SIZE);
+        for (let k = s; k < e; k++) {
+          const c = cands[k];
+          if (c.minPivotMs > legStart && c.confirmMs <= brkTs) {
+            best = c.box;
+            break;
+          }
+        }
       }
       if (!best) continue;
 

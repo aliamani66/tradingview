@@ -78,9 +78,18 @@ export function resolveExactPivotOnCandles(
   }
 
   const resolvedCandle = targetCandles[bestIdx];
+  const candleExtreme = isHigh ? resolvedCandle.high : resolvedCandle.low;
   return {
     barIndex: bestIdx,
     timestampMs: resolvedCandle.timestamp,
-    exactPrice: isHigh ? resolvedCandle.high : resolvedCandle.low,
+    // When targetCandles cover the HTF bar open yet miss sub-bars around its extreme, keep the HTF pivot price.
+    exactPrice:
+      bestDiff > eps &&
+      srcBarTimeMs >= targetCandles[0].timestamp &&
+      Number.isFinite(pivotPrice)
+        ? isHigh
+          ? Math.max(pivotPrice, candleExtreme)
+          : Math.min(pivotPrice, candleExtreme)
+        : candleExtreme,
   };
 }
