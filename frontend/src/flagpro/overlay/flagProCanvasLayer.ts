@@ -6,6 +6,8 @@ import {
   getActiveTpConfigForExitModel,
 } from '../engine/exitModelEvaluator';
 import { findBarIndexMs } from '../engine/pivotTimeMapper';
+import { formatEngulfCanvasLabel } from '../engine/engulfEngine';
+import { formatRtpCanvasLabel } from '../engine/rtpEngine';
 import { cloneTradeWithExecution } from '../engine/tradeSimulator';
 import {
   FlagBoxItem,
@@ -41,6 +43,7 @@ interface PaneRenderPayload {
   inspectedTrade?: BacktestTrade | null;
   inspectedTrades?: BacktestTrade[];
   replayTimeMs?: number;
+  isolatedChainBoxIds?: string[] | null;
 }
 
 const panePayloads = new Map<string, PaneRenderPayload>();
@@ -484,8 +487,24 @@ export function ensureFlagProIndicatorRegistered(): void {
         return false;
       }
 
-      const { snapshot, settings, focusedBoxId, digits, inspectedTrade, inspectedTrades, replayTimeMs } =
-        payload;
+      const {
+        snapshot,
+        settings,
+        focusedBoxId,
+        digits,
+        inspectedTrade,
+        inspectedTrades,
+        replayTimeMs,
+        isolatedChainBoxIds,
+      } = payload;
+      const chainSet =
+        isolatedChainBoxIds && isolatedChainBoxIds.length > 0
+          ? new Set(isolatedChainBoxIds)
+          : null;
+      const chainBoxes =
+        chainSet && snapshot
+          ? snapshot.boxes.filter((b) => chainSet.has(b.id))
+          : null;
       const activeInspectedList =
         inspectedTrades && inspectedTrades.length > 0
           ? inspectedTrades
@@ -585,6 +604,21 @@ export function ensureFlagProIndicatorRegistered(): void {
       if (settings.enableOriginLines && snapshot.rsLines.length > 0) {
         ctx.font = 'bold 10px "Segoe UI", sans-serif';
         for (const ln of snapshot.rsLines) {
+          if (
+            chainBoxes &&
+            !chainBoxes.some(
+              (b) =>
+                b.tf === ln.tf &&
+                (b.topPivotTimeMs === ln.startTimeMs ||
+                  b.bottomPivotTimeMs === ln.startTimeMs ||
+                  b.t1Ms === ln.startTimeMs ||
+                  (b.rsParentBoxId &&
+                    chainSet!.has(b.rsParentBoxId) &&
+                    b.rsBreakTimeMs === ln.endTimeMs))
+            )
+          ) {
+            continue;
+          }
           if (ln.endTimeMs < visStartTs || ln.startTimeMs > visEndTs) continue;
           const x1 = tsToPixelX(ln.startTimeMs, candles, xAxis, barSpace);
           const x2 = tsToPixelX(ln.endTimeMs, candles, xAxis, barSpace);
@@ -610,21 +644,122 @@ export function ensureFlagProIndicatorRegistered(): void {
       }
 
       // =========================================================================
+      // 2.5. RTP (RETURN TO PIVOT) DASHED LINES
+      // =========================================================================
+      if (
+        settings.enableRTP !== false &&
+        settings.showRtpLines !== false &&
+        snapshot.rtpLines &&
+        snapshot.rtpLines.length > 0
+      ) {
+        ctx.font = 'bold 10px "Segoe UI", sans-serif';
+        for (const rtp of snapshot.rtpLines) {
+          if (rtp.boxTf === '1m' || rtp.pivotTf === '1m') continue;
+          if (chainSet && !chainSet.has(rtp.boxId)) continue;
+          if (rtp.returnTimeMs < visStartTs || rtp.anchorTimeMs > visEndTs) continue;
+          const x1 = tsToPixelX(rtp.anchorTimeMs, candles, xAxis, barSpace);
+          const x2 = tsToPixelX(rtp.returnTimeMs, candles, xAxis, barSpace);
+          if ((x1 < viewLeft && x2 < viewLeft) || (x1 > viewRight && x2 > viewRight)) continue;
+          const y1 = yAxis.convertToPixel(rtp.anchorPrice);
+          const y2 = yAxis.convertToPixel(rtp.returnPrice);
+
+          ctx.beginPath();
+          ctx.strokeStyle = '#3b82f6';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 4]);
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          for (const [cx, cy] of [
+            [x1, y1],
+            [x2, y2],
+          ]) {
+            if (cx < viewLeft - 6 || cx > viewRight + 6) continue;
+            ctx.beginPath();
+            ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+            ctx.strokeStyle = '#3b82f6';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+
+          const midX = (x1 + x2) * 0.5;
+          const midY = (y1 + y2) * 0.5;
+          if (midX >= viewLeft && midX <= viewRight) {
+            ctx.fillStyle = '#3b82f6';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = rtp.isBullish ? 'top' : 'bottom';
+            ctx.fillText(
+              formatRtpCanvasLabel(rtp),
+              midX,
+              rtp.isBullish ? midY + 5 : midY - 5
+            );
+          }
+        }
+        ctx.setLineDash([]);
+      }
+
+      // =========================================================================
+      // 2.6. ENG / PURE ENG WICK SWEEP LABELS
+      // =========================================================================
+      if (
+        settings.enableEngulf !== false &&
+        settings.showEngulfLabels !== false &&
+        snapshot.engulfEvents &&
+        snapshot.engulfEvents.length > 0
+      ) {
+        ctx.setLineDash([]);
+        ctx.font = 'bold 9.5px "Segoe UI", sans-serif';
+        ctx.textAlign = 'center';
+        for (const ev of snapshot.engulfEvents) {
+          if (ev.engulfedTf === '1m') continue;
+          if (
+            chainSet &&
+            !chainSet.has(ev.engulfedBoxId) &&
+            !(ev.createdBoxId && chainSet.has(ev.createdBoxId))
+          ) {
+            continue;
+          }
+          if (ev.wickTimeMs < visStartTs || ev.wickTimeMs > visEndTs) continue;
+          const x = tsToPixelX(ev.wickTimeMs, candles, xAxis, barSpace);
+          if (x < viewLeft - 50 || x > viewRight + 50) continue;
+          const y = yAxis.convertToPixel(ev.wickPrice);
+          if (y < viewTop - 25 || y > viewBottom + 25) continue;
+
+          const color = ev.isPureEngulf ? '#f59e0b' : '#a855f7';
+          ctx.beginPath();
+          ctx.fillStyle = color;
+          ctx.arc(x, y, 3, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = color;
+          ctx.textBaseline = ev.isBullish ? 'top' : 'bottom';
+          ctx.fillText(
+            formatEngulfCanvasLabel(ev),
+            x,
+            ev.isBullish ? y + 14 : y - 10
+          );
+        }
+      }
+
+      // =========================================================================
       // 3. FLAG BOXES (WITH FOCUS MODE, PROXIMITY RADAR & STRUCTURAL NAMING)
       // =========================================================================
-      if (settings.boxesVisible && (snapshot.visibleBoxes.length > 0 || focusedBoxId)) {
+      if (settings.boxesVisible && (snapshot.visibleBoxes.length > 0 || focusedBoxId || chainSet)) {
         const liveCandleTs = candles[candles.length - 1]?.timestamp ?? 0;
         const liveCandleX = xAxis.convertToPixel(candles.length - 1);
         const liveRightPixel = liveCandleX + barSpace * 3.5;
         const placedBadges: PlacedBadgeRect[] = [];
 
-        const boxesToRender =
-          focusedBoxId && !snapshot.visibleBoxes.some((b) => b.id === focusedBoxId)
-            ? (() => {
-                const extra = snapshot.boxes.find((b) => b.id === focusedBoxId);
-                return extra ? [...snapshot.visibleBoxes, extra] : snapshot.visibleBoxes;
-              })()
-            : snapshot.visibleBoxes;
+        const boxesToRender = chainBoxes
+          ? chainBoxes
+          : focusedBoxId && !snapshot.visibleBoxes.some((b) => b.id === focusedBoxId)
+          ? (() => {
+              const extra = snapshot.boxes.find((b) => b.id === focusedBoxId);
+              return extra ? [...snapshot.visibleBoxes, extra] : snapshot.visibleBoxes;
+            })()
+          : snapshot.visibleBoxes;
 
         const boxRenderItems = boxesToRender.map((box) => {
           const extent = resolveBoxDrawExtent({
@@ -656,9 +791,11 @@ export function ensureFlagProIndicatorRegistered(): void {
           if (!item.inViewport) continue;
           const { box, effectiveT2Ms, extendInfinite, reachesLiveCandle, rectTop, rectHeight } = item;
           const isFocused = focusedBoxId === box.id;
-          // In Focus Mode, dim non-focused boxes subtly so user keeps context without clutter
-          // A frozen trade node (kept only because a trade entered on it) is always drawn faint
-          const dimmed = Boolean(focusedBoxId && !isFocused) || Boolean(box.isFrozenTradeBox && !isFocused);
+          // In Focus Mode, dim non-focused boxes subtly so user keeps context without clutter.
+          // In isolated causal-chain mode, keep all chain members bright and clear.
+          const dimmed = chainSet
+            ? false
+            : Boolean(focusedBoxId && !isFocused) || Boolean(box.isFrozenTradeBox && !isFocused);
 
           const isIpSourceBox = Boolean(box.reactedByIps && box.reactedByIps.length > 0);
           const isRadarBox =
@@ -882,6 +1019,60 @@ export function ensureFlagProIndicatorRegistered(): void {
             width: rectWidth,
             height: rectHeight,
           });
+        }
+
+        // 3.5. Highlight 1-2 Inner Reaction Nodes inside focused confirmed W1..M15 parent box
+        if (focusedBoxId) {
+          const focusedRoot =
+            boxesToRender.find((b) => b.id === focusedBoxId) ??
+            snapshot.boxes.find((b) => b.id === focusedBoxId);
+          if (
+            focusedRoot &&
+            !focusedRoot.isMitigated &&
+            !focusedRoot.engulfedByEvent &&
+            focusedRoot.innerReactionBoxIds &&
+            focusedRoot.innerReactionBoxIds.length > 0
+          ) {
+            ctx.setLineDash([]);
+            ctx.font = 'bold 9.5px "Segoe UI", Tahoma, sans-serif';
+            const rxIds = focusedRoot.innerReactionBoxIds.slice(0, 2);
+            for (let idx = 0; idx < rxIds.length; idx++) {
+              const rxBox = snapshot.boxes.find((b) => b.id === rxIds[idx]);
+              if (!rxBox) continue;
+              if (chainSet && !chainSet.has(rxBox.id)) continue;
+              const rxExtent = resolveBoxDrawExtent({
+                box: rxBox,
+                extensionMode: settings.extensionMode,
+                liveCandleTs,
+                snapshotMaxTimeMs: snapshot.maxTimeMs,
+              });
+              const rx1 = Math.max(viewLeft, tsToPixelX(rxBox.t1Ms, candles, xAxis, barSpace));
+              const rx2 = Math.min(
+                viewRight,
+                rxExtent.extendInfinite
+                  ? viewRight - 4
+                  : rxExtent.reachesLiveCandle
+                  ? liveRightPixel
+                  : tsToPixelX(rxExtent.effectiveT2Ms, candles, xAxis, barSpace)
+              );
+              if (rx2 < viewLeft || rx1 > viewRight) continue;
+              const ry1 = yAxis.convertToPixel(rxBox.top);
+              const ry2 = yAxis.convertToPixel(rxBox.bottom);
+              const rTop = Math.min(ry1, ry2);
+              const rH = Math.max(2, Math.abs(ry2 - ry1));
+              const rW = Math.max(4, rx2 - rx1);
+
+              ctx.strokeStyle = '#06b6d4';
+              ctx.lineWidth = 2.2;
+              ctx.strokeRect(rx1, rTop, rW, rH);
+
+              const tag = `گره واکنش ${idx === 0 ? '۱' : '۲'}`;
+              ctx.fillStyle = '#06b6d4';
+              ctx.textAlign = 'left';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText(tag, rx1 + 3, rTop - 2);
+            }
+          }
         }
       }
 

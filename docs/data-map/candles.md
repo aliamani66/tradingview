@@ -38,3 +38,4 @@
 - `cache_service.upsert_candles` stores `spread` (default 0) but `BacktestStore.upsert_m1` / `get_m1` have no spread column, so bars copied by `backtest_api.inspect_window` into the live cache always get spread 0.
 - Row limits differ per path: `main.py` `/api/mt5/candles` accepts 10..10000 (default 1500), `/candles/earliest` 50..5000 (default 3000), while `backtest_api.candles` allows up to 100000 (default 50000); the frontend asks for 5000 on history pages.
 - Symbol naming differs: the live path resolves names with `mt5_service.resolve_broker_symbol`, the backtest path only does `strip().upper()` (`_norm_symbol`), so the same instrument can have different keys in the two stores.
+| `frontend/src/flagpro/server/backtestExecutionServer.ts` | carry | `loadM1` | Paginates 1m candles from FastAPI `/api/backtest/candles` directly inside the Node sidecar. |

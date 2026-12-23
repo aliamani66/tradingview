@@ -80,6 +80,8 @@ const DISPLAY_ONLY_SETTINGS: Array<keyof FlagProSettings> = [
   'enableOriginLines',
   'originLowColor',
   'originHighColor',
+  'showRtpLines',
+  'showEngulfLabels',
   'smartDisplayMode',
 ];
 

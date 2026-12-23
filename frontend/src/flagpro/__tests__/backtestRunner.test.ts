@@ -203,7 +203,11 @@ describe('backtestRunner walk-forward guarantees', () => {
     const r1 = runBacktestSync({ spec, m1: s.candles1m, segments: 1 });
     const r4 = runBacktestSync({ spec, m1: s.candles1m, segments: 4 });
     expect(r4.trades).toEqual(r1.trades);
-    expect({ ...r4.stats, elapsedMs: 0 }).toEqual({ ...r1.stats, elapsedMs: 0 });
+    expect({ ...r4.stats, elapsedMs: 0, telemetry: undefined }).toEqual({
+      ...r1.stats,
+      elapsedMs: 0,
+      telemetry: undefined,
+    });
   });
 
   it('reproducible: two runs deep-equal (ignoring stats.elapsedMs)', () => {
@@ -215,9 +219,9 @@ describe('backtestRunner walk-forward guarantees', () => {
     const spec = makeSpecForScenario(s, { stepSec: 300 });
     const rA = runBacktestSync({ spec, m1: s.candles1m });
     const rB = runBacktestSync({ spec, m1: s.candles1m });
-    expect({ ...rA, stats: { ...rA.stats, elapsedMs: 0 } }).toEqual({
+    expect({ ...rA, stats: { ...rA.stats, elapsedMs: 0, telemetry: undefined } }).toEqual({
       ...rB,
-      stats: { ...rB.stats, elapsedMs: 0 },
+      stats: { ...rB.stats, elapsedMs: 0, telemetry: undefined },
     });
   });
 
@@ -379,7 +383,11 @@ describe('backtestRunner walk-forward guarantees', () => {
     const ref = runBacktestSync({ spec, m1: s.candles1m, segments: 1 });
     const seg4 = runBacktestSync({ spec, m1: s.candles1m, segments: 4 });
     expect(seg4.trades).toEqual(ref.trades);
-    expect({ ...seg4.stats, elapsedMs: 0 }).toEqual({ ...ref.stats, elapsedMs: 0 });
+    expect({ ...seg4.stats, elapsedMs: 0, telemetry: undefined }).toEqual({
+      ...ref.stats,
+      elapsedMs: 0,
+      telemetry: undefined,
+    });
 
     const walked = segs.map((seg) =>
       walkSegmentWithStats({

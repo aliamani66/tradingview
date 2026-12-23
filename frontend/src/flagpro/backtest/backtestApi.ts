@@ -349,17 +349,97 @@ export const backtestApi = {
 
   async getRun(
     id: string,
-    opts?: { includeCarry?: boolean; includeTrades?: boolean },
+    opts?: {
+      includeCarry?: boolean;
+      includeTrades?: boolean;
+      onProgress?: (loaded: number, total: number, pct: number) => void;
+    },
   ): Promise<StoredRun> {
-    const qp: string[] = [];
-    if (opts?.includeCarry === false) qp.push('include_carry=false');
-    if (opts?.includeTrades === false) qp.push('include_trades=false');
-    const qs = qp.length > 0 ? `?${qp.join('&')}` : '';
-    const raw = await fetchJson<Record<string, unknown>>(
-      `${API_BASE}/runs/${encodeURIComponent(id)}${qs}`,
-    );
-    const summary = mapRunSummary(raw);
-    const trades = Array.isArray(raw.trades) ? (raw.trades as BacktestTrade[]) : [];
+    const encodedId = encodeURIComponent(id);
+    const fullQp: string[] = [];
+    if (opts?.includeCarry === false) fullQp.push('include_carry=false');
+    if (opts?.includeTrades === false) fullQp.push('include_trades=false');
+    const fullQs = fullQp.length > 0 ? `?${fullQp.join('&')}` : '';
+
+    if (opts?.includeTrades === false) {
+      const raw = await fetchJson<Record<string, unknown>>(`${API_BASE}/runs/${encodedId}${fullQs}`);
+      const summary = mapRunSummary(raw);
+      return { ...summary, trades: [] };
+    }
+
+    const summaryQp: string[] = ['include_trades=false'];
+    if (opts?.includeCarry === false) summaryQp.push('include_carry=false');
+    const summaryUrl = `${API_BASE}/runs/${encodedId}?${summaryQp.join('&')}`;
+    const pagesUrl = `${API_BASE}/runs/${encodedId}/trades/pages`;
+
+    type PagesMeta = {
+      total_trades?: number;
+      total_pages?: number;
+      use_full_run?: boolean;
+    };
+
+    const pagesPromise = fetchJson<PagesMeta>(pagesUrl).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : '';
+      if (/^HTTP (404|405|501)\b/.test(msg)) return null;
+      return null;
+    });
+
+    const [summaryRaw, pagesMeta] = await Promise.all([
+      fetchJson<Record<string, unknown>>(summaryUrl),
+      pagesPromise,
+    ]);
+
+    if (
+      !pagesMeta ||
+      pagesMeta.use_full_run === true ||
+      !Number.isInteger(pagesMeta.total_pages)
+    ) {
+      const raw = await fetchJson<Record<string, unknown>>(`${API_BASE}/runs/${encodedId}${fullQs}`);
+      const summary = mapRunSummary(raw);
+      const trades = Array.isArray(raw.trades) ? (raw.trades as BacktestTrade[]) : [];
+      opts?.onProgress?.(trades.length, trades.length, 100);
+      return { ...summary, trades };
+    }
+
+    const summary = mapRunSummary(summaryRaw);
+    const totalPages = Math.max(0, Number(pagesMeta.total_pages ?? 0));
+    const expectedTotal = Math.max(0, Number(pagesMeta.total_trades ?? summary.tradesCount ?? 0));
+    if (totalPages === 0) {
+      opts?.onProgress?.(0, 0, 100);
+      return { ...summary, trades: [] };
+    }
+
+    const pageArrays: BacktestTrade[][] = new Array(totalPages);
+    const concurrency = Math.min(4, totalPages);
+    let nextIdx = 0;
+    let donePages = 0;
+    let loadedTrades = 0;
+
+    const worker = async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= totalPages) return;
+        const page = await fetchJson<BacktestTrade[]>(`${API_BASE}/runs/${encodedId}/trades/page/${idx}`);
+        const list = Array.isArray(page) ? page : [];
+        pageArrays[idx] = list;
+        donePages += 1;
+        loadedTrades += list.length;
+        const pct = Math.round((donePages / totalPages) * 100);
+        opts?.onProgress?.(loadedTrades, Math.max(expectedTotal, loadedTrades), pct);
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+    const trades: BacktestTrade[] = [];
+    for (let p = 0; p < totalPages; p++) {
+      const list = pageArrays[p];
+      if (!list) continue;
+      pageArrays[p] = [];
+      for (let i = 0; i < list.length; i++) {
+        trades.push(list[i]);
+      }
+    }
     return { ...summary, trades };
   },
 
@@ -523,6 +603,101 @@ export const backtestApi = {
       { method: 'DELETE' },
     );
     return Boolean(raw.deleted);
+  },
+
+  async startServerRun(payload: {
+    spec: unknown;
+    engineSettings: unknown;
+    resumeRunId?: string;
+    gapsAccepted?: DataGap[];
+    coresOverride?: number;
+  }): Promise<{ started: boolean; runId: string | null; reason?: string }> {
+    return fetchJson<{ started: boolean; runId: string | null; reason?: string }>(
+      `${API_BASE}/exec/start`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async getServerRunProgress(): Promise<{
+    running: boolean;
+    runId: string | null;
+    symbol: string | null;
+    status: 'idle' | 'running' | 'completed' | 'paused' | 'cancelled' | 'error';
+    chunkProgress: {
+      chunkIdx: number;
+      chunksDone: number;
+      chunksTotal: number;
+      overallPct: number;
+      stage: string;
+      stageFa: string;
+      completedUntilMs: number;
+      savedTradesCount: number;
+    } | null;
+    startedAtMs: number;
+    stoppingMode: 'pausing' | 'cancelling' | null;
+    error: string;
+  }> {
+    return fetchJson(`${API_BASE}/exec/status`);
+  },
+
+  async pauseServerRun(): Promise<{ ok: boolean }> {
+    return fetchJson<{ ok: boolean }>(`${API_BASE}/exec/pause`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  },
+
+  async cancelServerRun(): Promise<{ ok: boolean }> {
+    return fetchJson<{ ok: boolean }>(`${API_BASE}/exec/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  },
+
+  async calibrateServerHardware(
+    payload: { stepSec?: 60 | 300; probeBars?: number },
+    signal?: AbortSignal,
+  ): Promise<{
+    workerMode: 'smart_auto';
+    runtime: 'node';
+    detectedCores: number;
+    recommendedWorkers: number;
+    barsPerSec: number;
+    chunkDays: number;
+    interChunkCooldownMs: number;
+    elapsedMs: number;
+    samples: Array<{ workers: number; barsPerSec: number; elapsedMs: number }>;
+    calibratedAtMs: number;
+  }> {
+    return fetchJson(`${API_BASE}/exec/calibrate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+  },
+
+  async getWarmupCache(cacheKey: string, signal?: AbortSignal): Promise<unknown[] | null> {
+    const res = await fetch(`${API_BASE}/warmup-cache/${encodeURIComponent(cacheKey)}`, { signal });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as { timelines?: unknown[] };
+    return Array.isArray(data.timelines) ? data.timelines : null;
+  },
+
+  async saveWarmupCache(cacheKey: string, timelines: unknown[], signal?: AbortSignal): Promise<void> {
+    await fetchJson<{ ok: boolean }>(`${API_BASE}/warmup-cache`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cacheKey, timelines }),
+      signal,
+    });
   },
 };
 

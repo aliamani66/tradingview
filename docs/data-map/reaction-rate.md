@@ -20,3 +20,5 @@
 ## Known differences
 
 - Reaction here is judged on the **fixed** track of the chosen stop mode only (`hitTP >= 1`); it ignores exit models and the other two tracks on purpose — this table measures the node, not the exit strategy (plan W-01).
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | use | `computeRunTab`, `buildReactionTable`, `reactionSlMode` | Serves reaction table computations for stored runs from the Node sidecar. |
+| `frontend/src/flagpro/dashboard/runAnalyticsApi.ts` | carry | `RunTabClientRequest`, `RunTabResponse`, `reactionSlMode` | Carries reaction SL mode and server reaction table results. |

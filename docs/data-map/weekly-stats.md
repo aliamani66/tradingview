@@ -25,3 +25,6 @@
 ## Inconsistencies
 
 - `buildPeriodBreakdowns` (`byWeek`) in `analyticsEngine.ts` uses the same `weekStartMsUtc` week but includes open trades (0 money) in a week row, so a week with only open trades appears there and not in `computeWeeklyStats` active weeks.
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | use | `computeRunTab`, `computeWeeklyStats`, `weeklyStats` | Computes server-side `weeklyStats` for the weekly tab on stored runs. |
+| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | carry | `DashboardMonitoringTabs`, `weeklyStatsOverride`, `weeklyStats` | Passes server-computed `weeklyStats` to the weekly tab in remote run mode. |
+| `frontend/src/flagpro/dashboard/runAnalyticsApi.ts` | carry | `RunTabResponse`, `WeeklyStats`, `weeklyStats` | Transports server-computed `weeklyStats` for the weekly tab. |

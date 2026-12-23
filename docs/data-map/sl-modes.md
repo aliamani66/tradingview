@@ -84,3 +84,7 @@
 | `frontend/src/flagpro/dashboard/patternLab/trialRegistry.ts` | use | `SearchStageCounts` | Pattern Lab (StopLossMode) |
 | `frontend/src/flagpro/engine/patternRisk.ts` | use | `RiskCapSpec` | Pattern Lab (StopLossMode) |
 | `frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` | use | `PatternLabWorkspace` | Pattern Lab (slModes) |
+| `frontend/src/flagpro/dashboard/journalExportUtils.ts` | carry, show | `buildJournalCsvRows`, `toInspectableBacktestTrade`, `StopLossMode`, `slModes` | Carries resolved SL mode and per-SL MFE into CSV rows and inspectable trades. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | use | `computeRunTab`, `computeRunInspectTrades`, `StopLossMode` | Forwards SL mode selections for reaction tables and chart trade inspection. |
+| `frontend/src/flagpro/dashboard/runAnalyticsApi.ts` | carry | `RunTabClientRequest`, `RunInspectTradesClientRequest`, `StopLossMode` | Carries SL mode selection across server tab and trade-inspection API requests. |
+| `frontend/src/flagpro/server/runResearchJobsServer.ts` | use | `computeNodeInspect`, `StopLossMode`, `slModes` | Strips `slModes` from slim validation series and forwards SL mode to `inspectSingleZone`. |

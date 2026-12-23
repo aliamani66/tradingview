@@ -1,4 +1,4 @@
-# tp-levels — سطوح تی‌پی
+﻿# tp-levels — سطوح تی‌پی
 
 - Meaning: The six take-profit levels of a trade: TP1..TP6 at 1R, 2R, 3R, 4R, 6R, 10R from entry (`TP_R_MULTIPLIERS`, `TP_COUNT` = 6), price = entry +/- risk x multiple. `hitTP` is the highest level touched (0..6); `tpLevelToR(level)` converts a level to its R; scale-out weights are equal `1/6` tranches (`0.01` lot per TP at `0.06` standard lot, max `+4.33R`).
 - Detect: `tp_?levels?|tp_?count|tp_?(r_?)?multipl|tp_?hits?|tps_?hit`
@@ -31,3 +31,4 @@
 
 - The multipliers are not always read from `TP_R_MULTIPLIERS`: `dashboard/dataSource.ts` `normalizeStoredTrade` hard-codes tp1..tp4 as 1R..4R and never fills tp5 / tp6, and `engine/tradeSimulator.ts` (CSV export) hard-codes 6 and 10 for the tp5 / tp6 fallback; changing the table in `types.ts` will not change these.
 - `engine/exitModelEvaluator.ts` `FIXED_EXIT_CONFIGS` (targetLevel and targetR) and `PARTIAL_EXIT_CONFIGS` (runnerLevel and runnerR) repeat the level-to-R pairs (5 -> 6R, 6 -> 10R) as literals instead of calling `tpLevelToR`.
+| `frontend/src/flagpro/dashboard/journalExportUtils.ts` | use | `journalSortValue`, `tpLevelToR` | Falls back to `tpLevelToR` when sorting journal rows by MFE/TP. |

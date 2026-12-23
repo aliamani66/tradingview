@@ -52,3 +52,4 @@
 | `frontend/src/flagpro/dashboard/patternLab/train.ts` | use | `train` | Pattern Lab (commissionPerLot, pipValuePerStdLot) |
 | `frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` | use | `PatternLabWorkspace` | Pattern Lab (commissionPerLot) |
 | `frontend/src/flagpro/dashboard/patternLab/headlessPatternLab.ts` | use | `runHeadlessPatternLabCli` | Apply CLI money and risk inputs and report frozen basket metrics. |
+| `frontend/src/flagpro/backtest/warmupCacheKey.ts` | use | `TRADE_ONLY_WARMUP_DENYLIST`, `extractStructuralSettingsForWarmup` | Excludes proven trade-only `brokerCommissionPerLot` from structural warm-up cache hash. |

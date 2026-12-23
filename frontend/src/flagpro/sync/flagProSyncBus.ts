@@ -4,6 +4,7 @@ import {
   FlagProComputedSnapshot,
   FlagProSettings,
   SavedDashboardScenario,
+  SimulatedTradeSetup,
   StopLossMode,
 } from '../types';
 
@@ -135,7 +136,64 @@ export type FlagProBroadcastMessage =
       sentAtMs: number;
     };
 
-function postToBroadcast(payload: FlagProBroadcastMessage): void {
+type Snapshot = FlagProComputedSnapshot;
+type Rows = (number | SimulatedTradeSetup)[];
+type Full = { type: 'snapshot_updated'; snapshot: Snapshot; source: string; version: number; sentAtMs: number };
+type Patch = {
+  type: 'snapshot_patch'; source: string; version: number; base: number; sentAtMs: number;
+  header: Omit<Snapshot,'trades'|'allEvaluatedTrades'>;
+  trades: Rows; allEvaluatedTrades: Rows;
+};
+type Wire = FlagProBroadcastMessage | Full | Patch | {type:'snapshot_request'; source?:string};
+
+const source = globalThis.crypto?.randomUUID?.() ?? String(Math.random());
+let version = 0;
+let latest: Full | undefined;
+
+// Snapshot values are plain data. Preserve optional fields and array order.
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a,b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(b,key) ||
+        !sameValue((a as Record<string,unknown>)[key], (b as Record<string,unknown>)[key])) return false;
+  }
+  return true;
+}
+
+// Numeric entries reuse rows at exact indices of the previous version. IDs are only
+// lookup hints. This also handles duplicate IDs, deletions and order changes.
+function diffRows(before: SimulatedTradeSetup[], next: SimulatedTradeSetup[]): Rows {
+  const byId = new Map(before.map((t,i) => [t.id,i]));
+  return next.map((row,i) => {
+    const index = before[i]?.id === row.id ? i : byId.get(row.id);
+    return index !== undefined && sameValue(before[index], row) ? index : row;
+  });
+}
+
+function restoreRows(before: SimulatedTradeSetup[], rows: Rows) {
+  return rows.map(row => typeof row === 'number' ? before[row] : row);
+}
+
+function broadcastSnapshot(snapshot: Snapshot) {
+  const previous = latest;
+  const sentAtMs = Date.now();
+  latest = {type:'snapshot_updated', snapshot, source, version:++version, sentAtMs};
+  if (!previous || previous.snapshot.symbol !== snapshot.symbol ||
+      previous.snapshot.chartTf !== snapshot.chartTf) {
+    postToBroadcast(latest);
+    return;
+  }
+  const {trades, allEvaluatedTrades, ...header} = snapshot;
+  postToBroadcast({type:'snapshot_patch', source, version, base:previous.version, sentAtMs, header,
+    trades:diffRows(previous.snapshot.trades,trades),
+    allEvaluatedTrades:diffRows(previous.snapshot.allEvaluatedTrades,allEvaluatedTrades)});
+}
+
+function postToBroadcast(payload: Wire): void {
   if (typeof BroadcastChannel === 'undefined') return;
   try {
     const ch = new BroadcastChannel(CHANNEL_NAME);
@@ -160,7 +218,6 @@ export interface StoredSymbolSummary {
  * Publishes a freshly computed chart snapshot BOTH:
  * 1. Debounced (350ms) via `BroadcastChannel` to any open Dashboard tab
  * 2. Debounced (900ms) to localStorage fallback + SQLite backend `/api/flagpro/snapshot`
- * Keeps the main chart UI thread 100% stutter-free during live tick bursts!
  */
 export function publishFlagProSnapshot(snap: FlagProComputedSnapshot): void {
   const buildCompact = (): FlagProComputedSnapshot => ({
@@ -179,27 +236,23 @@ export function publishFlagProSnapshot(snap: FlagProComputedSnapshot): void {
   }
   broadcastTimer = window.setTimeout(() => {
     broadcastTimer = null;
-    postToBroadcast({
-      type: 'snapshot_updated',
-      snapshot: buildCompact(),
-      sentAtMs: Date.now(),
-    });
+    broadcastSnapshot(buildCompact());
   }, 350);
 
-  // 2. Debounced SQLite + localStorage persistence (900ms) so live ticks never block frames
+  // 2. Both persistent destinations still receive a complete snapshot.
   if (syncTimer !== null) {
     window.clearTimeout(syncTimer);
   }
   syncTimer = window.setTimeout(() => {
     syncTimer = null;
-    const compact = buildCompact();
+    const body = JSON.stringify(buildCompact());
     try {
-      localStorage.setItem(LS_FALLBACK_SNAPSHOT_KEY, JSON.stringify(compact));
+      localStorage.setItem(LS_FALLBACK_SNAPSHOT_KEY, body);
     } catch {}
     fetch(`${API_FLAGPRO}/snapshot`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(compact),
+      body,
     }).catch(() => {});
   }, 900);
 }
@@ -312,7 +365,8 @@ export function isChartTabOpen(timeoutMs = 600): Promise<boolean> {
 }
 
 export function subscribeFlagProSync(
-  listener: (msg: FlagProBroadcastMessage) => void
+  listener: (msg: FlagProBroadcastMessage) => void,
+  receiveSnapshots = true,
 ): () => void {
   if (typeof BroadcastChannel === 'undefined') return () => {};
   let ch: BroadcastChannel;
@@ -321,13 +375,49 @@ export function subscribeFlagProSync(
   } catch {
     return () => {};
   }
-  const handler = (ev: MessageEvent<FlagProBroadcastMessage>) => {
-    if (ev?.data && typeof ev.data.type === 'string') {
-      listener(ev.data);
+  const bases = new Map<string, Full>();
+  const accept = (full: Full) => {
+    bases.delete(full.source);
+    if (bases.size >= 4) bases.delete(bases.keys().next().value!);
+    bases.set(full.source,full);
+    listener(full);
+  };
+  const handler = (ev: MessageEvent<Wire>) => {
+    const msg = ev?.data;
+    if (!msg || typeof msg.type !== 'string') return;
+    if (msg.type === 'snapshot_request') {
+      if (!receiveSnapshots && latest && (!msg.source || msg.source === source)) postToBroadcast(latest);
+      return;
     }
+    if (msg.type === 'snapshot_patch') {
+      if (!receiveSnapshots) return;
+      const prev = bases.get(msg.source);
+      if (prev && prev.version >= msg.version) return;
+      const request = () => postToBroadcast({type:'snapshot_request',source:msg.source});
+      if (!prev || prev.version !== msg.base || msg.version !== msg.base+1 ||
+          prev.snapshot.symbol !== msg.header.symbol || prev.snapshot.chartTf !== msg.header.chartTf) {
+        request();
+        return;
+      }
+      const trades = restoreRows(prev.snapshot.trades,msg.trades);
+      const allEvaluatedTrades = restoreRows(prev.snapshot.allEvaluatedTrades,msg.allEvaluatedTrades);
+      if (trades.some(t=>!t) || allEvaluatedTrades.some(t=>!t)) { request(); return; }
+      accept({type:'snapshot_updated',source:msg.source,version:msg.version,sentAtMs:msg.sentAtMs,
+        snapshot:{...msg.header,trades,allEvaluatedTrades}});
+      return;
+    }
+    if (msg.type === 'snapshot_updated') {
+      if (!receiveSnapshots) return;
+      if ('version' in msg) {
+        if ((bases.get(msg.source)?.version ?? -1) < msg.version) accept(msg);
+        return;
+      }
+    }
+    listener(msg);
   };
   if (typeof ch.addEventListener === 'function') {
     ch.addEventListener('message', handler);
+    if (receiveSnapshots) postToBroadcast({type:'snapshot_request'});
     return () => {
       try {
         ch.removeEventListener('message', handler);
@@ -336,6 +426,7 @@ export function subscribeFlagProSync(
     };
   }
   ch.onmessage = handler;
+  if (receiveSnapshots) postToBroadcast({type:'snapshot_request'});
   return () => {
     try {
       ch.onmessage = null;

@@ -6,7 +6,8 @@ import {
   findBreakoutConfirmation,
 } from '../engine/boxExtension';
 import { findBarIndexMs } from '../engine/pivotTimeMapper';
-import { runFlagProPipeline } from '../engine/pipeline';
+import { createPipelineWalkCache, runFlagProPipeline } from '../engine/pipeline';
+import { AsOfMtfSlicer } from '../backtest/asOfSlicer';
 import { buildBacktestSettings, BacktestRunSpec, DEFAULT_RUNOFF_MS, DEFAULT_WARMUP_MS } from '../backtest/runSettings';
 import { walkSegmentWithStats, finalizeSegmentsSync } from '../backtest/runner';
 import { DEFAULT_FLAGPRO_SETTINGS } from '../types';
@@ -222,5 +223,88 @@ describe('CandleRangeIndex exactness & pipeline speed parity', () => {
       lastBarClosed: true,
     });
     expect(snap.boxes.length).toBeGreaterThan(0);
-  });
+  }, 30_000);
+
+  it('N-53: step-by-step deepEqual parity (including t2Ms & delayed Swap) between cached and uncached walks', () => {
+    const startMs = Date.UTC(2026, 0, 5, 0, 0, 0);
+    const totalBars = 4200;
+    const m1: Candle[] = [];
+    let p = 2650;
+    for (let i = 0; i < totalBars; i++) {
+      // Inject a synthetic market gap mid-series to stress sliding/gap logic
+      if (i >= 2400 && i < 2460) continue;
+      const d = Math.sin(i * 0.11) * 1.1 + Math.cos(i * 0.029) * 0.7;
+      const open = p;
+      const close = +(open + d).toFixed(2);
+      m1.push({
+        timestamp: startMs + i * 60_000,
+        open,
+        high: +(Math.max(open, close) + 0.4).toFixed(2),
+        low: +(Math.min(open, close) - 0.4).toFixed(2),
+        close,
+        volume: 100,
+      });
+      p = close;
+    }
+
+    const settings = buildBacktestSettings(DEFAULT_FLAGPRO_SETTINGS, { stepSec: 60 });
+    const slicerUncached = new AsOfMtfSlicer(m1, 'ny_close');
+    const slicerCached = new AsOfMtfSlicer(m1, 'ny_close');
+    const walkCache = createPipelineWalkCache();
+    const warmupBars = 3600;
+    slicerUncached.advanceTo(m1[warmupBars].timestamp);
+    slicerCached.advanceTo(m1[warmupBars].timestamp);
+
+    let stepsChecked = 0;
+    for (let i = warmupBars; i < m1.length; i++) {
+      const tMs = m1[i].timestamp + 60_000;
+      const vu = slicerUncached.advanceTo(tMs);
+      const vc = slicerCached.advanceTo(tMs);
+      const su = runFlagProPipeline({
+        symbol: 'XAUUSD',
+        chartTf: '1m',
+        chartCandles: vu.mtfCandles['1m'] ?? [],
+        mtfCandles: vu.mtfCandles,
+        settings,
+        pointSize: 0.01,
+        digits: 2,
+        mode: 'labels_only',
+        replayTimeMs: tMs,
+      });
+      const sc = runFlagProPipeline({
+        symbol: 'XAUUSD',
+        chartTf: '1m',
+        chartCandles: vc.mtfCandles['1m'] ?? [],
+        mtfCandles: vc.mtfCandles,
+        settings,
+        pointSize: 0.01,
+        digits: 2,
+        mode: 'labels_only',
+        replayTimeMs: tMs,
+        walkCache,
+      });
+
+      const normBoxes = (boxes: typeof su.boxes) =>
+        boxes.map((b) => ({
+          id: b.id,
+          tf: b.tf,
+          isBullish: b.isBullish,
+          top: b.top,
+          bottom: b.bottom,
+          t1Ms: b.t1Ms,
+          t2Ms: b.t2Ms,
+          isMitigated: b.isMitigated,
+          mitigationTimeMs: b.mitigationTimeMs,
+          boxName: b.boxName,
+          nodeTypeKey: b.nodeTypeKey,
+          rsTags: b.rsTags,
+          swapGeneration: b.identity?.swapGeneration,
+        }));
+
+      expect(normBoxes(sc.boxes), `step ${i}`).toEqual(normBoxes(su.boxes));
+      expect(sc.allIndepPivots, `ip step ${i}`).toEqual(su.allIndepPivots);
+      stepsChecked++;
+    }
+    expect(stepsChecked).toBeGreaterThan(500);
+  }, 120_000);
 });

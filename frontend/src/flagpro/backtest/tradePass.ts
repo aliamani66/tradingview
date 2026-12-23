@@ -1,6 +1,8 @@
 import { Candle } from '../../types/chart';
+import { CandleRangeIndex } from '../engine/candleRangeIndex';
 import { buildBoxPassportsAndChains } from '../engine/chainEngine';
 import { computeEntryMarketContext } from '../engine/entryContextEngine';
+import { isLsOnlyRoles } from '../engine/nodeIdentity';
 import { simulateSingleNodeTrade } from '../engine/singleNodeSim';
 import {
   BoxNodePassport,
@@ -43,21 +45,41 @@ interface TimelineIndexEntry {
   tfSec: number;
 }
 
-function buildTimelineIndex(timelines: NodeTimeline[]): TimelineIndexEntry[] {
+interface TimelineIndexResult {
+  entries: TimelineIndexEntry[];
+  byBoxId: Map<string, TimelineIndexEntry[]>;
+}
+
+function buildTimelineIndex(timelines: NodeTimeline[]): TimelineIndexResult {
   const entries: TimelineIndexEntry[] = [];
+  const byBoxId = new Map<string, TimelineIndexEntry[]>();
   for (const tl of timelines) {
     if (tl.intervals.length === 0) continue;
     const firstFromMs = tl.intervals[0].fromMs;
     const lastEndMs = tl.intervals[tl.intervals.length - 1].toMs;
-    entries.push({
+    const entry: TimelineIndexEntry = {
       tl,
       firstFromMs,
       lastEndMs,
       tfSec: FLAGPRO_TF_SECONDS[tl.tf],
-    });
+    };
+    entries.push(entry);
+    // Index every box.id appearing on this timeline for O(1) ancestor resolution
+    let prevBoxId = '';
+    for (let i = 0; i < tl.intervals.length; i++) {
+      const id = tl.intervals[i].box?.id;
+      if (!id || id === prevBoxId) continue;
+      prevBoxId = id;
+      const list = byBoxId.get(id);
+      if (list) {
+        if (list[list.length - 1] !== entry) list.push(entry);
+      } else {
+        byBoxId.set(id, [entry]);
+      }
+    }
   }
   entries.sort((a, b) => a.firstFromMs - b.firstFromMs);
-  return entries;
+  return { entries, byBoxId };
 }
 
 function findLatestIntervalAt(
@@ -114,6 +136,40 @@ function lowerBoundM1(m1: Candle[], targetMs: number, maxExclusive: number): num
  * (`timestamp + 60_000 <= asOfMs`), bounded to a window generous enough for ATR lookback
  * so stop-loss calculation never peeks into future candles inside a forming HTF bucket.
  */
+const PREBUILT_HTF_TFS: FlagProTimeframe[] = ['5m', '15m', '1h', '4h', '1D', '1W'];
+
+function lowerBoundBarTs(bars: Candle[], targetMs: number): number {
+  let lo = 0;
+  let hi = bars.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (bars[mid].timestamp < targetMs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Builds closed/forming HTF candle series once per chunk using only real FlagPro timeframes
+ * (`5m`, `15m`, `1h`, `4h`, `1D`, `1W` — no `30m`). Causal callers MUST slice strictly before
+ * `bucketStartMs(asOfMs, tf, alignment)` so DST 23h/25h days are handled identically.
+ */
+export function buildPrebuiltHtfMap(
+  m1: Candle[],
+  alignment: HtfAlignment,
+): Partial<Record<FlagProTimeframe, Candle[]>> {
+  const out: Partial<Record<FlagProTimeframe, Candle[]>> = {};
+  if (m1.length === 0) return out;
+  for (const tf of PREBUILT_HTF_TFS) {
+    out[tf] = buildHtfFromM1(m1, tf, alignment);
+  }
+  return out;
+}
+
+/**
+ * Builds a strictly causal OHLC series for `tf` containing ONLY buckets fully closed by `asOfMs`,
+ * so stop-loss calculation never peeks into future candles inside a forming HTF bucket.
+ */
 export function buildCausalAtrSeries(
   m1: Candle[],
   tf: FlagProTimeframe,
@@ -121,6 +177,7 @@ export function buildCausalAtrSeries(
   asOfMs: number,
   atrPeriod: number,
   seedHtf?: HtfSeedMap,
+  prebuiltHtf?: Partial<Record<FlagProTimeframe, Candle[]>>,
 ): Candle[] {
   // E-08: HTF history carried from before the loaded 1m window (htfCarry / run seed) feeds the
   // ATR series too, so weekly/daily ATR is not silently averaged over a handful of buckets.
@@ -144,18 +201,28 @@ export function buildCausalAtrSeries(
     startIdx === 0
       ? seedBars.filter((b) => b.timestamp < builtStartMs)
       : seedBars.filter((b) => b.timestamp >= windowStartMs && b.timestamp < builtStartMs);
-  const slice = m1.slice(startIdx, endExclusive);
-  const built = buildHtfFromM1(slice, tf, alignment);
+
+  const prebuilt = closedBucketsEnd > 0 ? prebuiltHtf?.[tf] : undefined;
+  let built: Candle[];
+  if (prebuilt && prebuilt.length > 0) {
+    const bStart = lowerBoundBarTs(prebuilt, windowStartMs);
+    const bEnd = lowerBoundBarTs(prebuilt, closedBucketEndMs);
+    built = bEnd > bStart ? prebuilt.slice(bStart, bEnd) : [];
+  } else {
+    const slice = m1.slice(startIdx, endExclusive);
+    built = buildHtfFromM1(slice, tf, alignment);
+  }
   // A checkpoint can bisect a forming bucket. Complete that bar with the
   // visible suffix only, never with seed prices from after formation.
   const tail = seedBars[seedBars.length - 1];
   if (built.length && tail && tail.timestamp === built[0].timestamp &&
       m1[0].timestamp <= asOfMs) {
-    const first = built[0];
+    const first = { ...built[0] };
     first.open = tail.open;
     first.high = Math.max(tail.high, first.high);
     first.low = Math.min(tail.low, first.low);
     first.volume += tail.volume || 0;
+    built = [first, ...built.slice(1)];
   }
   return keptSeed.length > 0 ? [...keptSeed, ...built] : built;
 }
@@ -179,6 +246,11 @@ export function simulateTimelineTrades(params: {
   const isFiveMinMode = spec.stepSec === 300;
   const execSeries = isFiveMinMode ? buildHtfFromM1(m1, '5m', spec.htfAlignment) : m1;
   if (execSeries.length === 0) return [];
+  const prebuiltHtf = !isFiveMinMode ? buildPrebuiltHtfMap(m1, spec.htfAlignment) : undefined;
+  const fastTradePass =
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+      ?.FLAGPRO_FAST_TRADEPASS === '1';
+  const m1RangeIdx = fastTradePass && !isFiveMinMode ? new CandleRangeIndex(m1) : undefined;
 
   const safePoint = spec.pointSize > 0 ? spec.pointSize : 0.0001;
   const pipSize =
@@ -189,9 +261,15 @@ export function simulateTimelineTrades(params: {
   // E-03: widen the fixed spread during nightly rollover and week open (real broker behavior).
   const spreadMultiplier = backtestSpreadMultiplierFactory(weekOpenTimestamps(execSeries));
   const atrPeriod = spec.settings.slAtrPeriod || 14;
-  const timelineIndex = buildTimelineIndex(timelines);
+  const { entries: timelineIndex, byBoxId } = buildTimelineIndex(timelines);
 
   const out: BacktestTrade[] = [];
+  const enteredCandidates: Array<{
+    tl: NodeTimeline;
+    interval: NodeInterval;
+    sim: SimulatedTradeSetup;
+    atrInsufficient: boolean;
+  }> = [];
 
   for (const tl of timelines) {
     if (isFiveMinMode && tl.tf === '1m') continue;
@@ -203,6 +281,7 @@ export function simulateTimelineTrades(params: {
 
     for (const interval of tl.intervals) {
       if (interval.fromMs >= spec.toMs) break;
+      if (isLsOnlyRoles(interval.identity.roles)) continue;
 
       if (prevIsBuy === interval.isBuy && prevEndMs === interval.fromMs) {
         if (sameDirChainFromMs === undefined) sameDirChainFromMs = interval.fromMs;
@@ -226,7 +305,15 @@ export function simulateTimelineTrades(params: {
       const atrCutMs = formEndMs;
       let atrInsufficient = false;
       const atrSeries = () => {
-        const bars = buildCausalAtrSeries(m1, tl.tf, spec.htfAlignment, atrCutMs, atrPeriod, seedHtf);
+        const bars = buildCausalAtrSeries(
+          m1,
+          tl.tf,
+          spec.htfAlignment,
+          atrCutMs,
+          atrPeriod,
+          seedHtf,
+          prebuiltHtf,
+        );
         atrInsufficient = bars.length < atrPeriod + 1;
         return bars;
       };
@@ -263,8 +350,14 @@ export function simulateTimelineTrades(params: {
         break;
       }
 
+      if (fastTradePass) {
+        enteredCandidates.push({ tl, interval, sim, atrInsufficient });
+        break;
+      }
+
       const { passport, aliveAtEntryPool } = buildCausalPassportForTrade({
         timelineIndex,
+        byBoxId,
         targetBox: interval.box,
         targetIdentity: interval.identity,
         entryTimeMs: sim.entryTimeMs,
@@ -284,6 +377,7 @@ export function simulateTimelineTrades(params: {
         fallbackTf: isFiveMinMode ? '5m' : undefined,
         htfAlignment: spec.htfAlignment,
         settings: spec.settings,
+        prebuiltHtf,
       });
 
       const trade: BacktestTrade = {
@@ -316,9 +410,93 @@ export function simulateTimelineTrades(params: {
     }
   }
 
+  if (fastTradePass) {
+    enteredCandidates.sort((a, b) => {
+      if (a.sim.entryTimeMs !== b.sim.entryTimeMs) return a.sim.entryTimeMs - b.sim.entryTimeMs;
+      return a.tl.key < b.tl.key ? -1 : a.tl.key > b.tl.key ? 1 : 0;
+    });
+    const activeEntries: TimelineIndexEntry[] = [];
+    let cursor = 0;
+    const totalIdx = timelineIndex.length;
+
+    for (let i = 0; i < enteredCandidates.length; i++) {
+      const { tl, interval, sim, atrInsufficient } = enteredCandidates[i];
+      const entryTimeMs = sim.entryTimeMs;
+      while (cursor < totalIdx && timelineIndex[cursor].firstFromMs <= entryTimeMs) {
+        const cand = timelineIndex[cursor++];
+        if (cand.lastEndMs === null || cand.lastEndMs > entryTimeMs) {
+          activeEntries.push(cand);
+        }
+      }
+      // In-place order-preserving compaction of timelines that ended by entryTimeMs
+      let w = 0;
+      for (let r = 0; r < activeEntries.length; r++) {
+        const e = activeEntries[r];
+        if (e.lastEndMs === null || e.lastEndMs > entryTimeMs) {
+          if (w !== r) activeEntries[w] = e;
+          w++;
+        }
+      }
+      activeEntries.length = w;
+
+      const { passport, aliveAtEntryPool } = buildCausalPassportForTrade({
+        timelineIndex: activeEntries,
+        byBoxId,
+        targetBox: interval.box,
+        targetIdentity: interval.identity,
+        entryTimeMs,
+        spec,
+      });
+
+      const entryContext = computeEntryMarketContext({
+        targetBox: interval.box,
+        isBuy: interval.isBuy,
+        entryTimeMs,
+        entryPrice: sim.entryPrice,
+        defaultRiskPrice: sim.risk,
+        pipSize,
+        aliveBoxesAtEntry: aliveAtEntryPool,
+        m1Candles: isFiveMinMode ? [] : m1,
+        fallbackCandles: isFiveMinMode ? execSeries : undefined,
+        fallbackTf: isFiveMinMode ? '5m' : undefined,
+        htfAlignment: spec.htfAlignment,
+        settings: spec.settings,
+        prebuiltHtf,
+        m1RangeIdx,
+      });
+
+      out.push({
+        ...sim,
+        id: `bt_${tl.key}_${entryTimeMs}`,
+        nodeName: interval.nodeName,
+        nodeTypeKey: interval.nodeTypeKey,
+        identity: cloneIdentityFast(interval.identity),
+        passport,
+        entryContext,
+        isBuy: interval.isBuy,
+        passesRoleFilter: true,
+        nodeKey: tl.key,
+        labelFirstSeenMs: interval.fromMs,
+        isOpen: !sim.isClosed,
+        dpBreakDir: interval.dpBreakDir,
+        mouthBreakDir: interval.mouthBreakDir,
+        mouthParentTfTag: interval.mouthParentTfTag,
+        atrInsufficient,
+        boxGeometry: {
+          t1Ms: interval.box.t1Ms,
+          t2Ms: interval.box.t2Ms,
+          top: interval.box.top,
+          bottom: interval.box.bottom,
+          confirmationTimeMs: interval.box.confirmationTimeMs,
+        },
+      });
+    }
+    return out;
+  }
+
   out.sort((a, b) => {
     if (a.entryTimeMs !== b.entryTimeMs) return a.entryTimeMs - b.entryTimeMs;
-    return a.nodeKey.localeCompare(b.nodeKey);
+    return a.nodeKey < b.nodeKey ? -1 : a.nodeKey > b.nodeKey ? 1 : 0;
   });
 
   return out;
@@ -330,12 +508,13 @@ export function simulateTimelineTrades(params: {
  */
 function buildCausalPassportForTrade(params: {
   timelineIndex: TimelineIndexEntry[];
+  byBoxId: Map<string, TimelineIndexEntry[]>;
   targetBox: FlagBoxItem;
   targetIdentity: NodeTimeline['intervals'][number]['identity'];
   entryTimeMs: number;
   spec: BacktestRunSpec;
 }): { passport: BoxNodePassport | undefined; aliveAtEntryPool: FlagBoxItem[] } {
-  const { timelineIndex, targetBox, targetIdentity, entryTimeMs, spec } = params;
+  const { timelineIndex, byBoxId, targetBox, targetIdentity, entryTimeMs, spec } = params;
   const selfCopy: FlagBoxItem = {
     ...targetBox,
     passport: undefined,
@@ -344,25 +523,66 @@ function buildCausalPassportForTrade(params: {
   const selfSec = FLAGPRO_TF_SECONDS[targetBox.tf];
   const causalPool: FlagBoxItem[] = [selfCopy];
   const aliveAtEntryPool: FlagBoxItem[] = [];
+  const addedToCausal = new Set<string>([selfCopy.id]);
 
   for (let i = 0; i < timelineIndex.length; i++) {
     const entry = timelineIndex[i];
     if (entry.firstFromMs > entryTimeMs) break;
-    const isHtf = entry.tfSec > selfSec;
-    if (isHtf && entry.lastEndMs !== null && entry.lastEndMs <= entryTimeMs) {
+    // Closed timelines whose last interval ended by `entryTimeMs` cannot be alive at entry.
+    // Ancestors (`swapParentBoxId` / `rsParentBoxId`) are resolved directly via `byBoxId` below.
+    if (entry.lastEndMs !== null && entry.lastEndMs <= entryTimeMs) {
       continue;
     }
     const latestIv = findLatestIntervalAt(entry.tl.intervals, entryTimeMs);
     if (!latestIv || latestIv.box.id === selfCopy.id) continue;
     const aliveAtEntry = latestIv.toMs === null || latestIv.toMs > entryTimeMs;
-    if (isHtf && !aliveAtEntry) continue;
-    // Only the active target is mutated by the chain engine. Reuse the
-    // recorded snapshot for read-only candidates across all trades.
-    const boxCopy = latestIv.box.identity === undefined
-      ? { ...latestIv.box, identity: latestIv.identity }
-      : latestIv.box;
-    causalPool.push(boxCopy);
-    if (aliveAtEntry) aliveAtEntryPool.push(boxCopy);
+    if (!aliveAtEntry) continue;
+    const boxCopy =
+      latestIv.box.identity === undefined
+        ? { ...latestIv.box, identity: latestIv.identity }
+        : latestIv.box;
+    aliveAtEntryPool.push(boxCopy);
+    if (entry.tfSec > selfSec) {
+      causalPool.push(boxCopy);
+      addedToCausal.add(boxCopy.id);
+    }
+  }
+
+  // Pull only the ancestor chain (`swapParentBoxId` / `rsParentBoxId`) needed by chainEngine.
+  const queue: FlagBoxItem[] = [selfCopy];
+  const visitedAnc = new Set<string>([selfCopy.id]);
+  let hops = 0;
+  while (queue.length > 0 && hops < 16) {
+    const cur = queue.shift()!;
+    hops++;
+    const parentIds = [cur.swapParentBoxId, cur.rsParentBoxId];
+    for (let p = 0; p < parentIds.length; p++) {
+      const pid = parentIds[p];
+      if (!pid || visitedAnc.has(pid)) continue;
+      visitedAnc.add(pid);
+      const candidates = byBoxId.get(pid);
+      if (!candidates) continue;
+      let resolved: FlagBoxItem | null = null;
+      for (let c = 0; c < candidates.length; c++) {
+        const ancEntry = candidates[c];
+        if (ancEntry.firstFromMs > entryTimeMs) continue;
+        const ancIv = findLatestIntervalAt(ancEntry.tl.intervals, entryTimeMs);
+        if (!ancIv || ancIv.box.id !== pid) continue;
+        const ancAlive = ancIv.toMs === null || ancIv.toMs > entryTimeMs;
+        if (ancEntry.tfSec > selfSec && !ancAlive) continue;
+        resolved =
+          ancIv.box.identity === undefined
+            ? { ...ancIv.box, identity: ancIv.identity }
+            : ancIv.box;
+      }
+      if (resolved) {
+        if (!addedToCausal.has(resolved.id)) {
+          causalPool.push(resolved);
+          addedToCausal.add(resolved.id);
+        }
+        queue.push(resolved);
+      }
+    }
   }
 
   buildBoxPassportsAndChains({

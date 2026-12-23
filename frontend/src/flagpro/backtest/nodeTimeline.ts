@@ -14,6 +14,7 @@ import {
 } from '../engine/nodeIdentity';
 import { stableBoxKey } from '../engine/nodeKey';
 import type { HtfAlignment } from './htfBuilder';
+import type { HtfSeedMap, HtfSeedTimeframe } from './asOfSlicer';
 
 export function nodeKeyOf(box: FlagBoxItem, alignment: HtfAlignment = 'ny_close'): string {
   return stableBoxKey(box, alignment);
@@ -96,9 +97,13 @@ function cloneBoxWithoutPassport(box: FlagBoxItem): FlagBoxItem {
   const cloned: FlagBoxItem = {
     ...box,
     rsTags: box.rsTags.length > 0 ? [...box.rsTags] : [],
+    swapParentBoxIds: box.swapParentBoxIds ? [...box.swapParentBoxIds] : undefined,
     identity: box.identity ? cloneIdentityFast(box.identity) : undefined,
     dpLinks: cloneEdgeLinksFast(box.dpLinks),
     mouthLinks: cloneEdgeLinksFast(box.mouthLinks),
+    rtpLink: box.rtpLink ? { ...box.rtpLink } : undefined,
+    engulfedByEvent: box.engulfedByEvent ? { ...box.engulfedByEvent } : undefined,
+    createdFromEngulf: box.createdFromEngulf ? { ...box.createdFromEngulf } : undefined,
     reactions: box.reactions ? box.reactions.map((r) => ({ ...r })) : undefined,
     reactedByIps: box.reactedByIps
       ? box.reactedByIps.map((ip) => ({
@@ -119,6 +124,7 @@ function cloneBoxWithoutPassport(box: FlagBoxItem): FlagBoxItem {
 interface TrackedOpenInterval {
   interval: NodeInterval;
   seenEpoch: number;
+  open: boolean;
 }
 
 export class TimelineRecorder {
@@ -128,10 +134,15 @@ export class TimelineRecorder {
   private epoch = 0;
 
   private readonly alignment: HtfAlignment;
+  private readonly incremental: boolean;
+  private readonly lastKeys: string[] = [];
+  private readonly lastTracked: Array<TrackedOpenInterval | undefined> = [];
 
-  constructor(settings: FlagProSettings, alignment: HtfAlignment = 'ny_close') {
+  constructor(settings: FlagProSettings, alignment: HtfAlignment = 'ny_close', incremental?: boolean) {
     this.settings = settings;
     this.alignment = alignment;
+    const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+    this.incremental = incremental ?? env?.FLAGPRO_ROLES === '1';
   }
 
   observe(tMs: number, boxes: FlagBoxItem[], indepPivots: IndependentPivotItem[]): void {
@@ -140,11 +151,25 @@ export class TimelineRecorder {
     let newlyOpenedCount = 0;
     let duplicateGuard: Set<string> | null = null;
 
+    const fast = this.incremental;
+    const lastKeys = this.lastKeys;
+    const lastTracked = this.lastTracked;
     for (let i = 0; i < boxes.length; i++) {
       const box = boxes[i];
       const key = nodeKeyOf(box, this.alignment);
 
-      const tracked = this.openByKey.get(key);
+      let tracked: TrackedOpenInterval | undefined;
+      if (fast && lastKeys[i] === key) {
+        const cand = lastTracked[i];
+        if (cand && cand.open) tracked = cand;
+      }
+      if (!tracked) {
+        tracked = this.openByKey.get(key);
+        if (fast && tracked) {
+          lastKeys[i] = key;
+          lastTracked[i] = tracked;
+        }
+      }
       if (tracked) {
         if (tracked.seenEpoch === curEpoch) continue;
         tracked.seenEpoch = curEpoch;
@@ -228,8 +253,17 @@ export class TimelineRecorder {
         this.timelines.set(key, tl);
       }
       tl.intervals.push(interval);
-      this.openByKey.set(key, { interval, seenEpoch: curEpoch });
+      const opened: TrackedOpenInterval = { interval, seenEpoch: curEpoch, open: true };
+      this.openByKey.set(key, opened);
+      if (fast) {
+        lastKeys[i] = key;
+        lastTracked[i] = opened;
+      }
       newlyOpenedCount++;
+    }
+    if (fast && lastKeys.length > boxes.length) {
+      lastKeys.length = boxes.length;
+      lastTracked.length = boxes.length;
     }
 
     // Close intervals of keys that disappeared at `tMs` (skip sweep when every prior open key was seen!)
@@ -237,6 +271,7 @@ export class TimelineRecorder {
       for (const [key, tracked] of this.openByKey.entries()) {
         if (tracked.seenEpoch !== curEpoch) {
           tracked.interval.toMs = tMs;
+          tracked.open = false;
           this.openByKey.delete(key);
         }
       }
@@ -419,5 +454,74 @@ export function pruneNodeCarryTimelines(
     const compacted = compactIntervalsForCarry(tl.intervals);
     out.push(compacted === tl.intervals ? tl : { ...tl, intervals: compacted });
   }
+  return out;
+}
+
+/**
+ * Non-matching sentinel preserved when all real spent keys expire so `tradePass.ts:286`
+ * (`if (skipNodeKeys && searchEndTimeMs <= spec.fromMs) continue`) still sees a truthy `Set`.
+ */
+export const SPENT_CARRY_SENTINEL = '__spent_carry_sentinel__';
+
+const VALID_TF_KEYS = new Set<string>(['1m', '5m', '15m', '1h', '4h', '1D', '1W']);
+
+/**
+ * Drops spent node keys whose both pivots have permanently left both `windowFromMs` and
+ * `nextHtfCarry[tf]` AND which are no longer in `keptTimelines`. Such keys can mathematically
+ * never be re-emitted by `AsOfMtfSlicer` or `merged` in subsequent chunks.
+ */
+export function pruneSpentNodeKeys(
+  spentKeys: Iterable<string>,
+  keptTimelines: NodeTimeline[],
+  windowFromMs: number,
+  nextHtfCarry?: HtfSeedMap,
+): string[] {
+  const keptSet = new Set<string>();
+  for (let i = 0; i < keptTimelines.length; i++) keptSet.add(keptTimelines[i].key);
+
+  const floorByTf: Record<FlagProTimeframe, number> = {
+    '1m': windowFromMs - 4 * FLAGPRO_TF_SECONDS['1m'] * 1000,
+    '5m': Math.min(windowFromMs, nextHtfCarry?.['5m']?.[0]?.timestamp ?? windowFromMs) - 4 * FLAGPRO_TF_SECONDS['5m'] * 1000,
+    '15m': Math.min(windowFromMs, nextHtfCarry?.['15m']?.[0]?.timestamp ?? windowFromMs) - 4 * FLAGPRO_TF_SECONDS['15m'] * 1000,
+    '1h': Math.min(windowFromMs, nextHtfCarry?.['1h']?.[0]?.timestamp ?? windowFromMs) - 4 * FLAGPRO_TF_SECONDS['1h'] * 1000,
+    '4h': Math.min(windowFromMs, nextHtfCarry?.['4h']?.[0]?.timestamp ?? windowFromMs) - 4 * FLAGPRO_TF_SECONDS['4h'] * 1000,
+    '1D': Math.min(windowFromMs, nextHtfCarry?.['1D']?.[0]?.timestamp ?? windowFromMs) - 4 * FLAGPRO_TF_SECONDS['1D'] * 1000,
+    '1W': Math.min(windowFromMs, nextHtfCarry?.['1W']?.[0]?.timestamp ?? windowFromMs) - 4 * FLAGPRO_TF_SECONDS['1W'] * 1000,
+  };
+  void (nextHtfCarry as Partial<Record<HtfSeedTimeframe, unknown>> | undefined);
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let hadAny = false;
+  for (const key of spentKeys) {
+    if (!key) continue;
+    hadAny = true;
+    if (key === SPENT_CARRY_SENTINEL || seen.has(key)) continue;
+    seen.add(key);
+    if (keptSet.has(key)) {
+      out.push(key);
+      continue;
+    }
+    const p1 = key.indexOf('|');
+    const p2 = p1 > 0 ? key.indexOf('|', p1 + 1) : -1;
+    if (p1 <= 0 || p2 <= p1 + 1 || key.indexOf('|', p2 + 1) !== -1) {
+      out.push(key);
+      continue;
+    }
+    const tfStr = key.slice(0, p1);
+    if (!VALID_TF_KEYS.has(tfStr)) {
+      out.push(key);
+      continue;
+    }
+    const maxBucketMs = Number(key.slice(p2 + 1));
+    if (!Number.isFinite(maxBucketMs)) {
+      out.push(key);
+      continue;
+    }
+    if (maxBucketMs >= floorByTf[tfStr as FlagProTimeframe]) {
+      out.push(key);
+    }
+  }
+  if (hadAny && out.length === 0) return [SPENT_CARRY_SENTINEL];
   return out;
 }

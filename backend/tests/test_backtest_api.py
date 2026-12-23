@@ -803,3 +803,162 @@ def test_get_run_include_trades_false_and_bloated_carry_compaction(env):
     assert len(compacted_open["intervals"]) == 2
     assert compacted_open["intervals"][0]["fromMs"] == as_of_ms - 5 * day_ms
     assert compacted_open["intervals"][-1]["toMs"] is None
+
+
+def test_run_pages_roundtrip_and_raw_gzip_passthrough(env, monkeypatch):
+    import sqlite3
+
+    client, _, _ = env
+    monkeypatch.setattr(flagpro_service, "TRADES_PAGE_SIZE", 2)
+    trades = [{"id": f"t_{i}", "note": f"معامله {i}"} for i in range(5)]
+    assert client.post("/api/backtest/runs", json=_run("paged_r1", trades=trades)).json() == {
+        "saved": True,
+        "id": "paged_r1",
+    }
+
+    meta_res = client.get("/api/backtest/runs/paged_r1/trades/pages")
+    assert meta_res.status_code == 200
+    assert meta_res.json() == {
+        "run_id": "paged_r1",
+        "total_trades": 5,
+        "total_pages": 3,
+        "page_size": 2,
+        "cached": True,
+        "use_full_run": False,
+    }
+
+    p0_gz = client.get("/api/backtest/runs/paged_r1/trades/page/0", headers={"Accept-Encoding": "gzip"})
+    assert p0_gz.status_code == 200
+    assert p0_gz.headers.get("content-encoding") == "gzip"
+    assert p0_gz.json() == trades[0:2]
+
+    p2_raw = client.get("/api/backtest/runs/paged_r1/trades/page/2", headers={"Accept-Encoding": "identity"})
+    assert p2_raw.status_code == 200
+    assert p2_raw.headers.get("content-encoding") is None
+    assert p2_raw.json() == trades[4:5]
+
+    assert client.get("/api/backtest/runs/paged_r1/trades/page/3").status_code == 404
+    assert client.get("/api/backtest/runs/missing/trades/pages").status_code == 404
+
+    full_gz = client.get("/api/backtest/runs/paged_r1", headers={"Accept-Encoding": "gzip"})
+    assert full_gz.status_code == 200
+    assert full_gz.headers.get("content-encoding") == "gzip"
+    assert full_gz.json()["trades"] == trades
+
+    full_raw = client.get("/api/backtest/runs/paged_r1", headers={"Accept-Encoding": "identity"})
+    assert full_raw.status_code == 200
+    assert full_raw.headers.get("content-encoding") is None
+    assert full_raw.json()["trades"] == trades
+
+    assert client.delete("/api/backtest/runs/paged_r1").json() == {"deleted": True}
+    conn = sqlite3.connect(flagpro_service.SQLITE_PATH)
+    cnt = conn.execute(
+        "SELECT COUNT(*) FROM flagpro_backtest_pages WHERE run_id = 'paged_r1'"
+    ).fetchone()[0]
+    conn.close()
+    assert cnt == 0
+
+
+def test_legacy_completed_run_lazily_builds_pages_and_passthrough(env, monkeypatch):
+    import gzip
+    import json
+    import sqlite3
+
+    client, _, _ = env
+    monkeypatch.setattr(flagpro_service, "TRADES_PAGE_SIZE", 2)
+    trades = [{"id": f"leg_{i}", "label": "گره مبدا"} for i in range(5)]
+    # ASCII-escaped legacy gzip blob (matches old save_backtest_run behavior)
+    legacy_gz = gzip.compress(json.dumps(trades, ensure_ascii=True).encode("utf-8"))
+    conn = sqlite3.connect(flagpro_service.SQLITE_PATH)
+    conn.execute(
+        """
+        INSERT INTO flagpro_backtest_runs
+        (id, symbol, from_ms, to_ms, step_sec, spread_pips, htf_alignment,
+         trades_count, created_at_ms, meta_json, trades_gz, status, completed_until_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?)
+        """,
+        ("legacy_p", "EURUSD", 0, 1000, 60, 0.8, "ny_close", 5, 100, json.dumps({"note": "old"}), legacy_gz, 1000),
+    )
+    conn.commit()
+    conn.close()
+
+    # Raw passthrough works before pages exist (both gzip and identity)
+    r_gz = client.get("/api/backtest/runs/legacy_p", headers={"Accept-Encoding": "gzip"})
+    assert r_gz.status_code == 200
+    assert r_gz.headers.get("content-encoding") == "gzip"
+    assert r_gz.json()["trades"] == trades
+    assert r_gz.json()["meta"] == {"note": "old"}
+
+    r_raw = client.get("/api/backtest/runs/legacy_p", headers={"Accept-Encoding": "identity"})
+    assert r_raw.status_code == 200
+    assert r_raw.headers.get("content-encoding") is None
+    assert r_raw.json()["trades"] == trades
+
+    # First call lazily indexes pages; second call serves cached pages
+    m1 = client.get("/api/backtest/runs/legacy_p/trades/pages").json()
+    assert m1["cached"] is False
+    assert m1["total_pages"] == 3
+    assert m1["total_trades"] == 5
+
+    m2 = client.get("/api/backtest/runs/legacy_p/trades/pages").json()
+    assert m2["cached"] is True
+
+    rebuilt = []
+    for idx in range(m2["total_pages"]):
+        rebuilt.extend(client.get(f"/api/backtest/runs/legacy_p/trades/page/{idx}").json())
+    assert rebuilt == trades
+
+
+def test_incomplete_chunked_run_reports_use_full_run(env):
+    client, _, _ = env
+    client.post(
+        "/api/backtest/runs/start",
+        json={
+            "id": "inc_r1",
+            "symbol": "EURUSD",
+            "from_ms": 0,
+            "to_ms": 3000,
+            "step_sec": 60,
+            "spread_pips": 0.8,
+            "htf_alignment": "ny_close",
+            "chunk_days": 14,
+            "chunks_total": 2,
+            "meta": {"settings": {"enabled": True}},
+        },
+    )
+    client.post(
+        "/api/backtest/runs/inc_r1/chunks",
+        json={
+            "chunk_idx": 0,
+            "from_ms": 0,
+            "to_ms": 1500,
+            "trades": [{"nodeKey": "A", "entryTimeMs": 100, "isOpen": False}],
+        },
+    )
+    meta = client.get("/api/backtest/runs/inc_r1/trades/pages").json()
+    assert meta["use_full_run"] is True
+    assert meta["total_pages"] == 0
+    full = client.get("/api/backtest/runs/inc_r1", headers={"Accept-Encoding": "gzip"}).json()
+    assert len(full["trades"]) == 1
+    assert full["trades"][0]["nodeKey"] == "A"
+
+
+def test_warmup_cache_roundtrip_and_lru_cap(env):
+    client, _, _ = env
+    assert client.get("/api/backtest/warmup-cache/missing_key").status_code == 404
+
+    for i in range(22):
+        key = f"warmup_k_{i:02d}"
+        res = client.post(
+            "/api/backtest/warmup-cache",
+            json={"cacheKey": key, "timelines": [{"key": f"N_{i}", "intervals": []}]},
+        )
+        assert res.status_code == 200
+        assert res.json()["nodeCount"] == 1
+
+    # Oldest 2 keys evicted (LRU cap = 20); newest keys remain readable
+    assert client.get("/api/backtest/warmup-cache/warmup_k_00").status_code == 404
+    assert client.get("/api/backtest/warmup-cache/warmup_k_01").status_code == 404
+    hit = client.get("/api/backtest/warmup-cache/warmup_k_21")
+    assert hit.status_code == 200
+    assert hit.json()["timelines"] == [{"key": "N_21", "intervals": []}]

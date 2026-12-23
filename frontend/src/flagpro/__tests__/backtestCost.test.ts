@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Candle } from '../../types/chart';
 import { AsOfMtfSlicer } from '../backtest/asOfSlicer';
 import { buildBacktestSettings } from '../backtest/runSettings';
-import { runFlagProPipeline } from '../engine/pipeline';
+import { createPipelineWalkCache, runFlagProPipeline } from '../engine/pipeline';
 import { DEFAULT_FLAGPRO_SETTINGS } from '../types';
 
 const M1_MS = 60_000;
@@ -82,53 +82,68 @@ describe('backtest per-step cost benchmark', () => {
       const stepsToMeasure = env?.FULL_COST_BENCH === '1' ? 2_000 : 250;
 
       const settings = buildBacktestSettings(DEFAULT_FLAGPRO_SETTINGS);
-      const slicer = new AsOfMtfSlicer(m1, 'ny_close');
-
-      // Fast-forward slicer across warm-up bars up to the last 2,000 trading bars
       const measureStartIdx = m1.length - stepsToMeasure;
       const warmupEndTMs = m1[measureStartIdx].timestamp;
-      slicer.advanceTo(warmupEndTMs);
 
-      const stepTimesMs: number[] = [];
-      let lastBoxCount = 0;
-      let totalBoxesAcrossSteps = 0;
+      const runLoop = (useWalkCache: boolean) => {
+        const slicer = new AsOfMtfSlicer(m1, 'ny_close');
+        slicer.advanceTo(warmupEndTMs);
+        const walkCache = useWalkCache ? createPipelineWalkCache() : undefined;
+        const stepTimesMs: number[] = [];
+        let lastBoxCount = 0;
+        let totalBoxesAcrossSteps = 0;
 
-      for (let i = measureStartIdx; i < m1.length; i++) {
-        const tMs = m1[i].timestamp + M1_MS;
-        const t0 = performance.now();
-        const view = slicer.advanceTo(tMs);
-        const snap = runFlagProPipeline({
-          symbol: 'XAUUSD',
-          chartTf: '1m',
-          chartCandles: view.mtfCandles['1m'] ?? [],
-          mtfCandles: view.mtfCandles,
-          settings,
-          pointSize: 0.01,
-          digits: 2,
-          mode: 'labels_only',
-        });
-        const elapsed = performance.now() - t0;
-        stepTimesMs.push(elapsed);
-        lastBoxCount = snap.boxes.length;
-        totalBoxesAcrossSteps += snap.boxes.length;
-      }
+        for (let i = measureStartIdx; i < m1.length; i++) {
+          const tMs = m1[i].timestamp + M1_MS;
+          const t0 = performance.now();
+          const view = slicer.advanceTo(tMs);
+          const snap = runFlagProPipeline({
+            symbol: 'XAUUSD',
+            chartTf: '1m',
+            chartCandles: view.mtfCandles['1m'] ?? [],
+            mtfCandles: view.mtfCandles,
+            settings,
+            pointSize: 0.01,
+            digits: 2,
+            mode: 'labels_only',
+            replayTimeMs: tMs,
+            walkCache,
+          });
+          stepTimesMs.push(performance.now() - t0);
+          lastBoxCount = snap.boxes.length;
+          totalBoxesAcrossSteps += snap.boxes.length;
+        }
+        const sorted = [...stepTimesMs].sort((a, b) => a - b);
+        const medianMs = quantile(sorted, 0.5);
+        const p95Ms = quantile(sorted, 0.95);
+        const meanMs = stepTimesMs.reduce((acc, v) => acc + v, 0) / stepTimesMs.length;
+        return {
+          stepTimesMs,
+          medianMs,
+          p95Ms,
+          meanMs,
+          avgBoxes: totalBoxesAcrossSteps / stepTimesMs.length,
+          lastBoxCount,
+        };
+      };
 
-      const sorted = [...stepTimesMs].sort((a, b) => a - b);
-      const medianMs = quantile(sorted, 0.5);
-      const p95Ms = quantile(sorted, 0.95);
-      const meanMs = stepTimesMs.reduce((acc, v) => acc + v, 0) / stepTimesMs.length;
-      const avgBoxes = totalBoxesAcrossSteps / stepTimesMs.length;
-      const projected3MoSingleThreadMin = (medianMs * 90_000) / 1000 / 60;
+      const uncached = runLoop(false);
+      const cached = runLoop(true);
+      const projected3MoSingleThreadMin = (cached.medianMs * 90_000) / 1000 / 60;
       const projected3MoFourWorkersMin = projected3MoSingleThreadMin / 4;
 
       const report = [
         `bars_total: ${m1.length}`,
-        `steps_measured: ${stepTimesMs.length}`,
-        `median_step_ms: ${medianMs.toFixed(3)}`,
-        `p95_step_ms: ${p95Ms.toFixed(3)}`,
-        `mean_step_ms: ${meanMs.toFixed(3)}`,
-        `avg_boxes_per_step: ${avgBoxes.toFixed(1)}`,
-        `last_step_boxes: ${lastBoxCount}`,
+        `steps_measured: ${cached.stepTimesMs.length}`,
+        `uncached_median_step_ms: ${uncached.medianMs.toFixed(3)}`,
+        `uncached_p95_step_ms: ${uncached.p95Ms.toFixed(3)}`,
+        `uncached_mean_step_ms: ${uncached.meanMs.toFixed(3)}`,
+        `median_step_ms: ${cached.medianMs.toFixed(3)}`,
+        `p95_step_ms: ${cached.p95Ms.toFixed(3)}`,
+        `mean_step_ms: ${cached.meanMs.toFixed(3)}`,
+        `speedup_factor: ${(uncached.medianMs / Math.max(0.001, cached.medianMs)).toFixed(2)}x`,
+        `avg_boxes_per_step: ${cached.avgBoxes.toFixed(1)}`,
+        `last_step_boxes: ${cached.lastBoxCount}`,
         `projected_3mo_90k_steps_single_thread_min: ${projected3MoSingleThreadMin.toFixed(2)}`,
         `projected_3mo_90k_steps_4_workers_min: ${projected3MoFourWorkersMin.toFixed(2)}`,
         '',
@@ -141,7 +156,10 @@ describe('backtest per-step cost benchmark', () => {
       const outUrl = new URL('../../../backtest-cost.txt', import.meta.url);
       fsMod.writeFileSync(outUrl, report, 'utf8');
 
-      expect(stepTimesMs.length).toBe(stepsToMeasure);
+      expect(cached.stepTimesMs.length).toBe(stepsToMeasure);
+      expect(cached.lastBoxCount).toBe(uncached.lastBoxCount);
+      expect(cached.medianMs).toBeGreaterThan(0);
+      expect(uncached.medianMs).toBeGreaterThan(0);
     },
     180_000,
   );

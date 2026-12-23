@@ -41,7 +41,7 @@ Two independent worlds; they share names only.
 | `backend/backtest_service.py` | compute, show | `compute_and_export_backtest`, `mfe_mae_diagnostics`, `avg_mfe_on_sl`, `avg_mae_on_tp` | Average MFE over SL-closed trades and average MAE over TP-closed trades in pips (1 decimal); also printed in the markdown report and trade log. |
 | `backend/cache_service.py` | carry, define | `save_backtest_session`, `backtest_trades`, `mfe_pips`, `mae_pips` | DB column definitions and insert of per-trade MFE/MAE pips. |
 | `frontend/src/flagpro/dashboard/monteCarloEngine.ts` | define | `emptyEquityPoint`, `tradeMaeMoney`, `tradeMaeR` | Zeroes `tradeMaeMoney` and `tradeMaeR` on resampled sample curve `EquityPoint` nodes constructed from closed trades. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | show, carry | `buildJournalCsvRows`, `mfeR`, `slModeMfe` | Journal row and CSV export carry each trade's MFE in R (and its SL-mode variant) through the trade-journal columns. |
+| `frontend/src/flagpro/dashboard/journalExportUtils.ts` | show, carry | `buildJournalCsvRows`, `journalSortValue`, `mfeR`, `slModeMfe` | Journal row, sort key, and CSV export carry each trade's MFE in R (and its SL-mode variant). |
 | `backend/models.py` | define | `BacktestTradeModel`, `mfe_pips`, `mae_pips`, `mfe_mae_diagnostics` | Trade request fields (default 0.0) and diagnostics dict in the response. |
 | `frontend/src/flagpro/dashboard/patternLab/split.ts` | compute | `maskSlTrackAsOf`, `maeR`, `mfeR`, `scaleOutMaeR`, `beOnlyMaeR`, `maeTimeMs` | Zeroes/strips excursion fields on masked setup clones when any track crosses the cutoff. |
 

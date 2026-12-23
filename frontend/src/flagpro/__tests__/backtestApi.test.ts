@@ -333,4 +333,120 @@ describe('backtestApi client and findDataGaps', () => {
     await expect(backtestApi.loadM1('EURUSD', 0, 60_000, undefined, ac.signal)).rejects.toThrow();
     expect(abortAttempts).toBe(1);
   });
+
+  it('getRun loads paginated trades in order with progress updates', async () => {
+    const calls: string[] = [];
+    const baseSummary = {
+      id: 'run_big',
+      symbol: 'XAUUSD',
+      from_ms: 100,
+      to_ms: 1000,
+      step_sec: 60,
+      spread_pips: 0.8,
+      htf_alignment: 'ny_close',
+      trades_count: 5,
+      created_at_ms: 500,
+      meta: {},
+      status: 'completed',
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes('/trades/pages')) {
+        return new Response(
+          JSON.stringify({
+            run_id: 'run_big',
+            total_trades: 5,
+            total_pages: 3,
+            page_size: 2,
+            cached: true,
+            use_full_run: false,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/trades/page/0')) {
+        await new Promise((r) => setTimeout(r, 15));
+        return new Response(JSON.stringify([{ id: 't0' }, { id: 't1' }]), { status: 200 });
+      }
+      if (url.endsWith('/trades/page/1')) {
+        return new Response(JSON.stringify([{ id: 't2' }, { id: 't3' }]), { status: 200 });
+      }
+      if (url.endsWith('/trades/page/2')) {
+        return new Response(JSON.stringify([{ id: 't4' }]), { status: 200 });
+      }
+      if (url.includes('include_trades=false')) {
+        return new Response(JSON.stringify({ ...baseSummary, trades: [] }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const progress: Array<[number, number, number]> = [];
+    const run = await backtestApi.getRun('run_big', {
+      includeCarry: false,
+      onProgress: (loaded, total, pct) => progress.push([loaded, total, pct]),
+    });
+
+    expect(run.trades.map((t) => t.id)).toEqual(['t0', 't1', 't2', 't3', 't4']);
+    expect(progress).toHaveLength(3);
+    expect(progress[progress.length - 1]).toEqual([5, 5, 100]);
+    expect(calls.some((u) => u.includes('/trades/pages'))).toBe(true);
+  });
+
+  it('getRun falls back to full endpoint when use_full_run is true or pages endpoint is 404', async () => {
+    const baseSummary = {
+      id: 'run_inc',
+      symbol: 'EURUSD',
+      from_ms: 100,
+      to_ms: 1000,
+      step_sec: 60,
+      spread_pips: 0.8,
+      htf_alignment: 'ny_close',
+      trades_count: 1,
+      created_at_ms: 500,
+      meta: {},
+      status: 'running',
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/trades/pages')) {
+        return new Response(
+          JSON.stringify({
+            run_id: 'run_inc',
+            total_trades: 1,
+            total_pages: 0,
+            page_size: 5000,
+            cached: false,
+            use_full_run: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('include_trades=false')) {
+        return new Response(JSON.stringify({ ...baseSummary, trades: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ...baseSummary, trades: [{ id: 't_inc' }] }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+
+    const run = await backtestApi.getRun('run_inc', { includeCarry: false });
+    expect(run.trades.map((t) => t.id)).toEqual(['t_inc']);
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/trades/pages')) {
+        return new Response('Not found', { status: 404 });
+      }
+      if (url.includes('include_trades=false')) {
+        return new Response(JSON.stringify({ ...baseSummary, trades: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ...baseSummary, trades: [{ id: 't_old' }] }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+
+    const oldRun = await backtestApi.getRun('run_inc', { includeCarry: false });
+    expect(oldRun.trades.map((t) => t.id)).toEqual(['t_old']);
+  });
 });

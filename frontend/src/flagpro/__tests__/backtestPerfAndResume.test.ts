@@ -61,14 +61,14 @@ function makeRichMultiWaveM1(startMs: number, minutes: number): Candle[] {
 }
 
 describe('Backtest speed optimizations & bulletproof Resume (TDD)', () => {
-  it('1. detectCpuAdvisor scales up to 16 workers on 20-thread CPUs while keeping <=8 core counts intact', () => {
+  it('1. detectCpuAdvisor targets RAM-bandwidth sweet spot (cap 10) on high-core CPUs while keeping <=8 core counts intact', () => {
     expect(detectCpuAdvisor(2).recommendedWorkers).toBe(1);
     expect(detectCpuAdvisor(4).recommendedWorkers).toBe(3);
     expect(detectCpuAdvisor(8).recommendedWorkers).toBe(6);
-    expect(detectCpuAdvisor(12).recommendedWorkers).toBe(8);
-    expect(detectCpuAdvisor(16).recommendedWorkers).toBe(12);
-    expect(detectCpuAdvisor(20).recommendedWorkers).toBe(16);
-    expect(detectCpuAdvisor(32).recommendedWorkers).toBe(16);
+    expect(detectCpuAdvisor(12).recommendedWorkers).toBe(6);
+    expect(detectCpuAdvisor(16).recommendedWorkers).toBe(8);
+    expect(detectCpuAdvisor(20).recommendedWorkers).toBe(10);
+    expect(detectCpuAdvisor(32).recommendedWorkers).toBe(10);
   });
 
   it('2. resolveResumeEngineSettings preserves stored chunkDays when UI engineSettings changed', () => {

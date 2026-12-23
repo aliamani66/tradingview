@@ -94,6 +94,11 @@ export interface EdgeBreakCacheEntry {
   legStartPrice: number;
 }
 
+export interface EdgeBreakSlotCache {
+  entries: Array<EdgeBreakCacheEntry | undefined>;
+  keys: number[];
+}
+
 export function computeEdgeBreakEvents(params: {
   boxes: FlagBoxItem[];
   chartCandles: Candle[];
@@ -102,8 +107,9 @@ export function computeEdgeBreakEvents(params: {
   settings: FlagProSettings;
   rangeCache?: CandleRangeIndexCache;
   edgeBreakCache?: Map<number, EdgeBreakCacheEntry>;
+  edgeSlotCache?: EdgeBreakSlotCache;
 }): EdgeBreakEvent[] {
-  const { boxes, chartCandles, chartTf, mtfCandles, settings, rangeCache, edgeBreakCache } = params;
+  const { boxes, chartCandles, chartTf, mtfCandles, settings, rangeCache, edgeBreakCache, edgeSlotCache } = params;
   const parentTfs = resolveParentTimeframes(settings);
   if (parentTfs.size === 0) return [];
 
@@ -118,7 +124,8 @@ export function computeEdgeBreakEvents(params: {
     chartCandles.length > 0 ? chartCandles[0].timestamp : Number.POSITIVE_INFINITY;
 
   const events: EdgeBreakEvent[] = [];
-  for (const box of boxes) {
+  for (let bIdx = 0; bIdx < boxes.length; bIdx++) {
+    const box = boxes[bIdx];
     if (!parentTfs.has(box.tf)) continue;
     const parentSec = FLAGPRO_TF_SECONDS[box.tf];
 
@@ -143,7 +150,26 @@ export function computeEdgeBreakEvents(params: {
       ? (box._numKey ?? (box._numKey = packTfMinutePairKey(box.tf, box.topPivotTimeMs, box.bottomPivotTimeMs)))
       : 0;
     if (edgeBreakCache) {
-      const hit = edgeBreakCache.get(edgeCacheKey);
+      let hit = edgeSlotCache && edgeSlotCache.keys[bIdx] === edgeCacheKey
+        ? edgeSlotCache.entries[bIdx]
+        : undefined;
+      if (
+        !hit ||
+        hit.formationTimeMs !== box.formationTimeMs ||
+        hit.confirmationTimeMs !== box.confirmationTimeMs ||
+        hit.isTop !== isTop ||
+        hit.edgePrice !== edgePrice ||
+        hit.pivotTimeMs !== pivotTimeMs ||
+        hit.pickedSec !== picked.sec ||
+        hit.legSec !== legPicked.sec ||
+        hit.afterMs !== afterMs
+      ) {
+        hit = edgeBreakCache.get(edgeCacheKey);
+        if (edgeSlotCache && hit) {
+          edgeSlotCache.keys[bIdx] = edgeCacheKey;
+          edgeSlotCache.entries[bIdx] = hit;
+        }
+      }
       if (
         hit &&
         hit.formationTimeMs === box.formationTimeMs &&
@@ -202,7 +228,7 @@ export function computeEdgeBreakEvents(params: {
       isLegClosed &&
       legCandles[0].timestamp <= pivotTimeMs
     ) {
-      edgeBreakCache.set(edgeCacheKey, {
+      const entry: EdgeBreakCacheEntry = {
         formationTimeMs: box.formationTimeMs,
         confirmationTimeMs: box.confirmationTimeMs,
         isTop,
@@ -214,7 +240,12 @@ export function computeEdgeBreakEvents(params: {
         breakTimeMs,
         legStartTimeMs,
         legStartPrice,
-      });
+      };
+      edgeBreakCache.set(edgeCacheKey, entry);
+      if (edgeSlotCache) {
+        edgeSlotCache.keys[bIdx] = edgeCacheKey;
+        edgeSlotCache.entries[bIdx] = entry;
+      }
     }
 
     events.push({
@@ -245,13 +276,220 @@ interface DpCandidate {
   origIdx: number;
 }
 
+const DP_TF_IDX: Record<FlagProTimeframe, number> = {
+  '1W': 0, '1D': 1, '4h': 2, '1h': 3, '15m': 4, '5m': 5, '1m': 6,
+};
+const DP_BLK_SHIFT = 4;
+const DP_BLK_SIZE = 1 << DP_BLK_SHIFT;
+
+interface DpFastPool {
+  len: number;
+  boxes: FlagBoxItem[];
+  minPivot: Float64Array;
+  confirm: Float64Array;
+  form: Float64Array;
+  origIdx: Int32Array;
+  order: Int32Array;
+  blkMaxMinPivot: Float64Array;
+  blkMinConfirm: Float64Array;
+}
+
+export interface DpWorkspace {
+  boxesByTf: FlagBoxItem[][];
+  bull: DpFastPool;
+  bear: DpFastPool;
+}
+
+function mkDpFastPool(): DpFastPool {
+  return {
+    len: 0, boxes: [],
+    minPivot: new Float64Array(0), confirm: new Float64Array(0),
+    form: new Float64Array(0), origIdx: new Int32Array(0), order: new Int32Array(0),
+    blkMaxMinPivot: new Float64Array(0), blkMinConfirm: new Float64Array(0),
+  };
+}
+
+export function createDpWorkspace(): DpWorkspace {
+  return {
+    boxesByTf: [[], [], [], [], [], [], []],
+    bull: mkDpFastPool(),
+    bear: mkDpFastPool(),
+  };
+}
+
+function ensureDpPool(pool: DpFastPool, cap: number): void {
+  if (pool.minPivot.length >= cap) return;
+  const n = Math.max(cap, pool.minPivot.length * 2, 16);
+  pool.minPivot = new Float64Array(n);
+  pool.confirm = new Float64Array(n);
+  pool.form = new Float64Array(n);
+  pool.origIdx = new Int32Array(n);
+  pool.order = new Int32Array(n);
+  const nb = (n + DP_BLK_SIZE - 1) >>> DP_BLK_SHIFT;
+  if (pool.blkMaxMinPivot.length < nb) {
+    pool.blkMaxMinPivot = new Float64Array(nb);
+    pool.blkMinConfirm = new Float64Array(nb);
+  }
+}
+
+function sortDpDesc(
+  order: Int32Array, form: Float64Array, origIdx: Int32Array, lo: number, hi: number
+): void {
+  if (lo >= hi) return;
+  if (hi - lo < 16) {
+    for (let i = lo + 1; i <= hi; i++) {
+      const x = order[i];
+      const xf = form[x];
+      const xo = origIdx[x];
+      let j = i - 1;
+      while (j >= lo && (form[order[j]] < xf || (form[order[j]] === xf && origIdx[order[j]] > xo))) {
+        order[j + 1] = order[j];
+        j--;
+      }
+      order[j + 1] = x;
+    }
+    return;
+  }
+  const piv = order[(lo + hi) >>> 1];
+  const pf = form[piv];
+  const po = origIdx[piv];
+  let i = lo;
+  let j = hi;
+  while (i <= j) {
+    while (form[order[i]] > pf || (form[order[i]] === pf && origIdx[order[i]] < po)) i++;
+    while (form[order[j]] < pf || (form[order[j]] === pf && origIdx[order[j]] > po)) j--;
+    if (i <= j) {
+      const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+      i++; j--;
+    }
+  }
+  if (lo < j) sortDpDesc(order, form, origIdx, lo, j);
+  if (i < hi) sortDpDesc(order, form, origIdx, i, hi);
+}
+
+function finalizeDpPool(pool: DpFastPool, len: number): void {
+  pool.len = len;
+  if (len === 0) return;
+  sortDpDesc(pool.order, pool.form, pool.origIdx, 0, len - 1);
+  const nb = (len + DP_BLK_SIZE - 1) >>> DP_BLK_SHIFT;
+  const { order, minPivot, confirm, blkMaxMinPivot, blkMinConfirm } = pool;
+  for (let b = 0; b < nb; b++) {
+    const s = b << DP_BLK_SHIFT;
+    const e = Math.min(len, s + DP_BLK_SIZE);
+    let maxMinP = -Infinity;
+    let minConf = Infinity;
+    for (let k = s; k < e; k++) {
+      const idx = order[k];
+      if (minPivot[idx] > maxMinP) maxMinP = minPivot[idx];
+      if (confirm[idx] < minConf) minConf = confirm[idx];
+    }
+    blkMaxMinPivot[b] = maxMinP;
+    blkMinConfirm[b] = minConf;
+  }
+}
+
 export function assignDpLinks(params: {
   events: EdgeBreakEvent[];
   boxes: FlagBoxItem[];
   settings: FlagProSettings;
+  dpWorkspace?: DpWorkspace;
 }): void {
-  const { events, boxes, settings } = params;
+  const { events, boxes, settings, dpWorkspace } = params;
   if (!settings.enableDP) return;
+
+  if (dpWorkspace) {
+    const byTf = dpWorkspace.boxesByTf;
+    for (let t = 0; t < 7; t++) byTf[t].length = 0;
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      b.dpLinks = undefined;
+      byTf[DP_TF_IDX[b.tf]].push(b);
+    }
+    if (events.length === 0) return;
+
+    let eventTfMask = 0;
+    for (let i = 0; i < events.length; i++) {
+      eventTfMask |= 1 << DP_TF_IDX[events[i].parentTf];
+    }
+
+    const { bull, bear } = dpWorkspace;
+    for (let ti = 0; ti < 7; ti++) {
+      const tfBoxes = byTf[ti];
+      if (tfBoxes.length === 0) continue;
+      const tf = TF_TOP_DOWN_ORDER[ti];
+      const anchorTfs = resolveAnchorTimeframes(tf, settings);
+      if (anchorTfs.length === 0) continue;
+      const tfSec = FLAGPRO_TF_SECONDS[tf];
+      let anchorMask = 0;
+      for (let a = 0; a < anchorTfs.length; a++) {
+        const aTf = anchorTfs[a];
+        if (FLAGPRO_TF_SECONDS[aTf] > tfSec) anchorMask |= 1 << DP_TF_IDX[aTf];
+      }
+      if ((anchorMask & eventTfMask) === 0) continue;
+
+      const cap = tfBoxes.length;
+      ensureDpPool(bull, cap);
+      ensureDpPool(bear, cap);
+      let bw = 0;
+      let ew = 0;
+      for (let i = 0; i < cap; i++) {
+        const b = tfBoxes[i];
+        if (b.isOInner && settings.enableOInner && b.isOInnerBull !== b.isBullish) continue;
+        const p = b.isBullish ? bull : bear;
+        const w = b.isBullish ? bw++ : ew++;
+        p.boxes[w] = b;
+        p.minPivot[w] = b.topPivotTimeMs < b.bottomPivotTimeMs ? b.topPivotTimeMs : b.bottomPivotTimeMs;
+        p.confirm[w] = b.confirmationTimeMs;
+        p.form[w] = b.formationTimeMs;
+        p.origIdx[w] = i;
+        p.order[w] = w;
+      }
+      finalizeDpPool(bull, bw);
+      finalizeDpPool(bear, ew);
+
+      for (let ei = 0; ei < events.length; ei++) {
+        const ev = events[ei];
+        if ((anchorMask & (1 << DP_TF_IDX[ev.parentTf])) === 0) continue;
+        const pool = ev.breakDir === 'up' ? bull : bear;
+        const len = pool.len;
+        if (len === 0) continue;
+        const nb = (len + DP_BLK_SIZE - 1) >>> DP_BLK_SHIFT;
+        const { order, boxes: pBoxes, minPivot, confirm, blkMaxMinPivot, blkMinConfirm } = pool;
+        const legStart = ev.legStartTimeMs;
+        const brkTs = ev.breakTimeMs;
+        let best: FlagBoxItem | null = null;
+        for (let b = 0; b < nb && !best; b++) {
+          if (blkMaxMinPivot[b] <= legStart || blkMinConfirm[b] > brkTs) continue;
+          const s = b << DP_BLK_SHIFT;
+          const e = Math.min(len, s + DP_BLK_SIZE);
+          for (let k = s; k < e; k++) {
+            const idx = order[k];
+            if (minPivot[idx] > legStart && confirm[idx] <= brkTs) {
+              best = pBoxes[idx];
+              break;
+            }
+          }
+        }
+        if (!best) continue;
+        const link: EdgeBreakLink = {
+          parentBoxId: ev.parentBoxId,
+          parentTf: ev.parentTf,
+          parentTfTag: ev.parentTfTag,
+          edge: ev.edge,
+          edgePrice: ev.edgePrice,
+          breakDir: ev.breakDir,
+          breakTimeMs: ev.breakTimeMs,
+        };
+        const links = best.dpLinks ?? [];
+        links.push(link);
+        if (links.length > 1) {
+          links.sort((a, b) => FLAGPRO_TF_SECONDS[b.parentTf] - FLAGPRO_TF_SECONDS[a.parentTf]);
+        }
+        best.dpLinks = links;
+      }
+    }
+    return;
+  }
 
   const boxesByTf = new Map<FlagProTimeframe, FlagBoxItem[]>();
   for (const b of boxes) {
@@ -292,8 +530,6 @@ export function assignDpLinks(params: {
     bullCands.sort(cmpDesc);
     bearCands.sort(cmpDesc);
 
-    const DP_BLK_SHIFT = 4;
-    const DP_BLK_SIZE = 1 << DP_BLK_SHIFT;
     const buildDpBlocks = (cands: DpCandidate[]) => {
       const nb = (cands.length + DP_BLK_SIZE - 1) >>> DP_BLK_SHIFT;
       const blkMaxMinPivot = new Float64Array(nb);

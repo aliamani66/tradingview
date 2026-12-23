@@ -1,4 +1,4 @@
-﻿# drawdown â€” Ø§ÙØª Ø³Ø±Ù…Ø§ÛŒÙ‡ (Ø¯Ø±Ø§ÙˆØ¯Ø§Ù†)
+# drawdown â€” Ø§ÙØª Ø³Ø±Ù…Ø§ÛŒÙ‡ (Ø¯Ø±Ø§ÙˆØ¯Ø§Ù†)
 
 - Meaning: Largest fall of the account from its running high-water mark, as money and as percent of that peak. FlagPro dashboard tracks two variants: balance drawdown on closed trades (`maxDdMoney`, `maxDdPct`) and floating equity drawdown that subtracts the open trades' MAE (`maxEquityDdMoney`, `maxEquityDdPct`); the risk class (analyzer profiles and node type zones alike) uses the floating one. Python backtest and journal use closed-trade balance only (`max_drawdown_money`, `max_drawdown_pct`).
 - Detect: `draw_?down|dd_?(money|pct)`
@@ -73,3 +73,5 @@ Three independent worlds; none shares code or values with another.
 | `frontend/src/flagpro/dashboard/patternLab/headlessPatternLab.ts` | use | `runHeadlessPatternLabCli` | Apply CLI money and risk inputs and report frozen basket metrics. |
 | `frontend/src/flagpro/dashboard/patternLab/patternLabApi.ts` | carry | `LabSummary` | Transport the saved research metrics separately from vault evaluation. |
 | `backend/flagpro_service.py` | carry | `_lab_summary` | Persist PatternLab training profit and drawdown in the run index. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | carry, use | `slimEquityCurve`, `computeRunOverview`, `equityDdPct` | Downsamples equity curve while preserving peak `equityDdPct` and returns simulator drawdown KPIs. |
+| `frontend/src/flagpro/server/runResearchJobsServer.ts` | carry | `StartResearchJobPayload`, `maxAllowedDdPct` | Forwards `maxAllowedDdPct` into server-side validation checkup jobs. |

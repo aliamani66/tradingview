@@ -143,3 +143,20 @@ export function applyNewDataKeepingView<T extends { timestamp: number }>(
   if (rightEdgeTs >= data[data.length - 1].timestamp) return;
   chart.scrollToTimestamp(rightEdgeTs, 0);
 }
+
+/**
+ * Filters fetched historical candles so no candle at or after `beforeTs` (or after `replayTimeMs`
+ * when Replay is active) can leak into the chart or store.
+ */
+export function filterSafeReplayOlderCandles<T extends { timestamp: number }>(
+  candles: T[],
+  beforeTs: number,
+  replayTimeMs?: number | null
+): T[] {
+  const hasReplayCap = typeof replayTimeMs === 'number' && replayTimeMs > 0;
+  return candles.filter((c) => {
+    if (c.timestamp >= beforeTs) return false;
+    if (hasReplayCap && c.timestamp > replayTimeMs) return false;
+    return true;
+  });
+}

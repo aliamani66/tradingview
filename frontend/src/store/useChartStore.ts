@@ -982,9 +982,26 @@ export const useChartStore = create<ChartStore>((set, get) => ({
     set((state) => {
       if (older.length === 0) return { hasMoreHistory: false };
       const existingFirst = state.candles[0]?.timestamp ?? Infinity;
-      const filtered = older.filter((c) => c.timestamp < existingFirst);
+      const filteredVis = older.filter((c) => c.timestamp < existingFirst);
+      const nextCandles =
+        filteredVis.length > 0 ? [...filteredVis, ...state.candles] : state.candles;
+      if (state.replay.isActive) {
+        const existingAllFirst = state.replay.allCandles[0]?.timestamp ?? Infinity;
+        const filteredAll = older.filter((c) => c.timestamp < existingAllFirst);
+        if (filteredAll.length > 0) {
+          return {
+            candles: nextCandles,
+            hasMoreHistory: hasMore,
+            replay: {
+              ...state.replay,
+              allCandles: [...filteredAll, ...state.replay.allCandles],
+              cutIndex: state.replay.cutIndex + filteredAll.length,
+            },
+          };
+        }
+      }
       return {
-        candles: [...filtered, ...state.candles],
+        candles: nextCandles,
         hasMoreHistory: hasMore,
       };
     }),
@@ -2124,8 +2141,12 @@ export const useChartStore = create<ChartStore>((set, get) => ({
   stepReplayBackward: () => {
     const state = get();
     const { replay, bridge } = state;
-    if (!replay.isActive || replay.isSelectingCut || replay.cutIndex <= 20) return;
-    const prevIdx = Math.max(20, replay.cutIndex - 1);
+    if (!replay.isActive || replay.isSelectingCut) return;
+    if (replay.cutIndex <= 25 && state.hasMoreHistory) {
+      bridge.loadMoreDeepHistory?.(5000);
+    }
+    if (replay.cutIndex <= 1) return;
+    const prevIdx = Math.max(1, replay.cutIndex - 1);
     const sliced = replay.allCandles.slice(0, prevIdx + 1);
     const tfMs = getTimeframeSeconds(state.timeframe) * 1000;
     const last = sliced[sliced.length - 1];

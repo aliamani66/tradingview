@@ -24,6 +24,7 @@
 | `frontend/src/flagpro/engine/boxExtension.ts` | compute, use | `applyForwardExtensionAndSwaps`, `getEffectiveBoxBullish` | Extends box end time until mitigation and sets swap flags and tags; also resolves effective polarity. |
 | `frontend/src/flagpro/engine/chainEngine.ts` | compute | `refreshBoxIdentitiesWithSwapGen`, `buildBoxPassportsAndChains`, `resolveSwapAncestors` | Rebuilds box identity and names with the swap generation and builds passports and chains. |
 | `frontend/src/flagpro/engine/edgeBreakEngine.ts` | compute, use | `computeEdgeBreakEvents`, `assignDpLinks` | Reads parent boxes to find edge breaks and sets dpLinks on the child boxes. |
+| `frontend/src/flagpro/engine/engulfEngine.ts` | compute, use | `detectEngulfEventsAndTagBoxes`, `FlagBoxItem` | Detects ENG and Pure ENG sweep-and-return events on mitigated M5+ non-swap boxes and marks consumed/created boxes. |
 | `frontend/src/flagpro/engine/entryContextEngine.ts` | use | `computeEntryMarketContext`, `FlagBoxItem` | Filters causal live `FlagBoxItem[]` at `entryTimeMs` to find the nearest opposing wall and prior HTF launch box. |
 | `frontend/src/flagpro/engine/flagNamingEngine.ts` | compute | `processOriginAndLSBoxes`, `processRSLinesAndTags`, `finalizeBoxLabelsAndStyles`, `doesBoxPassRoleFilter` | Sets Origin, LS and RS roles and tags, final labels and passesRoleFilter on boxes. |
 | `frontend/src/flagpro/engine/mouthEngine.ts` | compute | `assignMouthLinks` | Sets mouthLinks and renames mouth nodes. |
@@ -31,8 +32,11 @@
 | `frontend/src/flagpro/engine/nodeKey.ts` | use | `stableBoxKey` | Builds a stable key from timeframe and pivot bar opens so a node keeps one key across recomputes. |
 | `frontend/src/flagpro/engine/pipeline.ts` | compute, carry | `runFlagProPipeline`, `activeBoxes`, `backgroundBoxes` | Runs the whole box pipeline and returns the snapshot with boxes and visibleBoxes. |
 | `frontend/src/flagpro/engine/reactionEngine.ts` | compute, use | `resolveIndepPivotSourceNodes`, `detectBoxStructuralReactions`, `getReactionRoleWeight` | Finds and promotes reaction and source nodes and marks reactions on boxes. |
+| `frontend/src/flagpro/engine/rtpEngine.ts` | compute, use | `detectRtpLinksAndTagBoxes`, `FlagBoxItem` | Detects Return to Pivot (RTP) links on confirmed M5+ boxes using the immediately preceding same-TF pivot and populates `box.rtpLink` and snapshot `rtpLines`. |
+| `frontend/src/flagpro/engine/scaleHierarchyEngine.ts` | compute, use | `buildBoxScaleHierarchy`, `FlagBoxItem` | Builds nested Scale 1/2/3 hierarchies and discovers inner reaction nodes inside W1..M15 parent boxes. |
 | `frontend/src/flagpro/engine/singleNodeSim.ts` | use | `simulateSingleNodeTrade`, `resolveSimulationRoleTag` | Reads one box to simulate its trade. |
 | `frontend/src/flagpro/engine/smartProximityEngine.ts` | use | `selectSmartVisibleBoxes`, `getRolePriorityScore` | Ranks boxes by proximity and role to choose visibleBoxes. |
+| `frontend/src/flagpro/engine/swapMatcher.ts` | use | `findBestSwapCandidateIndex`, `FlagBoxItem` | Matches the best opposite-direction Swap candidate within ±2 TF steps for each broken box. |
 | `frontend/src/flagpro/engine/subChainMotifEngine.ts` | use | `matchesSubChainMotif`, `FlagBoxItem` | Matches structural sub-chain motifs against live chart `FlagBoxItem` properties (`identity`, `passport`, `mouthLinks`, `dpLinks`). |
 | `frontend/src/flagpro/engine/tradeLedger.ts` | compute, carry | `applyTradeLedger`, `LedgerEntry` | Keeps the last seen box of each entered trade and adds frozen copies when the node disappears. |
 | `frontend/src/flagpro/engine/tradeSimulator.ts` | compute, use | `simulateFlagProTrades` | Simulates one trade per box and sets hasTradeEntered on the box. |

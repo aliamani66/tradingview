@@ -56,6 +56,8 @@ export interface ValidationWorkerLike {
 }
 
 export interface ValidationTaskOptions {
+  monthlySource?: object;
+  monthlyScope?: string;
   onProgress?: (pct: number, detailFa: string) => void;
   registerCancel?: (cancelFn: () => void) => void;
   fallbackRun?: () => unknown;
@@ -573,6 +575,21 @@ export async function runTruthScanWorkerTask(
   });
 }
 
+let idleMonthly: {
+  worker: ValidationWorkerLike;
+  factory: () => ValidationWorkerLike;
+  sources: WeakSet<object>;
+  scope: string;
+  timer: ReturnType<typeof setTimeout>;
+} | null = null;
+
+export function releaseMonthlyWorker() {
+  if (!idleMonthly) return;
+  clearTimeout(idleMonthly.timer);
+  idleMonthly.worker.terminate();
+  idleMonthly = null;
+}
+
 /**
  * Runs the 80% monthly screener off the main thread in the shared validation worker
  * so the loading overlay, `%` progress bar, and cancel button stay responsive.
@@ -594,12 +611,25 @@ export async function runMonthlyScreenerWorkerTask(
     return runFallback();
   }
 
+  const source = opts.monthlySource ?? payload.devPool;
+  const scope = JSON.stringify([opts.monthlyScope, payload.minTimeMs, payload.cutoffMs,
+    payload.devPool.length, payload.moneyCfg]);
   const jobId = ++jobCounter;
   return new Promise<MonthlyScreenerResult>((resolve, reject) => {
     let settled = false;
     let worker: ValidationWorkerLike | null = null;
+    // An idle worker retains only one purged dev pool. A fresh snapshot, even for
+    // the same run ID, always misses. No raw snapshot is held by the idle slot.
+    const reuse = idleMonthly?.sources.has(source) && idleMonthly.scope === scope && idleMonthly.factory === factory;
+    if (reuse && idleMonthly) {
+      worker = idleMonthly.worker;
+      clearTimeout(idleMonthly.timer);
+      idleMonthly = null;
+    } else {
+      releaseMonthlyWorker();
+    }
     try {
-      worker = factory();
+      worker ??= factory();
     } catch {
       void runFallback().then(resolve, reject);
       return;
@@ -629,7 +659,15 @@ export async function runMonthlyScreenerWorkerTask(
         opts.onProgress?.(msg.pct, msg.detailFa);
       } else if (msg.type === 'monthly_screener_done') {
         settled = true;
-        cleanup();
+        if (worker) {
+          releaseMonthlyWorker();
+          worker.onmessage = null;
+          worker.onerror = null;
+          const timer = setTimeout(releaseMonthlyWorker, 120_000);
+          (timer as unknown as {unref?: () => void}).unref?.();
+          idleMonthly = { worker, factory, scope, sources: new WeakSet([source]), timer };
+          worker = null;
+        }
         resolve(msg.result);
       } else if (msg.type === 'error') {
         settled = true;
@@ -645,6 +683,13 @@ export async function runMonthlyScreenerWorkerTask(
       void runFallback().then(resolve, reject);
     };
 
-    worker.postMessage({ type: 'monthly_screener', jobId, payload });
+    try {
+      worker.postMessage({ type:'monthly_screener', jobId, reuseDevPool: !!reuse,
+        payload: reuse ? {...payload, devPool: []} : payload });
+    } catch {
+      settled = true;
+      cleanup();
+      void runFallback().then(resolve, reject);
+    }
   });
 }

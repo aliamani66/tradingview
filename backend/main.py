@@ -54,6 +54,7 @@ from mt5_service import mt5_service, normalize_tf_code, parse_tf_seconds
 from news_service import NewsService
 from flagpro_service import flagpro_router
 import backtest_api
+import analytics_sidecar_service
 from backtest_import_service import BacktestImportService
 from backtest_store import BacktestStore
 
@@ -73,8 +74,15 @@ logger = logging.getLogger("main")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting Forex Chart Backend Engine...")
+    try:
+        analytics_sidecar_service.sidecar_manager.ensure_started(
+            sqlite_path=backtest_api.flagpro_service.SQLITE_PATH
+        )
+    except Exception as exc:
+        logger.warning("Analytics sidecar deferred startup failed: %s", exc)
     yield
     logger.info("Shutting down Forex Chart Backend Engine...")
+    analytics_sidecar_service.sidecar_manager.shutdown()
     mt5_service.shutdown()
     cache_service.close()
     backtest_store.close()
@@ -738,7 +746,12 @@ async def websocket_stream(websocket: WebSocket):
                 payload = live_spike_guard.filter_payload(sym, payload)
             if payload:
                 await websocket.send_json(payload)
-                if (is_live_mt5 or use_oanda) and now - last_cache_flush >= 5.0 and payload.get("candle"):
+                if (
+                    (is_live_mt5 or use_oanda)
+                    and now - last_cache_flush >= 5.0
+                    and payload.get("candle")
+                    and not payload.get("is_mock")
+                ):
                     last_cache_flush = now
                     await asyncio.to_thread(
                         cache_service.upsert_candles, sym, tf, [payload["candle"]]

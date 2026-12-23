@@ -16,6 +16,12 @@ import {
   nodeTypeKeyOf,
   roleFamilyFromParts,
 } from '../dashboard/nodeTypeTable';
+import {
+  formatPureGenusFromExactKey,
+  formatPureGenusKey,
+  formatScaleGenusFromExactKey,
+  formatScaleGenusKey,
+} from '../engine/nodeIdentity';
 import { buildZoneLockFromSelection } from '../engine/zoneLock';
 
 export const SL_MODE_SHORT_LABELS_FA: Record<StopLossMode, string> = {
@@ -336,6 +342,14 @@ export function collectAvailableBoxChoices(params: {
     const key =
       grouping === 'exact'
         ? exactKey
+        : grouping === 'pure_genus'
+        ? b.identity
+          ? formatPureGenusKey(b.identity)
+          : formatPureGenusFromExactKey(exactKey)
+        : grouping === 'scale_genus'
+        ? b.identity
+          ? formatScaleGenusKey(b.identity)
+          : formatScaleGenusFromExactKey(exactKey)
         : grouping === 'role_family'
         ? fam
         : `${b.tfTag} · ${fam}`;

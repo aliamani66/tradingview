@@ -68,3 +68,8 @@
 | `frontend/src/flagpro/dashboard/patternLab/trialRegistry.ts` | use | `SearchStageCounts` | Pattern Lab (ExitStrategyModel, exitModel) |
 | `frontend/src/flagpro/engine/patternRisk.ts` | use | `RiskCapSpec` | Pattern Lab (ExitStrategyModel, exitModel) |
 | `frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` | use | `PatternLabWorkspace` | Pattern Lab (exitModel) |
+| `frontend/src/flagpro/dashboard/journalExportUtils.ts` | carry, show | `buildJournalCsvRows`, `toInspectableBacktestTrade`, `ExitStrategyModel`, `appliedExitModel` | Carries resolved exit model into journal CSV rows and inspectable trades. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | use | `computeRunInspectTrades`, `ExitStrategyModel`, `exitModelArg` | Forwards optional exit model override when inspecting stored-run trades. |
+| `frontend/src/flagpro/dashboard/runAnalyticsApi.ts` | carry | `RunInspectTradesClientRequest`, `ExitStrategyModel`, `exitModelArg` | Sends optional exit-model override when requesting inspectable trades from backend. |
+| `frontend/src/flagpro/server/runResearchJobsServer.ts` | use | `computeNodeInspect`, `ExitStrategyModel`, `exitModel` | Forwards selected exit model to `inspectSingleZone` on the sidecar. |
+| `frontend/src/flagpro/backtest/warmupCacheKey.ts` | use | `TRADE_ONLY_WARMUP_DENYLIST`, `extractStructuralSettingsForWarmup` | Excludes proven trade-only `exitModel` from structural warm-up cache hash while keeping all structural toggles. |

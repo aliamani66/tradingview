@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DashboardMoneyConfig } from '../dashboard/analyticsEngine';
+import { allModes, makeTrade, makeOutcome, MONEY_CFG } from './fixtures/monthlyTrades';
 import {
   buildAutoMonthlyScreenerConfig,
   evaluateMonthlyScreenerVault,
@@ -16,134 +16,6 @@ import type {
 import { STOP_LOSS_MODES_ORDER } from '../types';
 
 const DAY_MS = 86_400_000;
-
-const MONEY_CFG: DashboardMoneyConfig = {
-  startingBalance: 1000,
-  lotSize: 0.06,
-  pipValuePerStdLot: 10,
-  commissionPerLot: 0,
-  exitModel: 'scale_out_be',
-  slModeOverride: 'atr_buffer',
-};
-
-function makeOutcome(
-  mode: StopLossMode,
-  hitTP: number,
-  entryTimeMs: number,
-  exitTimeMs: number,
-  isClosed = true
-): SingleSlModeOutcome {
-  const tpR = hitTP === 0 ? -1 : [1, 2, 3, 4, 6, 10][hitTP - 1] ?? 0;
-  return {
-    mode,
-    slPrice: 1998,
-    riskPrice: 2,
-    riskPips: 20,
-    hitTP,
-    isClosed,
-    exitTimeMs,
-    exitPrice: hitTP === 0 ? 1998 : 2000 + tpR * 2,
-    standardR: tpR,
-    scaleOutHitTP: hitTP,
-    scaleOutAvgR: tpR > 0 ? Math.min(tpR, 4.33) : -1,
-    scaleOutClosed: isClosed,
-    scaleOutExitTimeMs: exitTimeMs,
-    beOnlyHitTP: hitTP,
-    beOnlyClosed: isClosed,
-    beOnlyExitTimeMs: exitTimeMs,
-    outcomeLabel: hitTP === 0 ? 'Loss_SL' : `Win_1:${tpR}`,
-    tpTimes: [1, 2, 3, 4, 5, 6].map((lvl) => (lvl <= hitTP ? exitTimeMs : 0)),
-    maeR: hitTP === 0 ? 1 : 0.25,
-    mfeR: hitTP === 0 ? 0.3 : tpR,
-  };
-}
-
-function makeTrade(params: {
-  id: string;
-  entryTimeMs: number;
-  tfTag?: string;
-  nodeTypeKey: string;
-  conciseRole: string;
-  hitTPByMode: Record<StopLossMode, number>;
-  exitTimeMsByMode?: Partial<Record<StopLossMode, number>>;
-  isBuy?: boolean;
-  parents?: Array<{ tf: '1h' | '4h' | '15m'; tfTag: string; role: string; aligned: boolean }>;
-  wallDistPrice?: number | null;
-  scaleOutExitMs?: number;
-  fixedExitMs?: number;
-}): SimulatedTradeSetup {
-  const isBuy = params.isBuy ?? true;
-  const tfTag = params.tfTag ?? 'M5';
-  const defaultExit = params.entryTimeMs + 3_600_000;
-  const slModes = {} as Record<StopLossMode, SingleSlModeOutcome>;
-  for (const mode of STOP_LOSS_MODES_ORDER) {
-    const exitMs = params.exitTimeMsByMode?.[mode] ?? params.fixedExitMs ?? defaultExit;
-    const out = makeOutcome(mode, params.hitTPByMode[mode], params.entryTimeMs, exitMs, true);
-    if (params.scaleOutExitMs !== undefined) {
-      out.scaleOutExitTimeMs = params.scaleOutExitMs;
-      out.beOnlyExitTimeMs = params.scaleOutExitMs;
-    }
-    slModes[mode] = out;
-  }
-  const primary = slModes.atr_buffer;
-  return {
-    id: params.id,
-    boxId: `box_${params.id}`,
-    tf: tfTag === 'M1' ? '1m' : tfTag === 'M15' ? '15m' : tfTag === 'H1' ? '1h' : '5m',
-    tfTag,
-    isBuy,
-    direction: isBuy ? 'BUY' : 'SELL',
-    nodeTypeKey: params.nodeTypeKey,
-    conciseRole: params.conciseRole,
-    entryTimeMs: params.entryTimeMs,
-    entryPrice: 2000,
-    slPrice: 1998,
-    risk: 2,
-    riskPips: 20,
-    hitTP: primary.hitTP,
-    isClosed: true,
-    exitTimeMs: primary.exitTimeMs,
-    exitPrice: primary.exitPrice,
-    realizedR: primary.standardR,
-    scaleOutAvgR: primary.scaleOutAvgR,
-    tp1TimeMs: primary.tpTimes?.[0] ?? 0,
-    tp2TimeMs: primary.tpTimes?.[1] ?? 0,
-    tp3TimeMs: primary.tpTimes?.[2] ?? 0,
-    tp4TimeMs: primary.tpTimes?.[3] ?? 0,
-    tp5TimeMs: primary.tpTimes?.[4] ?? 0,
-    tp6TimeMs: primary.tpTimes?.[5] ?? 0,
-    slModes,
-    passport: {
-      fractalParents: params.parents ?? [],
-      causalChainNodes: [],
-    },
-    ...(params.wallDistPrice !== undefined
-      ? {
-          entryContext: {
-            h1Trend: 'up',
-            m15Trend: 'up',
-            trendAlignment: 'aligned',
-            approachSpeed: 'normal',
-            wallDistPrice: params.wallDistPrice,
-            roomR: params.wallDistPrice === null ? null : params.wallDistPrice / 2,
-            roomBucket: 'open_3r_plus',
-            launchedFromHtfTf: null,
-            launchedFromHtfRole: null,
-            summaryFa: '',
-          },
-        }
-      : {}),
-  } as unknown as SimulatedTradeSetup;
-}
-
-function allModes(hitTP: number): Record<StopLossMode, number> {
-  return {
-    fixed_pips: hitTP,
-    atr_buffer: hitTP,
-    pure_atr: hitTP,
-    box_percent: hitTP,
-  };
-}
 
 function makeBoxFromTrade(t: SimulatedTradeSetup): FlagBoxItem {
   const name = t.nodeTypeKey || t.conciseRole;
@@ -780,5 +652,69 @@ describe('N-38: monthlyConsistentScreener', () => {
     for (let i = 1; i < progressMarks.length; i++) {
       expect(progressMarks[i]).toBeGreaterThanOrEqual(progressMarks[i - 1]);
     }
+  });
+
+  it('N-80: filters out lucky low-volume winning months via minTradesPerMonth with exact matrix parity', () => {
+    const minTimeMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const cutoffMs = Date.UTC(2026, 6, 1, 0, 0, 0);
+    const devPool: SimulatedTradeSetup[] = [];
+
+    // 6 active months: months 0..3 have only 1 winning trade each; months 4..5 have 4 winning trades each (total 12 trades).
+    for (let m = 0; m < 6; m++) {
+      const count = m < 4 ? 1 : 4;
+      for (let i = 0; i < count; i++) {
+        devPool.push(
+          makeTrade({
+            id: `n80_${m}_${i}`,
+            entryTimeMs: Date.UTC(2026, m, 3 + i * 2, 10, 0, 0),
+            nodeTypeKey: 'M5 ▲ Origin(H4)',
+            conciseRole: 'Origin(H4)',
+            hitTPByMode: allModes(2),
+          })
+        );
+      }
+    }
+
+    const baseCfg = {
+      ...buildAutoMonthlyScreenerConfig({ minTimeMs, cutoffMs }),
+      grouping: 'core_role' as const,
+      includeChains: false,
+      exitSearchScope: 'pure_rr' as const,
+      minHighWrPct: 50,
+      minProfitableMonthsPct: 80,
+      minActiveMonths: 4,
+      minTrainTrades: 10,
+    };
+
+    const withMin1 = screenMonthlyZonesAndChains({
+      devPool,
+      minTimeMs,
+      cutoffMs,
+      config: { ...baseCfg, minTradesPerMonth: 1 },
+      moneyCfg: MONEY_CFG,
+    });
+    expect(withMin1.highWrRows.length).toBeGreaterThan(0);
+
+    const withMin3Matrix = screenMonthlyZonesAndChains({
+      devPool,
+      minTimeMs,
+      cutoffMs,
+      config: { ...baseCfg, minTradesPerMonth: 3 },
+      moneyCfg: MONEY_CFG,
+      useMatrix: true,
+    });
+    const withMin3Full = screenMonthlyZonesAndChains({
+      devPool,
+      minTimeMs,
+      cutoffMs,
+      config: { ...baseCfg, minTradesPerMonth: 3 },
+      moneyCfg: MONEY_CFG,
+      useMatrix: false,
+    });
+
+    // Only 2 of 6 active months (33.33% < 80%) have >= 3 trades, so candidate must fail monthlyPct.
+    expect(withMin3Matrix.highWrRows).toHaveLength(0);
+    expect(withMin3Matrix.highWrFunnel.failedMonthlyPct).toBeGreaterThan(0);
+    expect(withMin3Matrix).toStrictEqual(withMin3Full);
   });
 });

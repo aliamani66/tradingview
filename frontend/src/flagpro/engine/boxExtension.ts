@@ -13,6 +13,7 @@ import {
 } from './candleRangeIndex';
 import { packTfMinutePairKey } from './boxDetector';
 import { findBarIndexMs } from './pivotTimeMapper';
+import { findBestSwapCandidateIndex, SWAP_TF_STEP_IDX } from './swapMatcher';
 
 /**
  * Backward Extension: expands left edge of a box across preceding candles
@@ -92,76 +93,75 @@ export function getEffectiveBoxBullish(
  * - Bearish box (Resistance) extends right until a candle breaks `high > box.top` (or to live candle).
  * - If broken and `enableSwap` is true, tags the engulfing/reaction box at the break level with `S-<Role>`.
  */
-const SWAP_BLK_SHIFT = 4;
-const SWAP_BLK_SIZE = 1 << SWAP_BLK_SHIFT; // 16
-
-interface SwapCandidate {
-  ob: number;
-  t1Ms: number;
-  maxEndMs: number;
-  lo: number;
-  hi: number;
+export interface UnmitigatedScanEntry {
+  key: number;
+  formationTimeMs: number;
+  confirmTs: number;
+  isBull: boolean;
+  breakPrice: number;
+  rangeIdx: CandleRangeIndex;
+  safeThroughTs: number;
 }
 
-interface SwapCandidatePool {
-  cands: SwapCandidate[];
-  blkMinT1: Float64Array;
-  blkMaxT1: Float64Array;
-  blkMaxEnd: Float64Array;
-  blkMinLo: Float64Array;
-  blkMaxHi: Float64Array;
+export interface SwapWorkspace {
+  brokenIdx?: Int32Array;
+  brokenTime?: Float64Array;
+  brokenPrice?: Float64Array;
+  brokenStart?: Float64Array;
+  brokenBull?: Uint8Array;
+  brokenOrder?: Int32Array;
+  mitSlotsAct?: Array<MitigationBreakCacheEntry | undefined>;
+  mitKeysAct?: number[];
+  unmitSlotsAct?: Array<UnmitigatedScanEntry | undefined>;
 }
 
-function buildSwapPool(
-  boxes: FlagBoxItem[],
-  wantBull: boolean,
-  pipSize: number
-): SwapCandidatePool {
-  const cands: SwapCandidate[] = [];
-  for (let ob = 0; ob < boxes.length; ob++) {
-    const cand = boxes[ob];
-    if (cand.isBullish !== wantBull) continue;
-    const candTfMs = FLAGPRO_TF_SECONDS[cand.tf] * 1000;
-    const tol = Math.max(pipSize * 2.0, (cand.top - cand.bottom) * 0.5);
-    cands.push({
-      ob,
-      t1Ms: cand.t1Ms,
-      maxEndMs: cand.t2Ms + candTfMs * 5,
-      lo: cand.bottom - tol,
-      hi: cand.top + tol,
-    });
+function hasTag(tags: string[], tag: string): boolean {
+  for (let i = 0; i < tags.length; i++) {
+    if (tags[i] === tag) return true;
   }
-  const nb = (cands.length + SWAP_BLK_SIZE - 1) >>> SWAP_BLK_SHIFT;
-  const blkMinT1 = new Float64Array(nb);
-  const blkMaxT1 = new Float64Array(nb);
-  const blkMaxEnd = new Float64Array(nb);
-  const blkMinLo = new Float64Array(nb);
-  const blkMaxHi = new Float64Array(nb);
+  return false;
+}
 
-  for (let b = 0; b < nb; b++) {
-    const s = b << SWAP_BLK_SHIFT;
-    const e = Math.min(cands.length, s + SWAP_BLK_SIZE);
-    let minT1 = Number.POSITIVE_INFINITY;
-    let maxT1 = Number.NEGATIVE_INFINITY;
-    let maxEnd = Number.NEGATIVE_INFINITY;
-    let minLo = Number.POSITIVE_INFINITY;
-    let maxHi = Number.NEGATIVE_INFINITY;
-    for (let k = s; k < e; k++) {
-      const c = cands[k];
-      if (c.t1Ms < minT1) minT1 = c.t1Ms;
-      if (c.t1Ms > maxT1) maxT1 = c.t1Ms;
-      if (c.maxEndMs > maxEnd) maxEnd = c.maxEndMs;
-      if (c.lo < minLo) minLo = c.lo;
-      if (c.hi > maxHi) maxHi = c.hi;
+function sortBrokenOrder(
+  order: Int32Array,
+  times: Float64Array,
+  idxs: Int32Array,
+  lo: number,
+  hi: number,
+): void {
+  if (lo >= hi) return;
+  if (hi - lo < 16) {
+    for (let i = lo + 1; i <= hi; i++) {
+      const x = order[i];
+      const xt = times[x];
+      const xi = idxs[x];
+      let j = i - 1;
+      while (j >= lo && (times[order[j]] > xt || (times[order[j]] === xt && idxs[order[j]] > xi))) {
+        order[j + 1] = order[j];
+        j--;
+      }
+      order[j + 1] = x;
     }
-    blkMinT1[b] = minT1;
-    blkMaxT1[b] = maxT1;
-    blkMaxEnd[b] = maxEnd;
-    blkMinLo[b] = minLo;
-    blkMaxHi[b] = maxHi;
+    return;
   }
-
-  return { cands, blkMinT1, blkMaxT1, blkMaxEnd, blkMinLo, blkMaxHi };
+  const piv = order[(lo + hi) >>> 1];
+  const pt = times[piv];
+  const pi = idxs[piv];
+  let i = lo;
+  let j = hi;
+  while (i <= j) {
+    while (times[order[i]] < pt || (times[order[i]] === pt && idxs[order[i]] < pi)) i++;
+    while (times[order[j]] > pt || (times[order[j]] === pt && idxs[order[j]] > pi)) j--;
+    if (i <= j) {
+      const tmp = order[i];
+      order[i] = order[j];
+      order[j] = tmp;
+      i++;
+      j--;
+    }
+  }
+  if (lo < j) sortBrokenOrder(order, times, idxs, lo, j);
+  if (i < hi) sortBrokenOrder(order, times, idxs, i, hi);
 }
 
 export interface MitigationBreakCacheEntry {
@@ -186,6 +186,8 @@ export function applyForwardExtensionAndSwaps(params: {
   skipSwaps?: boolean;
   rangeCache?: CandleRangeIndexCache;
   mitigationCache?: Map<number, MitigationBreakCacheEntry>;
+  swapWorkspace?: SwapWorkspace;
+  fastSaturated?: boolean;
 }): void {
   const {
     boxes,
@@ -198,6 +200,7 @@ export function applyForwardExtensionAndSwaps(params: {
     skipSwaps = false,
     rangeCache,
     mitigationCache,
+    fastSaturated = false,
   } = params;
   if (boxes.length === 0) return;
 
@@ -220,6 +223,7 @@ export function applyForwardExtensionAndSwaps(params: {
   ].filter((arr) => arr.length > 0);
 
   // Pass 1: Extend every box forward across its full chronological timeline to mitigation break or live bar
+  const swapWs = params.swapWorkspace;
   interface BrokenBoxRecord {
     idx: number;
     breakTimeMs: number;
@@ -227,7 +231,59 @@ export function applyForwardExtensionAndSwaps(params: {
     isBull: boolean;
     startSearchTimeMs: number;
   }
-  const brokenRecords: BrokenBoxRecord[] = [];
+  const brokenRecords: BrokenBoxRecord[] = swapWs ? [] : [];
+  let brokenCount = 0;
+  let brokenNeedSort = false;
+  let lastBrokenTime = -Infinity;
+  let lastBrokenIdx = -1;
+  let brokenIdxArr: Int32Array | undefined;
+  let brokenTimeArr: Float64Array | undefined;
+  let brokenPriceArr: Float64Array | undefined;
+  let brokenStartArr: Float64Array | undefined;
+  let brokenBullArr: Uint8Array | undefined;
+  let brokenOrderArr: Int32Array | undefined;
+  if (swapWs) {
+    const needBrokenCap = boxes.length;
+    if (!swapWs.brokenIdx || swapWs.brokenIdx.length < needBrokenCap) {
+      const cap = Math.max(needBrokenCap, (swapWs.brokenIdx?.length ?? 0) * 2);
+      swapWs.brokenIdx = new Int32Array(cap);
+      swapWs.brokenTime = new Float64Array(cap);
+      swapWs.brokenPrice = new Float64Array(cap);
+      swapWs.brokenStart = new Float64Array(cap);
+      swapWs.brokenBull = new Uint8Array(cap);
+      swapWs.brokenOrder = new Int32Array(cap);
+    }
+    brokenIdxArr = swapWs.brokenIdx;
+    brokenTimeArr = swapWs.brokenTime!;
+    brokenPriceArr = swapWs.brokenPrice!;
+    brokenStartArr = swapWs.brokenStart!;
+    brokenBullArr = swapWs.brokenBull!;
+    brokenOrderArr = swapWs.brokenOrder!;
+  }
+  const pushBroken = (idx: number, bTime: number, bPrice: number, bBull: boolean, bStart: number) => {
+    if (brokenIdxArr && brokenTimeArr && brokenPriceArr && brokenStartArr && brokenBullArr && brokenOrderArr) {
+      if (brokenCount > 0 && (bTime < lastBrokenTime || (bTime === lastBrokenTime && idx < lastBrokenIdx))) {
+        brokenNeedSort = true;
+      }
+      lastBrokenTime = bTime;
+      lastBrokenIdx = idx;
+      brokenIdxArr[brokenCount] = idx;
+      brokenTimeArr[brokenCount] = bTime;
+      brokenPriceArr[brokenCount] = bPrice;
+      brokenStartArr[brokenCount] = bStart;
+      brokenBullArr[brokenCount] = bBull ? 1 : 0;
+      brokenOrderArr[brokenCount] = brokenCount;
+      brokenCount++;
+    } else {
+      brokenRecords.push({ idx, breakTimeMs: bTime, breakPrice: bPrice, isBull: bBull, startSearchTimeMs: bStart });
+    }
+  };
+  const mitSlots = swapWs && !skipSwaps ? (swapWs.mitSlotsAct ?? (swapWs.mitSlotsAct = [])) : undefined;
+  const mitKeys = swapWs && !skipSwaps ? (swapWs.mitKeysAct ?? (swapWs.mitKeysAct = [])) : undefined;
+  const unmitSlots = swapWs && !skipSwaps ? (swapWs.unmitSlotsAct ?? (swapWs.unmitSlotsAct = [])) : undefined;
+  const canHandOffChartGlobal = chartCandles.length > 0;
+  const chartRangeIdxGlobal =
+    unmitSlots && canHandOffChartGlobal ? getOrBuildRangeIndex(chartCandles, localCache) : undefined;
 
   for (let b = 0; b < boxes.length; b++) {
     const box = boxes[b];
@@ -311,11 +367,51 @@ export function applyForwardExtensionAndSwaps(params: {
 
     const hasMitCache =
       mitigationCache !== undefined && box.segmentIdx === undefined && !historicalSegments;
-    const mitCacheKey = hasMitCache
+    const mitCacheKey = hasMitCache || unmitSlots
       ? (box._numKey ?? (box._numKey = packTfMinutePairKey(box.tf, box.topPivotTimeMs, box.bottomPivotTimeMs)))
       : 0;
-    if (hasMitCache) {
-      const hit = mitigationCache!.get(mitCacheKey);
+    const canTrackUnmit =
+      unmitSlots !== undefined &&
+      chartRangeIdxGlobal !== undefined &&
+      box.segmentIdx === undefined &&
+      !historicalSegments &&
+      canHandOffToChart &&
+      chartCandles.length >= 4 &&
+      chartStartTs <= box.formationTimeMs &&
+      chartStartTs <= confirmTs &&
+      !(confirmTs + tfSec * 2000 < mtfTailStartTs);
+    let matchedUnmit: UnmitigatedScanEntry | undefined;
+    if (canTrackUnmit) {
+      const prevUnmit = unmitSlots![b];
+      if (
+        prevUnmit &&
+        prevUnmit.key === mitCacheKey &&
+        prevUnmit.formationTimeMs === box.formationTimeMs &&
+        prevUnmit.confirmTs === confirmTs &&
+        prevUnmit.isBull === isBull &&
+        prevUnmit.breakPrice === breakPrice &&
+        prevUnmit.rangeIdx === chartRangeIdxGlobal &&
+        prevUnmit.safeThroughTs >= confirmTs + boxTfMs &&
+        prevUnmit.safeThroughTs < chartCandles[chartCandles.length - 2].timestamp
+      ) {
+        matchedUnmit = prevUnmit;
+      }
+    }
+    if (hasMitCache && !matchedUnmit) {
+      let hit = mitSlots && mitKeys && mitKeys[b] === mitCacheKey ? mitSlots[b] : undefined;
+      if (
+        !hit ||
+        hit.formationTimeMs !== box.formationTimeMs ||
+        hit.confirmTs !== confirmTs ||
+        hit.isBull !== isBull ||
+        hit.breakPrice !== breakPrice
+      ) {
+        hit = mitigationCache!.get(mitCacheKey);
+        if (mitSlots && mitKeys && hit) {
+          mitKeys[b] = mitCacheKey;
+          mitSlots[b] = hit;
+        }
+      }
       if (
         hit &&
         hit.formationTimeMs === box.formationTimeMs &&
@@ -346,6 +442,7 @@ export function applyForwardExtensionAndSwaps(params: {
           chartStartTs > confirmTs &&
           chartStartTs <= hit.validUntilChartStartTs;
         if (validChart || validMtf || validHandoff) {
+          if (unmitSlots) unmitSlots[b] = undefined;
           const cachedBreakTs = hit.breakTimeMs;
           const cachedStrictlyBefore =
             globalLiveTimeMs > 0 ? cachedBreakTs < globalLiveTimeMs : true;
@@ -363,17 +460,16 @@ export function applyForwardExtensionAndSwaps(params: {
               ? Math.max(box.t1Ms + 1000, box.confirmationTimeMs)
               : endTimeMs;
           if (!skipSwaps && settings.enableSwap && cachedStrictlyBefore) {
-            brokenRecords.push({
-              idx: b,
-              breakTimeMs: cachedBreakTs,
-              breakPrice,
-              isBull,
-              startSearchTimeMs,
-            });
+            pushBroken(b, cachedBreakTs, breakPrice, isBull, startSearchTimeMs);
           }
           continue;
         }
       }
+    }
+
+    if (matchedUnmit) {
+      cursorTs = matchedUnmit.safeThroughTs;
+      resolvedFineConfirm = true;
     }
 
     let lastHitIdx = -1;
@@ -428,7 +524,7 @@ export function applyForwardExtensionAndSwaps(params: {
         chartStartTs <= confirmTs &&
         (chartSec === 60 || lastHitIdx < lastHitSeriesLen - 1)
       ) {
-        mitigationCache!.set(mitCacheKey, {
+        const entry: MitigationBreakCacheEntry = {
           mode: 'chart',
           formationTimeMs: box.formationTimeMs,
           confirmTs,
@@ -436,7 +532,12 @@ export function applyForwardExtensionAndSwaps(params: {
           breakPrice,
           breakTimeMs,
           validUntilChartStartTs: Number.POSITIVE_INFINITY,
-        });
+        };
+        mitigationCache!.set(mitCacheKey, entry);
+        if (mitSlots && mitKeys) {
+          mitKeys[b] = mitCacheKey;
+          mitSlots[b] = entry;
+        }
       } else if (
         brokeOnMtf &&
         mtfTail &&
@@ -445,7 +546,7 @@ export function applyForwardExtensionAndSwaps(params: {
         breakTimeMs < chartStartTs &&
         lastHitIdx < lastHitSeriesLen - 1
       ) {
-        mitigationCache!.set(mitCacheKey, {
+        const entry: MitigationBreakCacheEntry = {
           mode: 'mtf',
           formationTimeMs: box.formationTimeMs,
           confirmTs,
@@ -453,7 +554,12 @@ export function applyForwardExtensionAndSwaps(params: {
           breakPrice,
           breakTimeMs,
           validUntilChartStartTs: Number.POSITIVE_INFINITY,
-        });
+        };
+        mitigationCache!.set(mitCacheKey, entry);
+        if (mitSlots && mitKeys) {
+          mitKeys[b] = mitCacheKey;
+          mitSlots[b] = entry;
+        }
       } else if (
         brokeOnChart &&
         canHandOffToChart &&
@@ -466,7 +572,7 @@ export function applyForwardExtensionAndSwaps(params: {
       ) {
         const safeChartCeiling = breakTimeMs - boxTfMs;
         if (chartStartTs <= safeChartCeiling) {
-          mitigationCache!.set(mitCacheKey, {
+          const entry: MitigationBreakCacheEntry = {
             mode: 'handoff',
             formationTimeMs: box.formationTimeMs,
             confirmTs,
@@ -474,8 +580,38 @@ export function applyForwardExtensionAndSwaps(params: {
             breakPrice,
             breakTimeMs,
             validUntilChartStartTs: safeChartCeiling,
-          });
+          };
+          mitigationCache!.set(mitCacheKey, entry);
+          if (mitSlots && mitKeys) {
+            mitKeys[b] = mitCacheKey;
+            mitSlots[b] = entry;
+          }
         }
+      }
+    }
+
+    if (unmitSlots) {
+      if (canTrackUnmit && !isBroken && !usedBridge && chartRangeIdxGlobal) {
+        const safeTs = chartCandles[chartCandles.length - 3].timestamp;
+        if (safeTs >= confirmTs + boxTfMs) {
+          if (matchedUnmit) {
+            matchedUnmit.safeThroughTs = safeTs;
+          } else {
+            unmitSlots[b] = {
+              key: mitCacheKey,
+              formationTimeMs: box.formationTimeMs,
+              confirmTs,
+              isBull,
+              breakPrice,
+              rangeIdx: chartRangeIdxGlobal,
+              safeThroughTs: safeTs,
+            };
+          }
+        } else {
+          unmitSlots[b] = undefined;
+        }
+      } else {
+        unmitSlots[b] = undefined;
       }
     }
 
@@ -498,38 +634,67 @@ export function applyForwardExtensionAndSwaps(params: {
     }
 
     if (!skipSwaps && settings.enableSwap && isBroken && brokenStrictlyBeforeLive) {
-      brokenRecords.push({
-        idx: b,
-        breakTimeMs,
-        breakPrice,
-        isBull,
-        startSearchTimeMs,
-      });
+      pushBroken(b, breakTimeMs, breakPrice, isBull, startSearchTimeMs);
     }
   }
 
   // Pass 2: Universal Swap Tagging (`S-Flag`, `S-LS`, `S-RS`, `S-Origin`, `S-Swap`)
   // Process breaks chronologically so multi-generation swaps (`Gen-1 -> Gen-2 -> Gen-3`) link cleanly!
-  if (skipSwaps || !settings.enableSwap || brokenRecords.length === 0) return;
+  const totalBroken = swapWs ? brokenCount : brokenRecords.length;
+  if (skipSwaps || !settings.enableSwap) return;
 
-  brokenRecords.sort((a, b) => a.breakTimeMs - b.breakTimeMs || a.idx - b.idx);
+  if (swapWs && brokenOrderArr && brokenTimeArr && brokenIdxArr) {
+    if (brokenNeedSort) sortBrokenOrder(brokenOrderArr, brokenTimeArr, brokenIdxArr, 0, brokenCount - 1);
+  } else {
+    brokenRecords.sort((a, b) => a.breakTimeMs - b.breakTimeMs || a.idx - b.idx);
+  }
 
-  const bullSwapPool = buildSwapPool(boxes, true, pipSize);
-  const bearSwapPool = buildSwapPool(boxes, false, pipSize);
+  const bullCandIndices: number[] = [];
+  const bearCandIndices: number[] = [];
+  for (let k = 0; k < boxes.length; k++) {
+    if (boxes[k].isBullish) bullCandIndices.push(k);
+    else bearCandIndices.push(k);
+  }
 
-  for (let i = 0; i < brokenRecords.length; i++) {
-    const rec = brokenRecords[i];
-    const b = rec.idx;
+  for (let i = 0; i < totalBroken; i++) {
+    let b: number;
+    let recIsBull: boolean;
+    let recBreakTimeMs: number;
+    let recStartMs: number;
+    let recBreakPrice: number;
+    if (swapWs && brokenOrderArr && brokenIdxArr && brokenBullArr && brokenTimeArr && brokenStartArr && brokenPriceArr) {
+      const ri = brokenOrderArr[i];
+      b = brokenIdxArr[ri];
+      recIsBull = brokenBullArr[ri] === 1;
+      recBreakTimeMs = brokenTimeArr[ri];
+      recStartMs = brokenStartArr[ri];
+      recBreakPrice = brokenPriceArr[ri];
+    } else {
+      const rec = brokenRecords[i];
+      b = rec.idx;
+      recIsBull = rec.isBull;
+      recBreakTimeMs = rec.breakTimeMs;
+      recStartMs = rec.startSearchTimeMs;
+      recBreakPrice = rec.breakPrice;
+    }
     const srcBox = boxes[b];
+    const srcTags = srcBox.rsTags;
+    let tagMask = 0;
+    for (let t = 0; t < srcTags.length; t++) {
+      const tag = srcTags[t];
+      if (tag === 'Origin' || tag === 'OInner') { tagMask = 1; break; }
+      if (tag === 'RS') tagMask |= 2;
+      else if (tag === 'LS') tagMask |= 4;
+    }
 
     let srcRole = 'Flag';
-    if (srcBox.rsTags.includes('Origin') || srcBox.rsTags.includes('OInner')) {
+    if (tagMask & 1) {
       srcRole = 'Origin';
     } else if (settings.enableDP && srcBox.dpLinks && srcBox.dpLinks.length > 0) {
       srcRole = 'DP';
-    } else if (srcBox.rsTags.includes('RS')) {
+    } else if (tagMask & 2) {
       srcRole = 'RS';
-    } else if (srcBox.rsTags.includes('LS')) {
+    } else if (tagMask & 4) {
       srcRole = 'LS';
     } else if (srcBox.isSwap) {
       srcRole = 'Swap';
@@ -537,57 +702,217 @@ export function applyForwardExtensionAndSwaps(params: {
       srcRole = 'Mouth';
     }
 
-    const wantSwapBull = !rec.isBull;
-    const pool = wantSwapBull ? bullSwapPool : bearSwapPool;
-    const { cands, blkMinT1, blkMaxT1, blkMaxEnd, blkMinLo, blkMaxHi } = pool;
-    const nb = blkMinT1.length;
-    const recBreakTimeMs = rec.breakTimeMs;
-    const recStartMs = rec.startSearchTimeMs;
-    const recBreakPrice = rec.breakPrice;
-
-    let matchedIdx = -1;
-    for (let blk = 0; blk < nb && matchedIdx < 0; blk++) {
-      if (
-        recBreakTimeMs < blkMinT1[blk] ||
-        recStartMs > blkMaxT1[blk] ||
-        recBreakTimeMs > blkMaxEnd[blk] ||
-        recBreakPrice < blkMinLo[blk] ||
-        recBreakPrice > blkMaxHi[blk]
-      ) {
-        continue;
-      }
-      const s = blk << SWAP_BLK_SHIFT;
-      const e = Math.min(cands.length, s + SWAP_BLK_SIZE);
-      for (let k = s; k < e; k++) {
-        const c = cands[k];
-        if (
-          c.ob !== b &&
-          c.t1Ms >= recStartMs &&
-          recBreakTimeMs >= c.t1Ms &&
-          recBreakTimeMs <= c.maxEndMs &&
-          recBreakPrice >= c.lo &&
-          recBreakPrice <= c.hi
-        ) {
-          matchedIdx = c.ob;
-          break;
-        }
-      }
-    }
+    const wantSwapBull = !recIsBull;
+    const matchedIdx = findBestSwapCandidateIndex({
+      boxes,
+      srcIdx: b,
+      srcIsBull: recIsBull,
+      startSearchMs: recStartMs,
+      breakTimeMs: recBreakTimeMs,
+      breakPrice: recBreakPrice,
+      pipSize,
+      candidateIndices: wantSwapBull ? bullCandIndices : bearCandIndices,
+    });
 
     if (matchedIdx >= 0) {
       const target = boxes[matchedIdx];
-      if (!target.isSwap) {
-        target.isSwap = true;
-        target.isSwapBull = !rec.isBull;
-        target.swapSourceRole = srcRole;
-        target.swapParentBoxId = srcBox.id;
-        target._swapParentRef = srcBox;
-        target.swapBreakTimeMs = rec.breakTimeMs;
-      }
-      const sTag = `S-${srcRole}`;
-      if (!target.rsTags.includes(sTag)) {
-        target.rsTags.push(sTag);
+      const wouldCycle =
+        (target.id !== '' && target.id === srcBox.swapParentBoxId) ||
+        target === srcBox._swapParentRef;
+      if (!wouldCycle) {
+        if (srcBox.id !== '') {
+          if (!target.swapParentBoxIds) {
+            target.swapParentBoxIds = [srcBox.id];
+          } else if (!hasTag(target.swapParentBoxIds, srcBox.id)) {
+            target.swapParentBoxIds.push(srcBox.id);
+          }
+        }
+        const prevParent = target._swapParentRef;
+        const prevParentTfSec = prevParent ? FLAGPRO_TF_SECONDS[prevParent.tf] : -1;
+        // Major-Parent Swap Precedence: a higher-or-equal TF broken parent always supersedes
+        // an inner lower-TF broken parent on the shared breaker node.
+        const shouldReplace =
+          !target.isSwap || FLAGPRO_TF_SECONDS[srcBox.tf] >= prevParentTfSec;
+        if (shouldReplace) {
+          const prevRole = target.swapSourceRole;
+          target.isSwap = true;
+          target.isSwapBull = wantSwapBull;
+          target.swapSourceRole = srcRole;
+          target.swapParentBoxId = srcBox.id;
+          target._swapParentRef = srcBox;
+          target.swapBreakTimeMs = recBreakTimeMs;
+          const oldSTag = prevRole ? `S-${prevRole}` : '';
+          const newSTag = `S-${srcRole}`;
+          if (oldSTag && oldSTag !== newSTag) {
+            target.rsTags = target.rsTags.filter((t) => t !== oldSTag);
+          }
+          if (!hasTag(target.rsTags, newSTag)) {
+            target.rsTags.push(newSTag);
+          }
+        }
       }
     }
+  }
+
+  // Pass 2.5: promote a minor Swap to the nearest enclosing major box,
+  // strictly enforcing causal formation after `parentA` and forbidding promotion
+  // onto any outer box that encloses `parentA` (inner nodes inside an outer node are never a Swap chain).
+  const maxPromotionPasses = Math.min(6, boxes.length);
+  for (let pass = 0; pass < maxPromotionPasses; pass++) {
+    let changed = false;
+    for (let i = 0; i < boxes.length; i++) {
+      const m = boxes[i];
+      if (!m.isSwap || !m._swapParentRef) continue;
+      const parentA = m._swapParentRef;
+      const parentATfSec = FLAGPRO_TF_SECONDS[parentA.tf];
+      const parentAStart = parentA.shapeStartMs ?? parentA.t1Ms;
+      const parentALeft = Math.min(
+        parentA.topPivotTimeMs || parentAStart,
+        parentA.bottomPivotTimeMs || parentAStart
+      );
+      const sameDirIndices = m.isBullish ? bullCandIndices : bearCandIndices;
+      let bestMajor: FlagBoxItem | undefined;
+      let bestMajorIdx = -1;
+      let bestMajorTfSec = Number.POSITIVE_INFINITY;
+      let bestFormationDist = Number.POSITIVE_INFINITY;
+
+      const mStart = m.shapeStartMs ?? m.t1Ms;
+      const mLeft = Math.min(m.topPivotTimeMs || mStart, m.bottomPivotTimeMs || mStart);
+      const mRight = Math.max(
+        m.topPivotTimeMs || 0,
+        m.bottomPivotTimeMs || 0,
+        m.formationTimeMs || 0,
+        m.confirmationTimeMs || 0
+      );
+
+      for (let j = 0; j < sameDirIndices.length; j++) {
+        const k = sameDirIndices[j];
+        const major = boxes[k];
+        if (major === m || major === parentA) continue;
+        const majorTfSec = FLAGPRO_TF_SECONDS[major.tf];
+        if (majorTfSec <= FLAGPRO_TF_SECONDS[m.tf]) continue;
+        if (Math.abs(SWAP_TF_STEP_IDX[major.tf] - SWAP_TF_STEP_IDX[parentA.tf]) > 2) continue;
+        if (
+          major.confirmationTimeMs <= 0 ||
+          (globalLiveTimeMs !== 0 && major.confirmationTimeMs > globalLiveTimeMs)
+        ) {
+          continue;
+        }
+        if (major.bottom > m.bottom || major.top < m.top) continue;
+
+        const majorStart = major.shapeStartMs ?? major.t1Ms;
+        const majorLeft = Math.min(
+          major.topPivotTimeMs || majorStart,
+          major.bottomPivotTimeMs || majorStart
+        );
+        const majorRight = Math.max(
+          major.topPivotTimeMs || 0,
+          major.bottomPivotTimeMs || 0,
+          major.formationTimeMs || 0,
+          major.confirmationTimeMs || 0
+        );
+        if ((majorLeft > mRight && majorStart > mRight) || majorRight < mLeft) continue;
+
+        // Causal & non-nesting guard relative to `parentA`:
+        // `major`'s own pivot swing (`majorLeft`) must start after `parentA` formed (for HTF `major`)
+        // or strictly after `parentA` started (for same/lower TF), preventing an outer HTF container
+        // from stealing the Swap of an inner node without blocking sequential engulfing Swaps.
+        if (major.formationTimeMs < parentA.formationTimeMs) continue;
+        if (majorTfSec > parentATfSec) {
+          if (majorLeft < parentA.formationTimeMs) continue;
+        } else if (majorLeft <= parentALeft) {
+          continue;
+        }
+        if (
+          (major.id !== '' && major.id === parentA.swapParentBoxId) ||
+          major === parentA._swapParentRef
+        ) {
+          continue;
+        }
+        // Protect an existing strictly-higher-TF Swap parent already assigned to `major`
+        if (major.isSwap && major._swapParentRef) {
+          const prevParentTfSec = FLAGPRO_TF_SECONDS[major._swapParentRef.tf];
+          if (
+            parentATfSec < prevParentTfSec ||
+            (parentATfSec === prevParentTfSec &&
+              (m.swapBreakTimeMs ?? 0) < (major.swapBreakTimeMs ?? 0))
+          ) {
+            continue;
+          }
+        }
+
+        const formationDist = Math.abs(major.formationTimeMs - m.formationTimeMs);
+        if (
+          majorTfSec < bestMajorTfSec ||
+          (majorTfSec === bestMajorTfSec &&
+            (formationDist < bestFormationDist ||
+              (formationDist === bestFormationDist && (bestMajorIdx < 0 || k < bestMajorIdx))))
+        ) {
+          bestMajor = major;
+          bestMajorIdx = k;
+          bestMajorTfSec = majorTfSec;
+          bestFormationDist = formationDist;
+        }
+      }
+
+      if (!bestMajor) continue;
+      const oldRole = m.swapSourceRole;
+      const oldMajorRole = bestMajor.swapSourceRole;
+      if (oldMajorRole) {
+        bestMajor.rsTags = bestMajor.rsTags.filter((tag) => tag !== `S-${oldMajorRole}`);
+      }
+      bestMajor.isSwap = true;
+      bestMajor.isSwapBull = m.isSwapBull;
+      bestMajor.swapSourceRole = oldRole;
+      bestMajor.swapParentBoxId = parentA.id;
+      bestMajor._swapParentRef = parentA;
+      bestMajor.swapBreakTimeMs = m.swapBreakTimeMs;
+      const mergedParentIds = m.swapParentBoxIds && m.swapParentBoxIds.length > 0
+        ? m.swapParentBoxIds
+        : parentA.id ? [parentA.id] : [];
+      if (mergedParentIds.length > 0) {
+        if (!bestMajor.swapParentBoxIds) bestMajor.swapParentBoxIds = [];
+        for (let p = 0; p < mergedParentIds.length; p++) {
+          const pid = mergedParentIds[p];
+          if (pid && pid !== bestMajor.id && !hasTag(bestMajor.swapParentBoxIds, pid)) {
+            bestMajor.swapParentBoxIds.push(pid);
+          }
+        }
+      }
+      const promotedTag = `S-${oldRole}`;
+      if (oldRole && !hasTag(bestMajor.rsTags, promotedTag)) bestMajor.rsTags.push(promotedTag);
+
+      for (let c = 0; c < boxes.length; c++) {
+        const child = boxes[c];
+        if (child === m || child === bestMajor) continue;
+        if (
+          child._swapParentRef === m ||
+          (m.id !== '' && child.swapParentBoxId === m.id)
+        ) {
+          child.swapParentBoxId = bestMajor.id;
+          child._swapParentRef = bestMajor;
+        }
+        if (m.id !== '' && child.swapParentBoxIds && hasTag(child.swapParentBoxIds, m.id)) {
+          const nextIds: string[] = [];
+          for (let p = 0; p < child.swapParentBoxIds.length; p++) {
+            const pid = child.swapParentBoxIds[p] === m.id ? bestMajor.id : child.swapParentBoxIds[p];
+            if (pid && pid !== child.id && !hasTag(nextIds, pid)) nextIds.push(pid);
+          }
+          child.swapParentBoxIds = nextIds;
+        }
+      }
+
+      const oldTag = oldRole ? `S-${oldRole}` : '';
+      if (oldTag) m.rsTags = m.rsTags.filter((tag) => tag !== oldTag);
+      m.isSwap = false;
+      m.isSwapBull = false;
+      m.swapSourceRole = '';
+      m.swapParentBoxId = undefined;
+      m.swapParentBoxIds = undefined;
+      m._swapParentRef = undefined;
+      m.swapBreakTimeMs = 0;
+      changed = true;
+    }
+    if (!changed) break;
   }
 }

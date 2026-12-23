@@ -5,7 +5,7 @@ import {
   HtfSeedMap,
   DEFAULT_BAR_CAPS,
 } from './asOfSlicer';
-import { pruneNodeCarryTimelines } from './nodeTimeline';
+import { pruneNodeCarryTimelines, pruneSpentNodeKeys, NodeTimeline } from './nodeTimeline';
 import {
   backtestApi,
   DataGap,
@@ -24,7 +24,9 @@ import {
   OpenTradeExtension,
   runBacktestInWorkers,
   sliceCandlesForSegment,
+  walkRangeTimelines,
 } from './runner';
+import { buildWarmupCacheKey } from './warmupCacheKey';
 import {
   BacktestRunSpec,
   buildBacktestSettings,
@@ -35,6 +37,41 @@ import {
 import { BacktestTrade } from './tradePass';
 
 const DAY_MS = 86_400_000;
+
+/**
+ * Decides whether to recycle idle worker isolates after a completed chunk.
+ * In Node.js, checks actual RSS against `FLAGPRO_WORKER_RECYCLE_RSS_MB` (default 2800 MB) and
+ * otherwise defers routine recycling to every 24 chunks to avoid 3x cold-JIT penalties.
+ * In browsers (no RSS metric), retains the conservative 8-chunk cadence.
+ */
+export function shouldRecycleWorkerPool(
+  chunksCompletedInSession: number,
+  rssMbOverride?: number | null,
+): boolean {
+  if (chunksCompletedInSession <= 0) return false;
+  let rssMb: number | null = rssMbOverride !== undefined ? rssMbOverride : null;
+  if (rssMbOverride === undefined) {
+    try {
+      const proc = (
+        globalThis as { process?: { memoryUsage?: () => { rss?: number } } }
+      ).process;
+      const rss = proc?.memoryUsage?.()?.rss;
+      if (typeof rss === 'number' && Number.isFinite(rss)) {
+        rssMb = rss / (1024 * 1024);
+      }
+    } catch {
+      rssMb = null;
+    }
+  }
+  if (rssMb === null) {
+    return chunksCompletedInSession % 8 === 0;
+  }
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  const rawLimit = Number(env?.FLAGPRO_WORKER_RECYCLE_RSS_MB || 2800);
+  const limitMb = Number.isFinite(rawLimit) && rawLimit > 256 ? rawLimit : 2800;
+  if (rssMb >= limitMb) return true;
+  return chunksCompletedInSession % 24 === 0;
+}
 
 /**
  * K-03: bump when backtest engine logic changes. A stored run whose engine version differs
@@ -216,6 +253,7 @@ function buildEffectiveSpecForResume(
 }
 
 export async function runChunkedBacktest(params: {
+  separateWarmup?: boolean;
   spec: BacktestRunSpec;
   engineSettings: BacktestEngineSettings;
   resumeFromRun?: StoredRunSummary;
@@ -232,6 +270,7 @@ export async function runChunkedBacktest(params: {
     signal?: AbortSignal,
   ) => Promise<Candle[]>;
   executeChunk?: (p: {
+    separateWarmup?: boolean;
     spec: BacktestRunSpec;
     m1: Candle[];
     workers?: number;
@@ -246,6 +285,10 @@ export async function runChunkedBacktest(params: {
     extend?: OpenTradeExtension;
   }) => Promise<BacktestRunResult>;
   api?: ChunkedApiAdapter;
+  warmupCache?: {
+    get: (key: string, signal?: AbortSignal) => Promise<NodeTimeline[] | null>;
+    set: (key: string, timelines: NodeTimeline[], signal?: AbortSignal) => Promise<void>;
+  };
 }): Promise<ChunkedBacktestResult> {
   const {
     spec: inputSpec,
@@ -258,6 +301,7 @@ export async function runChunkedBacktest(params: {
     coresOverride,
     loadM1 = backtestApi.loadM1,
     executeChunk = runBacktestInWorkers,
+    warmupCache,
     api = backtestApi,
   } = params;
 
@@ -367,13 +411,41 @@ export async function runChunkedBacktest(params: {
       ? effectiveSpec.pointSize * 10
       : effectiveSpec.pointSize;
 
-  const prevMetaStats = (resumeFromRun?.meta?.stats ?? {}) as Record<string, number>;
+  const prevMetaStats = (resumeFromRun?.meta?.stats ?? {}) as Record<string, unknown>;
+  const prevTelemetry = (prevMetaStats.telemetry ?? {}) as {
+    walkWallMs?: number;
+    mergeMs?: number;
+    tradeSimMs?: number;
+    openExtendMs?: number;
+    candleLoadMs?: number;
+    htfSeedMs?: number;
+    dbSaveMs?: number;
+    chunksTelemetry?: Array<{
+      chunkIdx: number;
+      steps: number;
+      walkWallMs: number;
+      workerSkewRatio: number;
+      tradeSimMs: number;
+      candleLoadMs: number;
+      dbSaveMs: number;
+    }>;
+  };
   let totalSteps = Number(prevMetaStats.steps ?? 0);
   let totalElapsedMs = Number(prevMetaStats.elapsedMs ?? 0);
   let totalNodes = Number(prevMetaStats.nodes ?? 0);
   let totalOpenTrades = Number(prevMetaStats.openTrades ?? 0);
   let totalBoundaryOpen = Number(prevMetaStats.boundaryOpenTrades ?? 0);
   let totalBoundaryStillOpen = Number(prevMetaStats.boundaryStillOpenTrades ?? 0);
+  let totalWalkWallMs = Number(prevTelemetry.walkWallMs ?? 0);
+  let totalMergeMs = Number(prevTelemetry.mergeMs ?? 0);
+  let totalTradeSimMs = Number(prevTelemetry.tradeSimMs ?? 0);
+  let totalOpenExtendMs = Number(prevTelemetry.openExtendMs ?? 0);
+  let totalCandleLoadMs = Number(prevTelemetry.candleLoadMs ?? 0);
+  let totalHtfSeedMs = Number(prevTelemetry.htfSeedMs ?? 0);
+  let totalDbSaveMs = Number(prevTelemetry.dbSaveMs ?? 0);
+  const chunksTelemetry = Array.isArray(prevTelemetry.chunksTelemetry)
+    ? [...prevTelemetry.chunksTelemetry]
+    : [];
 
   if (!isResume) {
     await api.startRun({
@@ -451,19 +523,24 @@ export async function runChunkedBacktest(params: {
       // Finish the last execution bucket before extending exits in separate blocks.
       const m1ToMs = Math.min(effectiveSpec.toMs + effectiveSpec.runoffMs,
         Math.ceil((chunk.toMs + effectiveSpec.runoffMs) / step) * step);
+      const loadT0 = performance.now();
       await loadThrough(m1ToMs);
       let m1 = sliceCandlesForSegment(window, m1FromMs, m1ToMs);
+      const chunkCandleLoadMs = Math.max(0, performance.now() - loadT0);
       if (signal.aborted) return await handleAbort();
 
       // E-09: on a fresh run, load a longer 1m history ONCE, only to seed the HTF
       // candles (weekly/daily pivots) for the start — it is never walked step-by-step.
+      let chunkHtfSeedMs = 0;
       if (!htfCarry) {
+        const seedT0 = performance.now();
         const htfHistFromMs = m1FromMs - DEFAULT_HTF_HISTORY_MS;
         const hist = await loadM1(effectiveSpec.symbol, htfHistFromMs, m1FromMs, undefined, signal);
         if (signal.aborted) return await handleAbort();
         if (hist.length > 0) {
           htfCarry = buildSeedHtfFromM1(hist, m1FromMs, effectiveSpec.htfAlignment);
         }
+        chunkHtfSeedMs = Math.max(0, performance.now() - seedT0);
       }
 
       const chunkSpec: BacktestRunSpec = {
@@ -487,14 +564,82 @@ export async function runChunkedBacktest(params: {
         void loadThrough(nextM1ToMs).catch(() => {});
       }
 
+      // N-52: on a fresh chunk 0, cache ONLY raw structural warm-up timelines `[fromMs - warmupMs, fromMs)`.
+      // `spentNodeKeys` is intentionally empty so tradePass re-evaluates warm-up entries with current spread/expiration!
+      let chunkNodeCarry: NodeCarry | undefined = nodeCarry;
+      let extraWarmupSteps = 0;
+      const effectiveWarmupCache =
+        warmupCache ??
+        (params.api === undefined || params.api === backtestApi
+          ? {
+              get: async (key: string, sig?: AbortSignal) =>
+                (await backtestApi.getWarmupCache(key, sig)) as NodeTimeline[] | null,
+              set: async (key: string, timelines: NodeTimeline[], sig?: AbortSignal) => {
+                await backtestApi.saveWarmupCache(key, timelines, sig);
+              },
+            }
+          : undefined);
+      if (
+        !isResume &&
+        !nodeCarry &&
+        chunk.chunkIdx === 0 &&
+        effectiveSpec.warmupMs > 0 &&
+        effectiveWarmupCache
+      ) {
+        const warmupFromMs = chunk.fromMs - effectiveSpec.warmupMs;
+        const m1WarmupSlice = sliceCandlesForSegment(m1, warmupFromMs, chunk.fromMs);
+        const warmupKey = buildWarmupCacheKey({
+          engineVersion: BACKTEST_ENGINE_VERSION,
+          symbol: effectiveSpec.symbol,
+          fromMs: chunk.fromMs,
+          warmupMs: effectiveSpec.warmupMs,
+          stepSec: effectiveSpec.stepSec,
+          htfAlignment: effectiveSpec.htfAlignment,
+          pointSize: effectiveSpec.pointSize,
+          digits: effectiveSpec.digits,
+          settings: effectiveSpec.settings,
+          m1WarmupSlice,
+          seedHtf: htfCarry,
+        });
+        let cachedWarmup: NodeTimeline[] | null = null;
+        try {
+          cachedWarmup = await effectiveWarmupCache.get(warmupKey, signal);
+        } catch {
+          cachedWarmup = null;
+        }
+        if (cachedWarmup) {
+          chunkNodeCarry = { timelines: cachedWarmup, spentNodeKeys: [] };
+        } else {
+          const walked = walkRangeTimelines({
+            spec: chunkSpec,
+            m1,
+            fromMs: warmupFromMs,
+            toMs: chunk.fromMs,
+            segments: 1,
+            seedHtf: htfCarry,
+            seedLastClosed: false,
+            shouldCancel: () => signal.aborted,
+          });
+          if (signal.aborted) return await handleAbort();
+          extraWarmupSteps = walked.stepsRun;
+          chunkNodeCarry = { timelines: walked.timelines, spentNodeKeys: [] };
+          try {
+            await effectiveWarmupCache.set(warmupKey, walked.timelines, signal);
+          } catch {
+            // Non-fatal: cache write failure must not abort the backtest
+          }
+        }
+      }
+
       const res = await executeChunk({
+        ...(params.separateWarmup && !isResume && !chunkNodeCarry ? { separateWarmup: true } : {}),
         spec: chunkSpec,
         m1,
         workers: effectiveWorkers,
         idleWorkers,
         seedHtf: htfCarry,
         seedLastClosed: false,
-        nodeCarry,
+        nodeCarry: chunkNodeCarry,
         signal,
         // K-01: a trade still open where this chunk's data ends is followed with later candles
         // until it closes instead of being dropped and re-traded by the next chunk.
@@ -560,7 +705,7 @@ export async function runChunkedBacktest(params: {
 
       if (signal.aborted) return await handleAbort();
 
-      totalSteps += res.stats.steps;
+      totalSteps += res.stats.steps + extraWarmupSteps;
       // The merged timeline count includes the checkpoint itself. Count
       // additions only, and preserve unresolved trades across pause/resume.
       totalNodes += Math.max(0, res.stats.nodes - (nodeCarry?.timelines.length ?? 0));
@@ -568,6 +713,13 @@ export async function runChunkedBacktest(params: {
       totalElapsedMs += res.stats.elapsedMs;
       totalBoundaryOpen += res.stats.boundaryOpenTrades ?? 0;
       totalBoundaryStillOpen += res.stats.boundaryStillOpenTrades ?? 0;
+      const chunkTel = res.stats.telemetry;
+      totalWalkWallMs += chunkTel?.walkWallMs ?? 0;
+      totalMergeMs += chunkTel?.mergeMs ?? 0;
+      totalTradeSimMs += chunkTel?.tradeSimMs ?? 0;
+      totalOpenExtendMs += chunkTel?.openExtendMs ?? 0;
+      totalCandleLoadMs += chunkCandleLoadMs;
+      totalHtfSeedMs += chunkHtfSeedMs;
 
       // Keep at least a full chart window even for short warm-ups and
       // weekends. Runoff belongs to exits, never to the prefix checkpoint.
@@ -588,10 +740,18 @@ export async function runChunkedBacktest(params: {
         ...res.trades.map((t) => t.nodeKey),
         ...(res.warmupSpentNodeKeys ?? []),
       ];
-      const nextNodeCarry: NodeCarry | undefined = res.timelines
+      const pruneSpent =
+        (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+          ?.FLAGPRO_PRUNE_SPENT === '1';
+      const prunedTimelines = res.timelines
+        ? pruneNodeCarryTimelines(res.timelines, chunk.toMs)
+        : undefined;
+      const nextNodeCarry: NodeCarry | undefined = prunedTimelines
         ? {
-            timelines: pruneNodeCarryTimelines(res.timelines, chunk.toMs),
-            spentNodeKeys: Array.from(new Set(spentNodeKeys)),
+            timelines: prunedTimelines,
+            spentNodeKeys: pruneSpent
+              ? pruneSpentNodeKeys(spentNodeKeys, prunedTimelines, windowFromMs, nextHtfCarry)
+              : Array.from(new Set(spentNodeKeys)),
           }
         : undefined;
 
@@ -609,6 +769,18 @@ export async function runChunkedBacktest(params: {
         savedTradesCount,
       });
 
+      const saveT0 = performance.now();
+      const pendingChunkTel = {
+        chunkIdx: chunk.chunkIdx,
+        steps: res.stats.steps,
+        walkWallMs: +(chunkTel?.walkWallMs ?? 0).toFixed(1),
+        workerSkewRatio: chunkTel?.workerSkewRatio ?? 1,
+        ...(chunkTel?.segmentCache ? { segmentCache: chunkTel.segmentCache } : {}),
+        ...(chunkTel?.warmupWalkMs === undefined ? {} : { warmupWalkMs: chunkTel.warmupWalkMs }),
+        tradeSimMs: +(chunkTel?.tradeSimMs ?? 0).toFixed(1),
+        candleLoadMs: +chunkCandleLoadMs.toFixed(1),
+        dbSaveMs: 0,
+      };
       const saved = await api.saveRunChunk(runId, {
         chunkIdx: chunk.chunkIdx,
         fromMs: chunk.fromMs,
@@ -626,15 +798,41 @@ export async function runChunkedBacktest(params: {
             elapsedMs: totalElapsedMs,
             boundaryOpenTrades: totalBoundaryOpen,
             boundaryStillOpenTrades: totalBoundaryStillOpen,
+            telemetry: {
+              walkWallMs: +totalWalkWallMs.toFixed(1),
+              mergeMs: +totalMergeMs.toFixed(1),
+              tradeSimMs: +totalTradeSimMs.toFixed(1),
+              openExtendMs: +totalOpenExtendMs.toFixed(1),
+              candleLoadMs: +totalCandleLoadMs.toFixed(1),
+              htfSeedMs: +totalHtfSeedMs.toFixed(1),
+              dbSaveMs: +totalDbSaveMs.toFixed(1),
+              barsPerSec: Math.round((totalSteps / Math.max(1, totalElapsedMs)) * 1000),
+              peakHeapMb: chunkTel?.peakHeapMb ?? null,
+              chunksTelemetry: [...chunksTelemetry, pendingChunkTel],
+            },
           },
         },
       });
+      const chunkDbSaveMs = Math.max(0, performance.now() - saveT0);
+      totalDbSaveMs += chunkDbSaveMs;
+      pendingChunkTel.dbSaveMs = +chunkDbSaveMs.toFixed(1);
+      chunksTelemetry.push(pendingChunkTel);
 
       htfCarry = nextHtfCarry;
       nodeCarry = nextNodeCarry;
       chunksDone = saved.chunksDone;
       completedUntilMs = saved.completedUntilMs;
       savedTradesCount = saved.tradesCount;
+
+      // Recycle idle worker isolates only when RSS crosses threshold or on relaxed 24-chunk cadence in Node.
+      if (idleWorkers.length > 0 && shouldRecycleWorkerPool(i + 1) && i < remainingSlices.length - 1) {
+        for (const w of idleWorkers) {
+          try {
+            w.terminate();
+          } catch {}
+        }
+        idleWorkers.length = 0;
+      }
 
       if (signal.aborted) return await handleAbort();
 
@@ -663,6 +861,18 @@ export async function runChunkedBacktest(params: {
           elapsedMs: totalElapsedMs,
           boundaryOpenTrades: totalBoundaryOpen,
           boundaryStillOpenTrades: totalBoundaryStillOpen,
+          telemetry: {
+            walkWallMs: +totalWalkWallMs.toFixed(1),
+            mergeMs: +totalMergeMs.toFixed(1),
+            tradeSimMs: +totalTradeSimMs.toFixed(1),
+            openExtendMs: +totalOpenExtendMs.toFixed(1),
+            candleLoadMs: +totalCandleLoadMs.toFixed(1),
+            htfSeedMs: +totalHtfSeedMs.toFixed(1),
+            dbSaveMs: +totalDbSaveMs.toFixed(1),
+            barsPerSec: Math.round((totalSteps / Math.max(1, totalElapsedMs)) * 1000),
+            peakHeapMb: null,
+            chunksTelemetry,
+          },
         },
       },
     });

@@ -1,4 +1,4 @@
-﻿# optimizer â€” Ø¨Ø±Ø±Ø³ÛŒ Ù‡ÙˆØ´Ù…Ù†Ø¯ / Ø¨Ù‡ÛŒÙ†Ù‡â€ŒØ³Ø§Ø²
+# optimizer â€” Ø¨Ø±Ø±Ø³ÛŒ Ù‡ÙˆØ´Ù…Ù†Ø¯ / Ø¨Ù‡ÛŒÙ†Ù‡â€ŒØ³Ø§Ø²
 
 - Meaning: The optimizer ("smart review") searches combinations of timeframes, sessions, stop-loss mode, exit model (the 9 scale-out models in `EXIT_STRATEGY_MODELS`), and zone sets (`sideIdx = 0 / 'ALL'` combined BUY+SELL only; per-direction BUY/SELL splits were removed) over the raw setups and returns ranked `OptimizerProfile` rows (net profit, win rate, drawdown, weekly stats, risk class, selected zone keys). `extractTopStrategies` returns one ranked list; `extractStrategyCategories` returns four lists (low, medium, high risk and top profit).
 - Detect: `optimizer_?profile|top_?strateg|strategy_?categor|analyze_?backtest_?run`
@@ -24,3 +24,5 @@
 ## Inconsistencies
 
 - Both `FlagProDashboardApp` startup auto-apply and `BacktestAnalyzerView` now use `extractStrategyCategories` with `analyzerMaxEqDdCapPct` and `pickDefaultCategory`; note `analyzerMaxEqDdCapPct` itself is component state rather than persisted in `flagpro_analyzer_rules_v1`.
+| `frontend/src/flagpro/dashboard/runAnalyticsApi.ts` | carry | `fetchRunAnalyzerOptimize`, `StrategyCategories` | Transports server-computed optimizer strategy categories to the dashboard. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | use | `computeRunAnalyzer`, `computeRunAnalyzerOptimize`, `analyzeBacktestRun`, `extractStrategyCategories`, `StrategyCategories` | Runs analyzer reports and 70/30 optimizer categories strictly on allowed pool on the Node sidecar. |

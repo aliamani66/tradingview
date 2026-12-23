@@ -538,6 +538,36 @@ export const FlagProSidebarPanel: React.FC = () => {
             </span>
           </div>
         </div>
+
+        {/* Quick Display Toggles for RTP & ENG overlays (instant canvas repaint, zero recompute) */}
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            aria-pressed={settings.showRtpLines !== false}
+            onClick={() => updateSettings({ showRtpLines: settings.showRtpLines === false })}
+            className={`px-2 py-0.5 rounded border text-[9.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+              settings.showRtpLines !== false
+                ? 'bg-[#3b82f6]/20 border-[#3b82f6]/70 text-[#93c5fd]'
+                : 'bg-[#1e222d] border-[#2a2e39] text-[#787b86] hover:text-white'
+            }`}
+          >
+            {settings.showRtpLines !== false ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+            <span>نمایش RTP</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={settings.showEngulfLabels !== false}
+            onClick={() => updateSettings({ showEngulfLabels: settings.showEngulfLabels === false })}
+            className={`px-2 py-0.5 rounded border text-[9.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+              settings.showEngulfLabels !== false
+                ? 'bg-[#f59e0b]/20 border-[#f59e0b]/70 text-[#fcd34d]'
+                : 'bg-[#1e222d] border-[#2a2e39] text-[#787b86] hover:text-white'
+            }`}
+          >
+            {settings.showEngulfLabels !== false ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+            <span>نمایش ENG</span>
+          </button>
+        </div>
       </div>
 
       {/* Dedicated Live Trades Panel (Opened from Top Button) */}
@@ -1935,6 +1965,66 @@ export const FlagProSidebarPanel: React.FC = () => {
                   className="w-3.5 h-3.5 accent-[#e040fb]"
                 />
               </label>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settings.enableRTP !== false}
+                      onChange={(e) => updateSettings({ enableRTP: e.target.checked })}
+                      className="w-3.5 h-3.5 accent-[#3b82f6]"
+                    />
+                    <span>تشخیص و رسم RTP (M5 به بالا)</span>
+                  </label>
+                  <div className="flex items-center gap-1 text-[10px] text-slate-300">
+                    <span>حداقل٪:</span>
+                    <input
+                      type="number"
+                      min={50}
+                      max={98}
+                      value={settings.rtpMinRetracePct ?? 80}
+                      onChange={(e) =>
+                        updateSettings({
+                          rtpMinRetracePct: Math.min(98, Math.max(50, Number(e.target.value) || 80)),
+                        })
+                      }
+                      dir="ltr"
+                      className="w-12 px-1 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-center text-white outline-none"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-center justify-between pr-5 text-[10px] text-[#9598a1] cursor-pointer">
+                  <span>نمایش خطوط RTP روی چارت</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.showRtpLines !== false}
+                    onChange={(e) => updateSettings({ showRtpLines: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[#3b82f6]"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-1">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>تشخیص و نمایش ENG (Engulf)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.enableEngulf !== false}
+                    onChange={(e) => updateSettings({ enableEngulf: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[#f59e0b]"
+                  />
+                </label>
+                <label className="flex items-center justify-between pr-5 text-[10px] text-[#9598a1] cursor-pointer">
+                  <span>نمایش برچسب‌های ENG روی چارت</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.showEngulfLabels !== false}
+                    onChange={(e) => updateSettings({ showEngulfLabels: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[#f59e0b]"
+                  />
+                </label>
+              </div>
 
               <div className="flex items-center justify-between">
                 <label className="flex items-center gap-1.5 cursor-pointer">

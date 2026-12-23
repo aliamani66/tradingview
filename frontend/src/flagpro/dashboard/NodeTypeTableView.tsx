@@ -9,6 +9,7 @@ import {
   buildTimeframeSummary,
   NodeGroupingMode,
   NodeTypeRow,
+  TimeframeSummaryRow,
   TypeSplitStats,
 } from './nodeTypeTable';
 import { RISK_CLASS_LABELS_FA, RiskThresholds } from './riskClasses';
@@ -25,6 +26,13 @@ export interface NodeTypeTableViewProps {
   /** The dashboard money config (`moneyCfg`): the zone drawdown is simulated with it. */
   moneyCfg: DashboardMoneyConfig;
   riskThresholds: RiskThresholds;
+  /** Optional server-mode overrides for remote stored runs (`N-44`). */
+  tfSummaryOverride?: TimeframeSummaryRow[];
+  groupingOverride?: NodeGroupingMode;
+  onGroupingChange?: (g: NodeGroupingMode) => void;
+  tfFilterOverride?: string;
+  onTfFilterChange?: (tf: string) => void;
+  showGroupingControls?: boolean;
 }
 
 type SortKey =
@@ -131,21 +139,38 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
   slMode = 'atr_buffer',
   moneyCfg,
   riskThresholds,
+  tfSummaryOverride,
+  groupingOverride,
+  onGroupingChange,
+  tfFilterOverride,
+  onTfFilterChange,
+  showGroupingControls,
 }) => {
-  const [grouping, setGrouping] = useState<NodeGroupingMode>('tf_role_family');
-  const [tfFilter, setTfFilter] = useState<string>('ALL');
+  const [localGrouping, setLocalGrouping] = useState<NodeGroupingMode>('tf_role_family');
+  const [localTfFilter, setLocalTfFilter] = useState<string>('ALL');
+  const grouping = groupingOverride ?? localGrouping;
+  const tfFilter = tfFilterOverride ?? localTfFilter;
+  const setGrouping = (next: NodeGroupingMode) => {
+    setLocalGrouping(next);
+    onGroupingChange?.(next);
+  };
+  const setTfFilter = (nextOrFn: string | ((cur: string) => string)) => {
+    const next = typeof nextOrFn === 'function' ? nextOrFn(tfFilter) : nextOrFn;
+    setLocalTfFilter(next);
+    onTfFilterChange?.(next);
+  };
   const [onlySufficient, setOnlySufficient] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortKey, setSortKey] = useState<SortKey>('total');
   const [sortDesc, setSortDesc] = useState<boolean>(true);
 
-  const tfSummary = useMemo(
-    () => (trades && trades.length > 0 ? buildTimeframeSummary(trades) : []),
-    [trades]
-  );
+  const tfSummary = useMemo(() => {
+    if (tfSummaryOverride) return tfSummaryOverride;
+    return trades && trades.length > 0 ? buildTimeframeSummary(trades) : [];
+  }, [trades, tfSummaryOverride]);
 
   const baseRows = useMemo(() => {
-    if (!trades) return rows;
+    if (tfSummaryOverride !== undefined || !trades || trades.length === 0) return rows;
     return buildNodeTypeTable(trades, {
       minSample,
       splitAtMs,
@@ -156,7 +181,7 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
       riskThresholds,
       evaluatedTrades: trades,
     });
-  }, [trades, rows, minSample, splitAtMs, grouping, tfFilter, slMode, moneyCfg, riskThresholds]);
+  }, [trades, rows, minSample, splitAtMs, grouping, tfFilter, slMode, moneyCfg, riskThresholds, tfSummaryOverride]);
 
   const displayedRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -274,8 +299,32 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-            {trades && (
+            {(showGroupingControls || Boolean(trades)) && (
               <div className="fp-pill-group">
+                <button
+                  type="button"
+                  onClick={() => setGrouping('pure_genus')}
+                  data-active={grouping === 'pure_genus'}
+                  className="fp-pill-btn"
+                >
+                  جنس خالص گره (بدون تایم‌فریم و اسکیل)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGrouping('scale_genus')}
+                  data-active={grouping === 'scale_genus'}
+                  className="fp-pill-btn"
+                >
+                  جنس فراکتال گره (با حفظ اسکیل)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGrouping('exact')}
+                  data-active={grouping === 'exact'}
+                  className="fp-pill-btn"
+                >
+                  با تایم‌فریم کامل
+                </button>
                 <button
                   type="button"
                   onClick={() => setGrouping('tf_role_family')}
@@ -291,14 +340,6 @@ export const NodeTypeTableView: React.FC<NodeTypeTableViewProps> = ({
                   className="fp-pill-btn"
                 >
                   خانواده نقش (خلاصه)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGrouping('exact')}
-                  data-active={grouping === 'exact'}
-                  className="fp-pill-btn"
-                >
-                  جزئیات کامل
                 </button>
               </div>
             )}

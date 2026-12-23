@@ -1,3 +1,4 @@
+import { LockboxBanner } from './LockboxBanner';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
@@ -5,19 +6,19 @@ import {
   ChevronUp,
   Eye,
   Loader2,
-  Lock,
   Play,
   Search,
   Settings2,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Unlock,
 } from 'lucide-react';
 import { ValidationHelpModal, ValidationHelpTopicId, ValidationInfoTrigger } from './ValidationHelpModal';
 import { NodeInspectorModal } from './NodeInspectorModal';
 import { DashboardLoadingOverlay, useDashboardBusy } from './DashboardLoadingOverlay';
 import { runValidationCheckupTask, ValidationTaskCancelledError } from './validationWorkerClient';
+import { runAnalyticsApi, type RunOverviewParams } from './runAnalyticsApi';
+import type { CheckupOutput } from './validation.worker';
 import { ExitStrategyModel, SimulatedTradeSetup, StopLossMode, ZoneFilterRule } from '../types';
 import { EXIT_STRATEGY_MODELS } from '../engine/exitModelEvaluator';
 import { NodeGroupingMode } from './nodeTypeTable';
@@ -187,6 +188,8 @@ export interface DashboardValidationTabProps {
   basketModifiedAfterReveal?: boolean;
   lockboxReport?: LockboxUiReport | null;
   onRevealLockbox?: () => void;
+  remoteRunId?: string | null;
+  remoteCommonParams?: RunOverviewParams | null;
 }
 
 /** Cached 4-pillar checkup result persisted in parent across dashboard tab navigation. */
@@ -256,9 +259,11 @@ export function resolveRunButtonState(
 const TF_OPTIONS = ['M1', 'M5', 'M15', 'H1', 'H4'] as const;
 const MAX_DD_PRESETS = [5, 8, 10, 20] as const;
 const GROUPING_LABELS: Record<NodeGroupingMode, string> = {
-  exact: 'دقیق (کلید کامل)',
-  role_family: 'خانواده نقش',
+  pure_genus: 'جنس خالص گره (بدون تایم‌فریم و اسکیل)',
+  scale_genus: 'جنس فراکتال گره (با حفظ اسکیل)',
+  exact: 'با تایم‌فریم کامل',
   tf_role_family: 'تایم‌فریم + خانواده نقش',
+  role_family: 'خانواده نقش',
 };
 const SL_MODE_LABELS: Record<StopLossMode, string> = {
   fixed_pips: 'پیپ ثابت',
@@ -367,6 +372,8 @@ export const DashboardValidationTab: React.FC<DashboardValidationTabProps> = ({
   basketModifiedAfterReveal = false,
   lockboxReport = null,
   onRevealLockbox,
+  remoteRunId = null,
+  remoteCommonParams = null,
 }) => {
   const autoDefaultConfig = useMemo(
     () => buildAutoValidationConfig({ minTimeMs, maxTimeMs, poolCount: pool.length, level: 'balanced' }),
@@ -488,7 +495,7 @@ export const DashboardValidationTab: React.FC<DashboardValidationTabProps> = ({
   };
 
   const handleRunCheckup = () => {
-    if (!minTimeMs || !maxTimeMs || pool.length === 0 || isRunning) return;
+    if (!minTimeMs || !maxTimeMs || (!remoteRunId && pool.length === 0) || isRunning) return;
     const runConfig = config;
     const target = evalTarget;
     const ddCap = runConfig.maxAllowedDdPct ?? 10;
@@ -517,29 +524,54 @@ export const DashboardValidationTab: React.FC<DashboardValidationTabProps> = ({
           moneyCfg,
           excludeH4Plus,
         });
-        const out = await runValidationCheckupTask(
-          {
-            pool,
-            minTimeMs,
-            maxTimeMs,
-            market,
-            moneyCfg,
-            config: runConfig,
-            excludeH4Plus,
-            riskThresholds,
-            evalTarget: target,
-            basketRules,
-            maxAllowedDdPct: ddCap,
-          },
-          {
-            registerCancel: (fn) => {
-              cancelWorker = fn;
-            },
-            onProgress: (pct, detailFa) => {
-              busy.updateBusy(taskId, { pct, detailFa });
-            },
-          }
-        );
+        const out =
+          remoteRunId && remoteCommonParams
+            ? await runAnalyticsApi.runAndPollResearchJob<CheckupOutput>(
+                remoteRunId,
+                {
+                  kind: 'validation_checkup',
+                  commonParams: { ...remoteCommonParams, moneyCfg, excludeH4Plus },
+                  validation: {
+                    market,
+                    config: runConfig,
+                    riskThresholds,
+                    evalTarget: target,
+                    basketRules,
+                    maxAllowedDdPct: ddCap,
+                  },
+                },
+                {
+                  registerCancel: (fn) => {
+                    cancelWorker = fn;
+                  },
+                  onProgress: (pct, detailFa) => {
+                    busy.updateBusy(taskId, { pct, detailFa });
+                  },
+                }
+              )
+            : await runValidationCheckupTask(
+                {
+                  pool,
+                  minTimeMs,
+                  maxTimeMs,
+                  market,
+                  moneyCfg,
+                  config: runConfig,
+                  excludeH4Plus,
+                  riskThresholds,
+                  evalTarget: target,
+                  basketRules,
+                  maxAllowedDdPct: ddCap,
+                },
+                {
+                  registerCancel: (fn) => {
+                    cancelWorker = fn;
+                  },
+                  onProgress: (pct, detailFa) => {
+                    busy.updateBusy(taskId, { pct, detailFa });
+                  },
+                }
+              );
 
         setWf(out.wf);
         setCpcv(out.cpcv);
@@ -556,7 +588,10 @@ export const DashboardValidationTab: React.FC<DashboardValidationTabProps> = ({
           executedSig: sig,
         });
       } catch (err) {
-        if (!(err instanceof ValidationTaskCancelledError)) {
+        const cancelled =
+          err instanceof ValidationTaskCancelledError ||
+          (err instanceof Error && err.message === 'JOB_CANCELLED');
+        if (!cancelled) {
           throw err;
         }
       } finally {
@@ -690,113 +725,16 @@ export const DashboardValidationTab: React.FC<DashboardValidationTabProps> = ({
       <ValidationHelpModal openTopic={helpTopic} onClose={() => setHelpTopic(null)} />
 
       {lockboxEnabled && activeRunSpanInfo && (
-        <div
-          data-testid="validation-lockbox-banner"
-          className="fp-card p-3 space-y-2.5 border border-amber-500/40"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2 text-[12px]">
-              <Lock className="w-4 h-4 fp-warn shrink-0" />
-              <span className="font-bold fp-warn">
-                🔒 ۲۰٪ پایانی بک‌تست قفل و از این تب مخفی است (ارزیابی فعلی فقط روی ۸۰٪ اول)
-              </span>
-              <span className="text-[11px] fp-muted fp-num">
-                ۸۰٪: {new Date(activeRunSpanInfo.minTimeMs).toISOString().slice(0, 10)} →{' '}
-                {new Date(Math.max(activeRunSpanInfo.minTimeMs, activeRunSpanInfo.cutoffMs - 1)).toISOString().slice(0, 10)}{' '}
-                ({activeRunSpanInfo.devCount}) · ۲۰٪ قفل:{' '}
-                {new Date(activeRunSpanInfo.cutoffMs).toISOString().slice(0, 10)} →{' '}
-                {new Date(activeRunSpanInfo.maxTimeMs).toISOString().slice(0, 10)}{' '}
-                ({activeRunSpanInfo.vaultCount}) · حذف مرزی: {activeRunSpanInfo.purgedCount}
-              </span>
-            </div>
-            {!lockboxRevealed && (
-              <button
-                type="button"
-                disabled={basketRules.length === 0}
-                title={
-                  basketRules.length === 0
-                    ? 'ابتدا حداقل یک قانون به سبد انتخاب اضافه کنید'
-                    : 'اجرای تست نهایی سبد فعلی روی ۲۰٪ پایانی دیده‌نشده'
-                }
-                onClick={() => onRevealLockbox?.()}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11.5px] font-bold ${
-                  basketRules.length === 0
-                    ? 'fp-well fp-soft cursor-not-allowed opacity-55'
-                    : 'fp-btn-profit cursor-pointer shadow-sm'
-                }`}
-              >
-                <Unlock className="w-3.5 h-3.5" />
-                <span>🔓 باز کردن و تست نهایی سبد فعلی روی ۲۰٪ قفل‌شده</span>
-              </button>
-            )}
-          </div>
-
-          {lockboxRevealed && (
-            <div className="space-y-2">
-              {basketModifiedAfterReveal && (
-                <div className="fp-callout-warn rounded-lg px-3 py-1.5 text-[11.5px] fp-warn font-bold">
-                  ⚠️ سبد پس از دیدن صندوق ۲۰٪ تغییر داده شده است — تغییر سبد بعد از دیدن نتیجهٔ نهایی دوباره سوگیری ایجاد می‌کند.
-                </div>
-              )}
-              {lockboxReport && (
-                <div className="fp-well rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-3 text-[11.5px]">
-                  <div className="flex flex-wrap items-center gap-4">
-                    <span>
-                      نتیجهٔ ۲۰٪ قفل‌شده:{' '}
-                      <b className="fp-num fp-text">{lockboxReport.evaluatedCount}</b> معامله{' '}
-                      <span className="fp-muted fp-num">
-                        ({lockboxReport.winsCount} برد / {lockboxReport.lossesCount} باخت)
-                      </span>
-                    </span>
-                    <span>
-                      درصد برد: <b className="fp-num fp-text">{lockboxReport.wrPctText}</b>
-                    </span>
-                    <span>
-                      PF: <b dir="ltr" className="fp-num fp-accent">{lockboxReport.pfText}</b>
-                    </span>
-                    <span>
-                      سود خالص:{' '}
-                      <b dir="ltr" className={`fp-num ${lockboxReport.isPositive ? 'fp-profit' : 'fp-loss'}`}>
-                        {lockboxReport.netDollarsText}
-                      </b>
-                    </span>
-                    <span>
-                      بیشینه افت شناور: <b className="fp-num fp-warn">{lockboxReport.maxDropPctText}</b>
-                    </span>
-                    {lockboxReport.monthlyBars.length > 0 && (
-                      <div className="flex items-center gap-1">
-                        {lockboxReport.monthlyBars.map((bar, idx) => (
-                          <span
-                            key={idx}
-                            title={`${bar.ym}: ${bar.dollarsText} (${bar.count})`}
-                            className={`inline-block w-2 h-3 rounded-sm ${
-                              bar.state === 'idle'
-                                ? 'bg-slate-700/50'
-                                : bar.state === 'pos'
-                                ? 'bg-emerald-500'
-                                : 'bg-rose-500'
-                            }`}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  {onPreviewTradesOnChart && (
-                    <button
-                      type="button"
-                      disabled={lockboxReport.matchedIds.length === 0}
-                      onClick={() => onPreviewTradesOnChart(lockboxReport.matchedIds, 'صندوق نهایی ۲۰٪')}
-                      className="fp-btn-secondary px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer border inline-flex items-center gap-1 disabled:opacity-50"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>👁️ دیدن معاملات ۲۰٪ روی چارت</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        <LockboxBanner
+          testId="validation-lockbox-banner"
+          activeRunSpanInfo={activeRunSpanInfo}
+          basketRuleCount={basketRules.length}
+          lockboxRevealed={lockboxRevealed}
+          basketModifiedAfterReveal={basketModifiedAfterReveal}
+          lockboxReport={lockboxReport}
+          onRevealLockbox={onRevealLockbox}
+          onPreviewTradesOnChart={onPreviewTradesOnChart}
+        />
       )}
 
       {/* 1. نوار فرمان یک‌خطی بالا */}
@@ -856,7 +794,7 @@ export const DashboardValidationTab: React.FC<DashboardValidationTabProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={isRunning || pool.length === 0 || !minTimeMs || !maxTimeMs}
+              disabled={isRunning || (!remoteRunId && pool.length === 0) || !minTimeMs || !maxTimeMs}
               onClick={handleRunCheckup}
               className={`${runButtonState === 'dirty' ? 'fp-btn-dirty' : 'fp-btn-primary'} px-4 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5`}
             >

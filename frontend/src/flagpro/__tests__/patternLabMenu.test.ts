@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { DashboardSidebar } from '../dashboard/DashboardSidebar';
+import { initialDashboardTab } from '../dashboard/FlagProDashboardApp';
 import { DashboardPatternLabTab } from '../dashboard/DashboardPatternLabTab';
 import { mapRunSummary } from '../backtest/backtestApi';
 import type { DashboardTabId } from '../dashboard/dashboardTypes';
@@ -68,7 +69,12 @@ describe('PL-01: independent pattern_lab menu and protected legacy tabs', () => 
 
   it('keeps analyzer default and wires pattern_lab in FlagProDashboardApp without altering legacy routes', () => {
     const appSrc = rawDashboardSources['../dashboard/FlagProDashboardApp.tsx'] ?? '';
-    expect(appSrc).toContain("useState<DashboardTabId>('analyzer')");
+    expect(initialDashboardTab('')).toBe('analyzer');
+    expect(initialDashboardTab('?tab=unknown')).toBe('analyzer');
+    for (const tab of ['validation','truth_scan','pattern_lab']) {
+      expect(initialDashboardTab('?tab='+tab)).toBe(tab);
+    }
+    expect(appSrc).toContain('initialDashboardTab(window.location.search)');
     expect(appSrc).toContain("activeTab === 'validation'");
     expect(appSrc).toContain("activeTab === 'truth_scan'");
     expect(appSrc).toContain("activeTab === 'pattern_lab'");

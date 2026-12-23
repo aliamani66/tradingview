@@ -2,6 +2,7 @@ import {
   BoxNodePassport,
   EvolutionChainStep,
   FLAGPRO_TF_SECONDS,
+  TF_TOP_DOWN_ORDER,
   FlagBoxItem,
   FlagProSettings,
   FractalParentNode,
@@ -10,7 +11,13 @@ import {
   MtfAlignmentStatus,
   PatternLineageV1,
 } from '../types';
-import { buildNodeIdentity, formatNodeName, resolveTradeDirection } from './nodeIdentity';
+import {
+  buildNodeIdentity,
+  formatNodeName,
+  IdentityTemplateCache,
+  resolveCachedNodeIdentity,
+  resolveTradeDirection,
+} from './nodeIdentity';
 
 function fmtTimeShort(tsMs: number): string {
   if (!tsMs || tsMs <= 0) return '--:--';
@@ -54,8 +61,9 @@ export function refreshBoxIdentitiesWithSwapGen(params: {
   allComputedBoxes: FlagBoxItem[];
   settings: FlagProSettings;
   primaryPool?: FlagBoxItem[];
+  identityCache?: IdentityTemplateCache;
 }): void {
-  const { activeBoxes, allComputedBoxes, settings, primaryPool } = params;
+  const { activeBoxes, allComputedBoxes, settings, primaryPool, identityCache } = params;
   if (activeBoxes.length === 0) return;
 
   let boxById: Map<string, FlagBoxItem> | null = null;
@@ -87,7 +95,7 @@ export function refreshBoxIdentitiesWithSwapGen(params: {
 
   for (let i = 0; i < activeBoxes.length; i++) {
     const box = activeBoxes[i];
-    if (box.rsTags.includes('FTR')) continue;
+    if (box.rsTags.length > 0 && box.rsTags.includes('FTR')) continue;
     let count = 0;
     let rootIsSwap = false;
     let curBox: FlagBoxItem = box;
@@ -123,16 +131,23 @@ export function refreshBoxIdentitiesWithSwapGen(params: {
       void v0;
     }
     const gen = count + (count > 0 && rootIsSwap ? 1 : 0);
-    const identity = buildNodeIdentity(box, settings, gen);
-    box.identity = identity;
-    box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
-    box.displayLabel =
-      settings.showOriginSourceTag && settings.labelFormat !== 'full_chain'
-        ? box.nodeTypeKey
-        : formatNodeName(identity, {
-            showRefTf: settings.showOriginSourceTag,
-            separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
-          });
+    if (identityCache) {
+      const tpl = resolveCachedNodeIdentity(box, settings, gen, identityCache);
+      box.identity = tpl.identity;
+      box.nodeTypeKey = tpl.nodeTypeKey;
+      box.displayLabel = tpl.displayLabel;
+    } else {
+      const identity = buildNodeIdentity(box, settings, gen);
+      box.identity = identity;
+      box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
+      box.displayLabel =
+        settings.showOriginSourceTag && settings.labelFormat !== 'full_chain'
+          ? box.nodeTypeKey
+          : formatNodeName(identity, {
+              showRefTf: settings.showOriginSourceTag,
+              separator: settings.labelFormat === 'full_chain' ? ' > ' : '/',
+            });
+    }
   }
 }
 
@@ -153,20 +168,55 @@ export function buildBoxPassportsAndChains(params: {
   if (activeBoxes.length === 0) return;
 
   const boxById = new Map<string, FlagBoxItem>();
+  const parentsByTf = new Map<FlagBoxItem['tf'], FlagBoxItem[]>();
   for (const b of allComputedBoxes) {
     boxById.set(b.id, b);
+    const bucket = parentsByTf.get(b.tf);
+    if (bucket) bucket.push(b);
+    else parentsByTf.set(b.tf, [b]);
   }
   for (const b of activeBoxes) {
     boxById.set(b.id, b);
   }
 
+  const swapChildrenByParentId = new Map<string, FlagBoxItem[]>();
+  const registerSwapChild = (parentId: string, child: FlagBoxItem) => {
+    const list = swapChildrenByParentId.get(parentId);
+    if (list) {
+      if (!list.includes(child)) list.push(child);
+    } else {
+      swapChildrenByParentId.set(parentId, [child]);
+    }
+  };
+  for (const b of boxById.values()) {
+    if (!b.isSwap) continue;
+    const hasMulti = b.swapParentBoxIds && b.swapParentBoxIds.length > 0;
+    if (!b.swapParentBoxId && !hasMulti) continue;
+    if (decisionTimeMs !== undefined) {
+      const knownTs = b.swapBreakTimeMs || b.confirmationTimeMs || b.formationTimeMs;
+      if (!knownTs || knownTs > decisionTimeMs) continue;
+    }
+    if (b.swapParentBoxId) registerSwapChild(b.swapParentBoxId, b);
+    if (hasMulti) {
+      for (let p = 0; p < b.swapParentBoxIds!.length; p++) {
+        const pid = b.swapParentBoxIds![p];
+        if (pid) registerSwapChild(pid, b);
+      }
+    }
+  }
+  for (const kids of swapChildrenByParentId.values()) {
+    if (kids.length > 1) {
+      kids.sort((a, b) => a.formationTimeMs - b.formationTimeMs || a.t1Ms - b.t1Ms);
+    }
+  }
+
   // Helper to resolve Swap Generation recursively (`Swap1[...]`, `Swap2[...]`, `Swap3[...]`...)
   const resolveSwapLineage = (
     box: FlagBoxItem
-  ): { gen: number; chainNodes: string[] } => {
+  ): { gen: number; chainNodes: string[]; ancestorIds: string[]; rootAncestor?: FlagBoxItem } => {
     const ancestors = resolveSwapAncestors(box, boxById);
     if (ancestors.length === 0) {
-      return { gen: 0, chainNodes: [] };
+      return { gen: 0, chainNodes: [], ancestorIds: [] };
     }
 
     const rootBonus = ancestors[0].isSwap ? 1 : 0;
@@ -178,7 +228,55 @@ export function buildBoxPassportsAndChains(params: {
     );
     const myGen = ancestors.length + rootBonus;
     nodes.push(formatAtGen(box, myGen));
-    return { gen: myGen, chainNodes: nodes };
+    return {
+      gen: myGen,
+      chainNodes: nodes,
+      ancestorIds: ancestors.map((a) => a.id),
+      rootAncestor: ancestors[0],
+    };
+  };
+
+  // Helper to resolve all distinct Swap ancestor paths when any node in the chain has multiple co-broken parents.
+  const resolveAllSwapAncestorPaths = (box: FlagBoxItem): FlagBoxItem[][] => {
+    const MAX_BRANCHES = 6;
+    const MAX_DEPTH = 8;
+    const results: FlagBoxItem[][] = [];
+
+    const walk = (curr: FlagBoxItem, pathRev: FlagBoxItem[], visited: Set<string>, depth: number) => {
+      if (results.length >= MAX_BRANCHES) return;
+      const parentIds: string[] = [];
+      if (curr.swapParentBoxId) parentIds.push(curr.swapParentBoxId);
+      if (curr.swapParentBoxIds && curr.swapParentBoxIds.length > 0) {
+        for (let i = 0; i < curr.swapParentBoxIds.length; i++) {
+          const pid = curr.swapParentBoxIds[i];
+          if (pid && !parentIds.includes(pid)) parentIds.push(pid);
+        }
+      }
+      const nextParents: FlagBoxItem[] = [];
+      if (depth < MAX_DEPTH) {
+        for (let i = 0; i < parentIds.length; i++) {
+          const pid = parentIds[i];
+          if (visited.has(pid)) continue;
+          const pBox = boxById.get(pid);
+          if (pBox) nextParents.push(pBox);
+        }
+      }
+      if (nextParents.length === 0) {
+        results.push([...pathRev].reverse());
+        return;
+      }
+      for (let i = 0; i < nextParents.length && results.length < MAX_BRANCHES; i++) {
+        const pBox = nextParents[i];
+        const nextVisited = new Set(visited);
+        nextVisited.add(pBox.id);
+        pathRev.push(pBox);
+        walk(pBox, pathRev, nextVisited, depth + 1);
+        pathRev.pop();
+      }
+    };
+
+    walk(box, [box], new Set([box.id]), 0);
+    return results;
   };
 
   for (const box of activeBoxes) {
@@ -258,6 +356,39 @@ export function buildBoxPassportsAndChains(params: {
         role: 'Mouth',
         timestampMs: link.breakTimeMs,
         noteFa: mouthDescriptionFa(link.edge, link.parentTfTag),
+      });
+    }
+
+    if (box.reactedToMouthParentTfTag) {
+      evoSteps.push({
+        role: 'MouthRx',
+        timestampMs: box.formationTimeMs,
+        noteFa: `حاصل از واکنش به دهانهٔ گره ${box.reactedToMouthParentTfTag}`,
+      });
+    }
+
+    if (settings.enableRTP !== false && box.rtpLink) {
+      evoSteps.push({
+        role: box.rtpLink.pivotTf === box.tf ? 'RTP' : `RTP(${box.rtpLink.pivotTfTag})`,
+        timestampMs: box.rtpLink.returnTimeMs,
+        noteFa: `بازگشت ${Math.round(box.rtpLink.retracePct)}% به پیوت مرجع ${box.rtpLink.pivotTfTag} (RTP)`,
+      });
+    }
+
+    if (settings.enableEngulf !== false && box.createdFromEngulf) {
+      const ev = box.createdFromEngulf;
+      evoSteps.push({
+        role: `${ev.isPureEngulf ? 'PureENG' : 'ENG'}(${ev.engulfedTfTag})`,
+        timestampMs: ev.wickTimeMs,
+        noteFa: `${ev.isPureEngulf ? 'انگالف خالص روی فضا (Pure ENG)' : 'انگالف (ENG)'} روی گره ${ev.engulfedTfTag}`,
+      });
+    }
+
+    if (settings.enableEngulf !== false && box.engulfedByEvent) {
+      evoSteps.push({
+        role: 'ENG (مصرف کامل سفارش‌ها)',
+        timestampMs: box.engulfedByEvent.wickTimeMs,
+        noteFa: 'سفارش‌های این گره با شدو انگالف و کاملاً مصرف شد (Consumed)',
       });
     }
 
@@ -360,29 +491,82 @@ export function buildBoxPassportsAndChains(params: {
     }
 
     const causalChainText = causalNodes.join(' ➔ ');
+    // Isolated chart chain ("نمایش زنجیره") includes full bidirectional Swap lineage (`Root ➔ Swap1 ➔ Swap2 ...`)
+    const causalChainBoxIds: string[] = [];
+    const pushChainBoxId = (id: string | undefined) => {
+      if (id && !causalChainBoxIds.includes(id)) causalChainBoxIds.push(id);
+    };
+    for (const ancId of swapInfo.ancestorIds) pushChainBoxId(ancId);
+    pushChainBoxId(box.id);
+    const descIds: string[] = [];
+    const descQueue: string[] = [box.id];
+    const seenDesc = new Set<string>([box.id]);
+    while (descQueue.length > 0 && causalChainBoxIds.length < 16) {
+      const curId = descQueue.shift()!;
+      const kids = swapChildrenByParentId.get(curId);
+      if (!kids) continue;
+      for (let k = 0; k < kids.length && causalChainBoxIds.length < 16; k++) {
+        const child = kids[k];
+        if (!causalChainBoxIds.includes(child.id)) {
+          causalChainBoxIds.push(child.id);
+        }
+        if (!seenDesc.has(child.id)) {
+          seenDesc.add(child.id);
+          descIds.push(child.id);
+          descQueue.push(child.id);
+        }
+      }
+    }
+
+    let swapChainBranches: BoxNodePassport['swapChainBranches'];
+    if (box.isSwap) {
+      const paths = resolveAllSwapAncestorPaths(box);
+      if (paths.length > 1) {
+        const seenKey = new Set<string>();
+        const branches: Array<{ text: string; boxIds: string[] }> = [];
+        const fmtBranchNode = (item: FlagBoxItem, g: number) =>
+          formatNodeName(buildNodeIdentity(item, settings, g), { showRefTf: true });
+        for (let pi = 0; pi < paths.length; pi++) {
+          const path = paths[pi];
+          const rootBonus = path[0].isSwap ? 1 : 0;
+          const labelParts = path.map((item, idx) =>
+            fmtBranchNode(item, idx === 0 && !item.isSwap ? 0 : Math.max(1, idx + rootBonus))
+          );
+          const bIds: string[] = [];
+          for (const item of path) {
+            if (!bIds.includes(item.id)) bIds.push(item.id);
+          }
+          for (const did of descIds) {
+            if (!bIds.includes(did) && bIds.length < 16) bIds.push(did);
+          }
+          const key = bIds.join(',');
+          if (seenKey.has(key)) continue;
+          seenKey.add(key);
+          branches.push({
+            text: labelParts.join(' ➔ '),
+            boxIds: bIds,
+          });
+        }
+        if (branches.length > 1) {
+          swapChainBranches = branches;
+        }
+      }
+    }
 
     // =========================================================================
     // 4. FRACTAL MULTI-TIMEFRAME NESTING CHAIN (`H4[...] ⊃ M5 ...`)
     // =========================================================================
     const fractalParents: FractalParentNode[] = [];
-    const seenParentTfs = new Set<string>();
-
-    // Inspect strictly higher-timeframe boxes that were alive at `box.t1Ms` and overlap vertically
-    const sortedHtfCandidates = allComputedBoxes
-      .filter((cand) => FLAGPRO_TF_SECONDS[cand.tf] > boxSec)
-      .sort(
-        (a, b) => FLAGPRO_TF_SECONDS[b.tf] - FLAGPRO_TF_SECONDS[a.tf]
-      );
-
-    for (const htfBox of sortedHtfCandidates) {
-      if (seenParentTfs.has(htfBox.tf)) continue;
-      // Must already exist before/around child formation and not be mitigated prior to child formation
-      if (htfBox.t1Ms > box.t1Ms + FLAGPRO_TF_SECONDS[htfBox.tf] * 1000) continue;
-      if (htfBox.isMitigated && htfBox.t2Ms < box.t1Ms) continue;
-
-      const overlapTop = Math.min(htfBox.top, box.top);
-      const overlapBot = Math.max(htfBox.bottom, box.bottom);
-      if (overlapTop <= overlapBot) continue;
+    // Same order as the stable descending sort. Pick the first live overlap in each group.
+    for (const tf of TF_TOP_DOWN_ORDER) {
+      const seconds = FLAGPRO_TF_SECONDS[tf];
+      if (seconds <= boxSec) break;
+      const htfBox = parentsByTf.get(tf)?.find(parent => {
+        if (parent.t1Ms > box.t1Ms + seconds * 1000) return false;
+        if (parent.isMitigated && parent.t2Ms < box.t1Ms) return false;
+        return Math.min(parent.top, box.top) > Math.max(parent.bottom, box.bottom);
+      });
+      if (!htfBox) continue;
 
       const htfBull = resolveTradeDirection(htfBox, settings);
       const htfName = formatNodeName(
@@ -393,7 +577,6 @@ export function buildBoxPassportsAndChains(params: {
         ? htfName.slice(htfBox.tfTag.length + 1)
         : htfName;
 
-      seenParentTfs.add(htfBox.tf);
       fractalParents.push({
         boxId: htfBox.id,
         tf: htfBox.tf,
@@ -464,7 +647,7 @@ export function buildBoxPassportsAndChains(params: {
       descParts.push('گره شکست خط منشأ ساختار (RS)');
     } else if (box.rsTags.includes('FTR')) {
       descParts.push('گره بیس/مکث دست‌نخورده (FTR Base)');
-    } else if (!anchorIp && dpLinks.length === 0) {
+    } else if (!anchorIp && dpLinks.length === 0 && !box.reactedToMouthParentTfTag && !box.rtpLink && !box.createdFromEngulf) {
       descParts.push('فلگ اصلاحی میانی روند');
     }
     for (const link of dpLinks) {
@@ -472,6 +655,31 @@ export function buildBoxPassportsAndChains(params: {
     }
     for (const link of mouthLinks) {
       descParts.push(mouthDescriptionFa(link.edge, link.parentTfTag));
+    }
+    if (box.reactedToMouthParentTfTag) {
+      descParts.push(`حاصل از واکنش به دهانهٔ گره ${box.reactedToMouthParentTfTag}`);
+    }
+    if (settings.enableRTP !== false && box.rtpLink) {
+      descParts.push(`بازگشت به پیوت ${box.rtpLink.pivotTfTag} (RTP ${Math.round(box.rtpLink.retracePct)}%)`);
+    }
+    if (settings.enableEngulf !== false && box.createdFromEngulf) {
+      const ev = box.createdFromEngulf;
+      descParts.push(
+        `${ev.isPureEngulf ? 'حاصل از انگالف خالص (Pure ENG)' : 'حاصل از انگالف (ENG)'} گره ${ev.engulfedTfTag}`
+      );
+    }
+    if (settings.enableEngulf !== false && box.engulfedByEvent) {
+      descParts.push('سفارش‌ها با انگالف (ENG) کاملاً مصرف شده‌اند');
+    }
+    if (box.scaleLevelsSummary) {
+      const rxLabels = (box.innerReactionBoxIds ?? [])
+        .map((id) => boxById.get(id)?.displayLabel || id)
+        .join(' و ');
+      descParts.push(
+        rxLabels
+          ? `اسکیل‌های درونی: ${box.scaleLevelsSummary} · گره واکنش: ${rxLabels}`
+          : `اسکیل‌های درونی: ${box.scaleLevelsSummary}`
+      );
     }
 
     if (box.reactedByIps && box.reactedByIps.length > 0) {
@@ -509,6 +717,20 @@ export function buildBoxPassportsAndChains(params: {
       if (item.mouthLinks && item.mouthLinks.length > 0) {
         roles.add('Mouth');
         for (const l of item.mouthLinks) refTfs.add(l.parentTfTag);
+      }
+      if (item.reactedToMouthParentTfTag) {
+        roles.add('MouthRx');
+        refTfs.add(item.reactedToMouthParentTfTag);
+      }
+      if (item.rtpLink) {
+        roles.add('RTP');
+        if (item.rtpLink.pivotTfTag !== item.tfTag) refTfs.add(item.rtpLink.pivotTfTag);
+      }
+      if (item.createdFromEngulf) {
+        roles.add('ENG');
+        if (item.createdFromEngulf.engulfedTfTag !== item.tfTag) {
+          refTfs.add(item.createdFromEngulf.engulfedTfTag);
+        }
       }
       for (const rawTf of [item.originSourceTfTag, item.lsSourceTfTag]) {
         if (!rawTf) continue;
@@ -675,7 +897,9 @@ export function buildBoxPassportsAndChains(params: {
       swapGeneration: box.isSwap ? Math.max(1, swapInfo.gen) : 0,
       parentBoxId,
       causalChainNodes: causalNodes,
+      causalChainBoxIds,
       causalChainText,
+      ...(swapChainBranches ? { swapChainBranches } : {}),
       fractalParents,
       fractalChainText,
       mtfAlignment,

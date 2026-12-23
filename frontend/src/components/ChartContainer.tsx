@@ -6,6 +6,7 @@ import {
   applyNewDataKeepingView,
   captureVisibleViewportTimestamps,
   fetchOlderPagesToReach,
+  filterSafeReplayOlderCandles,
 } from '../services/replayChartView';
 import { marketWs } from '../services/ws';
 import { playAlertSound } from '../services/sound';
@@ -1035,21 +1036,33 @@ export const ChartContainer: React.FC = () => {
     // Shared Deep History Fetch Helper
     const fetchMoreHistory = (beforeTs: number, count = 5000) => {
       const state = useChartStore.getState();
-      if (!beforeTs || state.replay.isActive || isFetchingMoreRef.current) return;
+      if (
+        !beforeTs ||
+        state.replay.isSelectingCut ||
+        state.replay.isLoadingReplayData ||
+        isFetchingMoreRef.current
+      )
+        return;
       isFetchingMoreRef.current = true;
       api
         .getCandles(state.symbol, state.timeframe, count, beforeTs)
         .then((res) => {
+          const curState = useChartStore.getState();
+          const replayCeiling =
+            curState.replay.isActive && curState.replay.replayTimeMs > 0
+              ? curState.replay.replayTimeMs
+              : null;
+          const safeOlder = filterSafeReplayOlderCandles(res.candles, beforeTs, replayCeiling);
           const snap = getYAxisFreeMoveSnapshot(chart);
           const transformed =
-            useChartStore.getState().chartType === 'heikin_ashi'
-              ? computeHeikinAshi(res.candles, res.digits)
-              : res.candles;
+            curState.chartType === 'heikin_ashi'
+              ? computeHeikinAshi(safeOlder, res.digits)
+              : safeOlder;
           chart.applyMoreData(transformed, res.has_more);
           if (snap?.isFreeMove) {
             restoreYAxisFreeMoveSnapshot(chart, snap);
           }
-          state.prependCandles(res.candles, res.has_more);
+          curState.prependCandles(safeOlder, res.has_more);
         })
         .catch(() => {
           chart.applyMoreData([], false);
@@ -1059,7 +1072,7 @@ export const ChartContainer: React.FC = () => {
         });
     };
 
-    // Lazy load past candles on scroll left (disabled during Replay)
+    // Lazy load past candles on scroll left (enabled during Replay except cut-selection/loading)
     chart.loadMore((timestamp: number | null) => {
       if (timestamp) fetchMoreHistory(timestamp, 5000);
     });
@@ -1067,7 +1080,13 @@ export const ChartContainer: React.FC = () => {
     // Proactive Deep Left-Scroll Trigger when approaching leftmost 30 bars
     const checkNearLeftEdge = () => {
       const state = useChartStore.getState();
-      if (state.replay.isActive || isFetchingMoreRef.current || !state.hasMoreHistory) return;
+      if (
+        state.replay.isSelectingCut ||
+        state.replay.isLoadingReplayData ||
+        isFetchingMoreRef.current ||
+        !state.hasMoreHistory
+      )
+        return;
       const range = chart.getVisibleRange();
       const list = chart.getDataList();
       if (range && range.from <= 30 && list.length > 0 && list[0]?.timestamp) {
@@ -1086,7 +1105,7 @@ export const ChartContainer: React.FC = () => {
     // Register imperative bridge methods
     registerBridge({
       applyReplaySlice: (sliced) => {
-        chart.applyNewData(transformForChartType(sliced), false);
+        chart.applyNewData(transformForChartType(sliced), useChartStore.getState().hasMoreHistory);
       },
       updateReplayCandle: (candle) => {
         const state = useChartStore.getState();

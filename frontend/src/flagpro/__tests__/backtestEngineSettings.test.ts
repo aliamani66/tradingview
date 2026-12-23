@@ -8,6 +8,7 @@ import {
   resolveEffectiveWorkers,
   saveEngineSettings,
 } from '../backtest/engineSettings';
+import { shouldRecycleWorkerPool } from '../backtest/chunkedRunner';
 
 const origLocalStorage = (globalThis as Record<string, unknown>).localStorage;
 
@@ -24,11 +25,13 @@ describe('engineSettings & CPU auto-advisor', () => {
     expect(detectCpuAdvisor(2).recommendedWorkers).toBe(1);
     expect(detectCpuAdvisor(4).recommendedWorkers).toBe(3);
     expect(detectCpuAdvisor(8).recommendedWorkers).toBe(6);
+    expect(detectCpuAdvisor(16).recommendedWorkers).toBe(8);
     const high = detectCpuAdvisor(20);
-    expect(high.recommendedWorkers).toBe(16);
+    expect(high.recommendedWorkers).toBe(10);
     expect(high.detectedCores).toBe(20);
     expect(high.maxAllowedWorkers).toBe(20);
     expect(high.reasonFa.length).toBeGreaterThan(0);
+    expect(detectCpuAdvisor(32).recommendedWorkers).toBe(10);
 
     const fallback = detectCpuAdvisor(undefined);
     expect(fallback.detectedCores).toBeGreaterThanOrEqual(1);
@@ -99,5 +102,17 @@ describe('engineSettings & CPU auto-advisor', () => {
     };
     saveEngineSettings(custom);
     expect(loadEngineSettings()).toEqual(custom);
+  });
+
+  it('shouldRecycleWorkerPool gates Node recycling on RSS threshold and 24-chunk cadence while keeping 8-chunk browser fallback', () => {
+    // Low RSS in Node: skip chunk 8 and 16, recycle at chunk 24
+    expect(shouldRecycleWorkerPool(8, 1200)).toBe(false);
+    expect(shouldRecycleWorkerPool(16, 1500)).toBe(false);
+    expect(shouldRecycleWorkerPool(24, 1500)).toBe(true);
+    // High RSS in Node: recycle immediately regardless of chunk modulo
+    expect(shouldRecycleWorkerPool(3, 3200)).toBe(true);
+    // Browser (no RSS): keep conservative 8-chunk cadence
+    expect(shouldRecycleWorkerPool(7, null)).toBe(false);
+    expect(shouldRecycleWorkerPool(8, null)).toBe(true);
   });
 });

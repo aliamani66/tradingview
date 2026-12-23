@@ -46,6 +46,8 @@ import { trackForwardDemo } from './forward';
 import { buildReproducibleReportJson } from './report';
 
 import { usePatternLab } from './usePatternLab';
+import { runAnalyticsApi } from '../runAnalyticsApi';
+import { recordVaultExposure } from './exposure';
 
 export interface PatternLabLiveContext {
   sourceCheck?: LabSourceResult;
@@ -56,6 +58,7 @@ export interface PatternLabLiveContext {
   onPreview: (ids: string[], label: string, sl?: import('../../types').StopLossMode, exit?: import('../../types').ExitStrategyModel) => void;
   saveScenario: (scenario: SavedDashboardScenario) => Promise<void>;
   readonly runId: string | null;
+  readonly remoteRunId?: string | null;
   readonly runName: string;
   readonly symbol: string;
   readonly isRunSource: boolean;
@@ -149,10 +152,24 @@ export const PatternLabWorkspace: React.FC<{ ctx: PatternLabLiveContext }> = ({ 
   const source = ctx.sourceCheck;
   const quality = source?.quality;
   const schedule = buildSchedule({ originMs: ctx.minTimeMs, researchEndMs: cutoffMs, profile });
-  const blocker = !source?.canStart ? source?.blockerMessageFa ?? 'بک‌تست تکمیل‌شده انتخاب کنید.'
-    : !filtered.length ? 'فرصت پژوهشی وجود ندارد.'
-      : quality?.duplicateIdCount || quality?.missingIdentityCount ? 'شناسهٔ تکراری یا ناقص در داده‌ها وجود دارد.'
-        : !schedule.todayWindow ? 'سابقهٔ بخش پژوهش کوتاه‌تر از دورهٔ لازم است.' : null;
+  const isRemoteExec = Boolean(ctx.remoteRunId && ctx.devTrades.length === 0);
+  const blocker = isRemoteExec
+    ? (source && !source.canStart
+        ? source.blockerMessageFa ?? 'بک‌تست تکمیل‌شده انتخاب کنید.'
+        : quality?.duplicateIdCount || quality?.missingIdentityCount
+        ? 'شناسهٔ تکراری یا ناقص در داده‌ها وجود دارد.'
+        : !schedule.todayWindow
+        ? 'سابقهٔ بخش پژوهش کوتاه‌تر از دورهٔ لازم است.'
+        : null)
+    : !source?.canStart
+    ? source?.blockerMessageFa ?? 'بک‌تست تکمیل‌شده انتخاب کنید.'
+    : !filtered.length
+    ? 'فرصت پژوهشی وجود ندارد.'
+    : quality?.duplicateIdCount || quality?.missingIdentityCount
+    ? 'شناسهٔ تکراری یا ناقص در داده‌ها وجود دارد.'
+    : !schedule.todayWindow
+    ? 'سابقهٔ بخش پژوهش کوتاه‌تر از دورهٔ لازم است.'
+    : null;
   const sourceCheck = { ok: !blocker, reason: blocker };
   const calendarSummary = schedule.steps.length + ' گام کامل ' + profile.stepMonths + ' ماهه';
   const hasValidRiskCaps = Boolean(profile.risk.maxOpenRisk && profile.risk.maxEquityDrawdown);
@@ -198,6 +215,52 @@ export const PatternLabWorkspace: React.FC<{ ctx: PatternLabLiveContext }> = ({ 
     setSelectedExecKey(null); setDemo([]); setDraft(null); setDraftStats('');
     try {
       setSteps({done:0,total:researchPlan(input).tasks.length});setTab(0);
+      if (isRemoteExec && ctx.remoteRunId) {
+        let cancelRemote: (() => void) | null = null;
+        abort.signal.addEventListener('abort', () => cancelRemote?.(), { once: true });
+        const jobOut = await runAnalyticsApi.runAndPollResearchJob<{
+          kind: 'pattern_lab_research';
+          result: ResearchResult;
+        }>(
+          ctx.remoteRunId,
+          {
+            kind: 'pattern_lab_research',
+            commonParams: {
+              lockboxEnabled: ctx.lockboxEnabled,
+              excludeSimpleFlags: false,
+              excludeH4Plus: false,
+              scopeMode: 'raw_unfiltered',
+              moneyCfg: ctx.moneyCfg,
+              analyzerFilter: null,
+              basketOverrideMode: 'per_rule',
+            },
+            patternLab: { config: effectiveConfig },
+          },
+          {
+            onProgress: (pct) => setProgress(pct),
+            registerCancel: (fn) => {
+              cancelRemote = fn;
+            },
+          }
+        );
+        if (abort.signal.aborted) throw Error('لغو شد');
+        const remoteRes = jobOut.result;
+        void patternLabApi
+          .saveRun({ ...identity(input, effectiveConfig), result: remoteRes })
+          .catch(() => ctx.onNotify?.('ذخیرهٔ نتیجه انجام نشد. گزارش را دانلود کنید.'))
+          .finally(() => setRevision((v) => v + 1));
+        const frozenAtMs = Date.now();
+        const versionId = jobId + '_' + (remoteRes.today?.registry.signature ?? 'empty');
+        if (session.completeJob(jobId, signature, { ...remoteRes, versionId, frozenAtMs })) {
+          session.saveSummary({
+            id: versionId,
+            signature,
+            label: ctx.runName + ' · ' + remoteRes.selectedKeys.length + ' قانون',
+          });
+          setRunState('completed');
+        }
+        return;
+      }
       try {
         job=await beginCheckpoints(input,effectiveConfig,resume);
       } catch(err) {
@@ -244,7 +307,44 @@ export const PatternLabWorkspace: React.FC<{ ctx: PatternLabLiveContext }> = ({ 
     session.cancelActiveJob(); setRunState('cancelled');
   };
   const handleEvaluateVault = () => {
-    if (!activeSnap || !today?.rules.length || today.previewOnly || !ctx.readVaultTrades || !ctx.runId || finalResult) return;
+    if (!activeSnap || !today?.rules.length || today.previewOnly || !ctx.runId || finalResult) return;
+    if (isRemoteExec && ctx.remoteRunId) {
+      void (async () => {
+        try {
+          if (safeStorage) {
+            recordVaultExposure({
+              storage: safeStorage,
+              entry: {
+                sourceMarket: ctx.sourceMarket,
+                symbol: ctx.symbol,
+                runId: ctx.runId!,
+                rangeStartMs: cutoffMs,
+                rangeEndMs: ctx.vaultEndMs,
+                reason: 'final_evaluation',
+                recordedAtMs: Date.now(),
+                versionId: activeSnap.versionId,
+              },
+            });
+            ctx.onExposure();
+          }
+          const remoteFinal = await runAnalyticsApi.evaluatePatternLabVaultRemote(ctx.remoteRunId!, {
+            sourceMarket: ctx.sourceMarket,
+            versionId: activeSnap.versionId,
+            frozenAtMs: activeSnap.frozenAtMs,
+            selectedKeys: activeSnap.selectedKeys,
+            previewOnly: today.previewOnly,
+            trainNetMoney: today.netMoney,
+            config: effectiveConfig,
+            rules: today.rules,
+          });
+          setFinalResult(remoteFinal);
+        } catch (err) {
+          showError(err);
+        }
+      })();
+      return;
+    }
+    if (!ctx.readVaultTrades) return;
     try {
       const version = freezeBasketVersion({
         versionId: activeSnap.versionId, runId: ctx.runId,

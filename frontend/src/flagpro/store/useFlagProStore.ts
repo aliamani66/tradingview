@@ -49,11 +49,14 @@ function enforceEntryTimeframeConstraints(s: FlagProSettings): FlagProSettings {
   if (entryTf !== '5m') {
     return s.entryTimeframe === '1m' ? s : { ...s, entryTimeframe: '1m' };
   }
-  const nextTimeframes = { ...s.timeframes };
+  // Cosmetic patches keep the existing timeframe map when M5 is already normalized.
+  let nextTimeframes = s.timeframes;
   for (const tf of TF_TOP_DOWN_ORDER) {
     const row = nextTimeframes[tf];
     if (!row) continue;
     if (tf === '1m') {
+      if (row.showBoxes === false && row.useAsIndepPivot === false && row.showMouth === false) continue;
+      if (nextTimeframes === s.timeframes) nextTimeframes = { ...s.timeframes };
       nextTimeframes[tf] = {
         ...row,
         showBoxes: false,
@@ -61,6 +64,7 @@ function enforceEntryTimeframeConstraints(s: FlagProSettings): FlagProSettings {
         showMouth: false,
       };
     } else if (row.originIpSource === '1m') {
+      if (nextTimeframes === s.timeframes) nextTimeframes = { ...s.timeframes };
       nextTimeframes[tf] = { ...row, originIpSource: 'auto_htf' };
     }
   }
@@ -300,6 +304,7 @@ function persistSettings(s: FlagProSettings): void {
 interface FlagProStoreState {
   settings: FlagProSettings;
   focusedBoxId: string | null;
+  isolatedCausalChain: { rootBoxId: string; boxIds: string[] } | null;
   inspectedTrade: BacktestTrade | null;
   inspectedTrades: BacktestTrade[];
   inspectedMode: 'replay' | 'normal' | null;
@@ -326,6 +331,8 @@ interface FlagProStoreState {
   toggleBoxesVisible: () => void;
   resetToDefaults: () => void;
   setFocusedBoxId: (boxId: string | null) => void;
+  toggleIsolatedCausalChain: (rootBoxId: string, boxIds: string[]) => void;
+  clearIsolatedCausalChain: () => void;
   setInspectedTrade: (trade: BacktestTrade | null, mode?: 'replay' | 'normal') => void;
   setInspectedTrades: (
     trades: BacktestTrade[],
@@ -342,6 +349,7 @@ interface FlagProStoreState {
 export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
   settings: loadInitialSettings(),
   focusedBoxId: null,
+  isolatedCausalChain: null,
   inspectedTrade: null,
   inspectedTrades: [],
   inspectedMode: null,
@@ -360,6 +368,7 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
     set((st) => ({
       settings: next,
       focusedBoxId: patch.zoneLock !== undefined ? null : st.focusedBoxId,
+      isolatedCausalChain: patch.zoneLock !== undefined ? null : st.isolatedCausalChain,
     }));
   },
 
@@ -380,6 +389,7 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
     set((st) => ({
       settings: next,
       focusedBoxId: patch.zoneLock !== undefined ? null : st.focusedBoxId,
+      isolatedCausalChain: patch.zoneLock !== undefined ? null : st.isolatedCausalChain,
     }));
   },
 
@@ -460,10 +470,38 @@ export const useFlagProStore = create<FlagProStoreState>((set, get) => ({
     const fresh = structuredCloneSettings(DEFAULT_FLAGPRO_SETTINGS);
     persistSettings(fresh);
     advanceLastAppliedCmdTs();
-    set({ settings: fresh, focusedBoxId: null });
+    set({ settings: fresh, focusedBoxId: null, isolatedCausalChain: null });
   },
 
-  setFocusedBoxId: (boxId) => set({ focusedBoxId: boxId }),
+  setFocusedBoxId: (boxId) =>
+    set((st) => ({
+      focusedBoxId: boxId,
+      isolatedCausalChain:
+        boxId === null
+          ? null
+          : st.isolatedCausalChain && st.isolatedCausalChain.boxIds.includes(boxId)
+          ? st.isolatedCausalChain
+          : null,
+    })),
+  toggleIsolatedCausalChain: (rootBoxId, boxIds) =>
+    set((st) => {
+      const uniqueIds: string[] = [];
+      for (const id of boxIds) {
+        if (id && !uniqueIds.includes(id)) uniqueIds.push(id);
+      }
+      if (rootBoxId && !uniqueIds.includes(rootBoxId)) uniqueIds.push(rootBoxId);
+      const prev = st.isolatedCausalChain;
+      const sameChain =
+        prev !== null &&
+        prev.rootBoxId === rootBoxId &&
+        prev.boxIds.length === uniqueIds.length &&
+        prev.boxIds.every((id, idx) => id === uniqueIds[idx]);
+      if (sameChain) {
+        return { isolatedCausalChain: null };
+      }
+      return { isolatedCausalChain: uniqueIds.length > 0 ? { rootBoxId, boxIds: uniqueIds } : null };
+    }),
+  clearIsolatedCausalChain: () => set({ isolatedCausalChain: null }),
   setInspectedTrade: (trade, mode = 'replay') =>
     set({
       inspectedTrade: trade,

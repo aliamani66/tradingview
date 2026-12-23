@@ -1,5 +1,6 @@
 import { Candle } from '../../types/chart';
-import { buildHtfFromM1, HtfAlignment } from '../backtest/htfBuilder';
+import { bucketStartMs, buildHtfFromM1, HtfAlignment } from '../backtest/htfBuilder';
+import type { CandleRangeIndex } from './candleRangeIndex';
 import {
   ApproachSpeedKind,
   EntryMarketContext,
@@ -32,6 +33,8 @@ export interface ComputeEntryContextParams {
   fallbackTf?: FlagProTimeframe;
   htfAlignment?: HtfAlignment;
   settings: FlagProSettings;
+  prebuiltHtf?: Partial<Record<FlagProTimeframe, Candle[]>>;
+  m1RangeIdx?: CandleRangeIndex;
 }
 
 function inferFallbackBarMs(candles: Candle[], defaultMs: number): number {
@@ -153,6 +156,8 @@ export function computeEntryMarketContext(params: ComputeEntryContextParams): En
     fallbackTf,
     htfAlignment = 'ny_close',
     settings,
+    prebuiltHtf,
+    m1RangeIdx,
   } = params;
 
   const safePip = pipSize > 0 ? pipSize : 0.1;
@@ -220,30 +225,53 @@ export function computeEntryMarketContext(params: ComputeEntryContextParams): En
 
   // 3. Strictly closed candles up to entryTimeMs (1m primary, fallback series e.g. 5m when 1m unavailable)
   const m1ClosedEnd = findClosedUpperBound(m1Candles, M1_MS, entryTimeMs);
-  let closedM1Window: Candle[] = [];
+  let closedM1WindowCache: Candle[] | null = null;
+  let winStart16hIdx = -1;
+  const hasClosedM1 = m1ClosedEnd > 0 && (() => {
+    winStart16hIdx = findLowerBound(m1Candles, entryTimeMs - 16 * HOUR_MS, m1ClosedEnd);
+    return winStart16hIdx < m1ClosedEnd;
+  })();
+  const getClosedM1Window = (): Candle[] => {
+    if (closedM1WindowCache === null) {
+      closedM1WindowCache = hasClosedM1 ? m1Candles.slice(winStart16hIdx, m1ClosedEnd) : [];
+    }
+    return closedM1WindowCache;
+  };
   let closedFbWindow: Candle[] = [];
   let fbClosedEnd = 0;
   let fbBarMs = targetTfSec * 1000;
   let approachBars: Candle[] = [];
 
   if (m1ClosedEnd > 0) {
-    const winStart16h = findLowerBound(m1Candles, entryTimeMs - 16 * HOUR_MS, m1ClosedEnd);
-    closedM1Window = m1Candles.slice(winStart16h, m1ClosedEnd);
     if (targetBox.tf === '1m') {
-      approachBars = closedM1Window;
+      approachBars = getClosedM1Window();
     } else {
-      const targetWinStart = findLowerBound(
-        m1Candles,
-        entryTimeMs - Math.max(16 * HOUR_MS, 30 * targetTfSec * 1000),
-        m1ClosedEnd
-      );
-      const tfBars = buildHtfFromM1(
-        m1Candles.slice(targetWinStart, m1ClosedEnd),
-        targetBox.tf,
-        htfAlignment
-      );
-      approachBars = tfBars.filter((c) => c.timestamp + targetTfSec * 1000 <= entryTimeMs);
-      if (approachBars.length < 9) approachBars = closedM1Window;
+      const targetWinStartMs = entryTimeMs - Math.max(16 * HOUR_MS, 30 * targetTfSec * 1000);
+      const preTarget = prebuiltHtf?.[targetBox.tf];
+      let fastApproach: Candle[] | null = null;
+      if (preTarget && preTarget.length > 0) {
+        const closedEndMs = bucketStartMs(entryTimeMs, targetBox.tf, htfAlignment);
+        const sIdx = findLowerBound(preTarget, targetWinStartMs, preTarget.length);
+        const eIdx = findLowerBound(preTarget, closedEndMs, preTarget.length);
+        const sliced = eIdx > sIdx ? preTarget.slice(sIdx, eIdx) : [];
+        // Keep exact parity with partial leading bucket inside `targetWinStart`: only trust fast slice when tail is deep enough.
+        if (sliced.length >= 24) {
+          fastApproach = sliced;
+        }
+      }
+      if (fastApproach) {
+        approachBars = fastApproach;
+      } else {
+        const targetWinStart = findLowerBound(m1Candles, targetWinStartMs, m1ClosedEnd);
+        const tfBars = buildHtfFromM1(
+          m1Candles.slice(targetWinStart, m1ClosedEnd),
+          targetBox.tf,
+          htfAlignment
+        );
+        const closedEndMs = bucketStartMs(entryTimeMs, targetBox.tf, htfAlignment);
+        approachBars = tfBars.filter((c) => c.timestamp < closedEndMs);
+        if (approachBars.length < 9) approachBars = getClosedM1Window();
+      }
     }
   } else if (fallbackCandles && fallbackCandles.length > 0) {
     fbBarMs = fallbackTf
@@ -267,28 +295,43 @@ export function computeEntryMarketContext(params: ComputeEntryContextParams): En
     }
   }
 
+  const slicePrebuiltEpochClosed = (
+    tf: FlagProTimeframe,
+    winStartMs: number,
+  ): Candle[] | null => {
+    const pre = prebuiltHtf?.[tf];
+    if (!pre || pre.length === 0) return null;
+    const closedEndMs = bucketStartMs(entryTimeMs, tf, htfAlignment);
+    const sIdx = findLowerBound(pre, winStartMs, pre.length);
+    const eIdx = findLowerBound(pre, closedEndMs, pre.length);
+    const sliced = eIdx > sIdx ? pre.slice(sIdx, eIdx) : [];
+    return sliced.length >= 13 ? sliced : null;
+  };
+  const winStart16hMs = entryTimeMs - 16 * HOUR_MS;
   const h1Bars =
-    closedM1Window.length > 0
-      ? buildHtfFromM1(closedM1Window, '1h', htfAlignment).filter(
-          (c) => c.timestamp + 3600_000 <= entryTimeMs
+    hasClosedM1
+      ? slicePrebuiltEpochClosed('1h', winStart16hMs) ??
+        buildHtfFromM1(getClosedM1Window(), '1h', htfAlignment).filter(
+          (c) => c.timestamp < bucketStartMs(entryTimeMs, '1h', htfAlignment)
         )
       : closedFbWindow.length > 0 && fbBarMs <= 3600_000
       ? fbBarMs === 3600_000
         ? closedFbWindow
         : buildHtfFromM1(closedFbWindow, '1h', htfAlignment).filter(
-            (c) => c.timestamp + 3600_000 <= entryTimeMs
+            (c) => c.timestamp < bucketStartMs(entryTimeMs, '1h', htfAlignment)
           )
       : [];
   const m15Bars =
-    closedM1Window.length > 0
-      ? buildHtfFromM1(closedM1Window, '15m', htfAlignment).filter(
-          (c) => c.timestamp + 900_000 <= entryTimeMs
+    hasClosedM1
+      ? slicePrebuiltEpochClosed('15m', winStart16hMs) ??
+        buildHtfFromM1(getClosedM1Window(), '15m', htfAlignment).filter(
+          (c) => c.timestamp < bucketStartMs(entryTimeMs, '15m', htfAlignment)
         )
       : closedFbWindow.length > 0 && fbBarMs <= 900_000
       ? fbBarMs === 900_000
         ? closedFbWindow
         : buildHtfFromM1(closedFbWindow, '15m', htfAlignment).filter(
-            (c) => c.timestamp + 900_000 <= entryTimeMs
+            (c) => c.timestamp < bucketStartMs(entryTimeMs, '15m', htfAlignment)
           )
       : [];
 
@@ -311,9 +354,15 @@ export function computeEntryMarketContext(params: ComputeEntryContextParams): En
 
   if (m1ClosedEnd > 0) {
     const scanStart = findLowerBound(m1Candles, launchScanFrom, m1ClosedEnd);
-    for (let i = scanStart; i < m1ClosedEnd; i++) {
-      if (m1Candles[i].low < scanMinLow) scanMinLow = m1Candles[i].low;
-      if (m1Candles[i].high > scanMaxHigh) scanMaxHigh = m1Candles[i].high;
+    if (m1RangeIdx && m1RangeIdx.candles === m1Candles) {
+      const mm = m1RangeIdx.getMinLowMaxHigh(scanStart, m1ClosedEnd);
+      scanMinLow = mm.minLow;
+      scanMaxHigh = mm.maxHigh;
+    } else {
+      for (let i = scanStart; i < m1ClosedEnd; i++) {
+        if (m1Candles[i].low < scanMinLow) scanMinLow = m1Candles[i].low;
+        if (m1Candles[i].high > scanMaxHigh) scanMaxHigh = m1Candles[i].high;
+      }
     }
   } else if (fallbackCandles && fbClosedEnd > 0) {
     const scanStart = findLowerBound(fallbackCandles, launchScanFrom, fbClosedEnd);

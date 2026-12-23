@@ -7,6 +7,7 @@ import {
   Database,
   DownloadCloud,
   Eye,
+  Loader2,
   Lock,
   Pause,
   Play,
@@ -70,6 +71,7 @@ import {
 import { describeRun } from './dataSource';
 import { FpNumberField } from './FpNumberField';
 import type { LockboxUiReport } from './validationLab';
+import { LockboxBanner } from './LockboxBanner';
 
 export interface BacktestRunLiveStatus {
   running: boolean;
@@ -274,6 +276,8 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
   const [runError, setRunError] = useState<string>('');
   const [stoppingMode, setStoppingMode] = useState<'pausing' | 'cancelling' | null>(null);
   const [confirmCancelArmed, setConfirmCancelArmed] = useState<boolean>(false);
+  const [calibrating, setCalibrating] = useState<boolean>(false);
+  const calibrateAbortRef = useRef<AbortController | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const abortReasonRef = useRef<'pause' | 'cancel'>('cancel');
   const activeRunIdRef = useRef<string | null>(null);
@@ -338,9 +342,89 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
     }
   };
 
+  const serverExecActiveRef = useRef<boolean>(false);
+  const serverPollTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef<boolean>(true);
+
+  const stopServerPolling = () => {
+    if (serverPollTimerRef.current !== null) {
+      window.clearInterval(serverPollTimerRef.current);
+      serverPollTimerRef.current = null;
+    }
+  };
+
+  const startServerPolling = () => {
+    stopServerPolling();
+    serverExecActiveRef.current = true;
+    serverPollTimerRef.current = window.setInterval(() => {
+      void backtestApi
+        .getServerRunProgress()
+        .then((st) => {
+          if (!mountedRef.current) return;
+          if (st.chunkProgress) {
+            const p = st.chunkProgress as ChunkedRunProgress;
+            chunkProgressRef.current = p;
+            setChunkProgress(p);
+            setRunStageText(p.stageFa);
+          }
+          setStoppingMode(st.stoppingMode);
+          if (!st.running) {
+            stopServerPolling();
+            serverExecActiveRef.current = false;
+            disarmCancelConfirm();
+            setRunningBacktest(false);
+            setStoppingMode(null);
+            setRunStageText('');
+            activeRunIdRef.current = null;
+            setActiveRunIdInTab(null);
+            if (st.status === 'error' && st.error) {
+              setRunError(st.error);
+              onNotify(`خطا در اجرای بک‌تست: ${st.error}`);
+            } else if (st.status === 'paused') {
+              onNotify('اجرای بک‌تست در بک‌اند موقتاً متوقف و ذخیره شد.');
+            } else if (st.status === 'cancelled') {
+              onNotify('اجرای بک‌تست لغو و پاک شد.');
+            } else if (st.status === 'completed') {
+              const targetOpen =
+                engineSettings.autoOpenOnComplete && st.runId ? st.runId : undefined;
+              void onRunsChanged(targetOpen);
+              onNotify('بک‌تست عمیق در بک‌اند کامل و ذخیره شد.');
+              return;
+            }
+            void onRunsChanged();
+          }
+        })
+        .catch(() => {});
+    }, 1000);
+  };
+
   useEffect(() => {
+    mountedRef.current = true;
     void refreshInventory();
     void refreshPresets();
+    void backtestApi
+      .getServerRunProgress?.()
+      ?.then((st) => {
+        if (!mountedRef.current || !st?.running) return;
+        serverExecActiveRef.current = true;
+        activeRunIdRef.current = st.runId;
+        setActiveRunIdInTab(st.runId);
+        setRunningBacktest(true);
+        setRunStartedAtMs(st.startedAtMs || Date.now());
+        setStoppingMode(st.stoppingMode ?? null);
+        if (st.chunkProgress) {
+          const p = st.chunkProgress as ChunkedRunProgress;
+          chunkProgressRef.current = p;
+          setChunkProgress(p);
+          setRunStageText(p.stageFa);
+        }
+        startServerPolling();
+      })
+      ?.catch(() => {});
+    return () => {
+      mountedRef.current = false;
+      stopServerPolling();
+    };
   }, []);
 
   const lastSyncedDefaultRef = useRef<string>(initSym);
@@ -689,43 +773,22 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
       activeRunIdRef.current = spec.id;
       setActiveRunIdInTab(spec.id);
 
-      const result = await runChunkedBacktest({
+      const started = await backtestApi.startServerRun({
         spec,
         engineSettings: resolveResumeEngineSettings(engineSettings, effectiveResumeRun),
-        resumeFromRun: effectiveResumeRun,
+        ...(effectiveResumeRun ? { resumeRunId: effectiveResumeRun.id } : {}),
         gapsAccepted: !isResume && gapsAccepted ? rangeGaps : [],
-        signal: ac.signal,
-        getAbortReason: readAbortReason,
         coresOverride: cpuAdvisor.detectedCores,
-        onProgress: (p) => {
-          chunkProgressRef.current = p;
-          setChunkProgress(p);
-          setRunStageText(p.stageFa);
-        },
       });
-
-      if (result.status === 'paused') {
-        await onRunsChanged();
-        onNotify(
-          `اجرا موقتاً متوقف شد (${result.tradesCount.toLocaleString('en-US')} معامله تا ${toUtcDateStr(
-            result.completedUntilMs,
-          )} در دیتابیس محفوظ ماند).`,
-        );
-      } else {
-        await onRunsChanged(engineSettings.autoOpenOnComplete ? result.runId : undefined);
-        // K-01: trades that were open at a chunk border are followed, not dropped; say how many.
-        const followed =
-          result.boundaryTradesCount > 0
-            ? ` · ${result.boundaryTradesCount.toLocaleString('en-US')} معاملهٔ بازِ مرز تکه تا بسته شدن دنبال شد`
-            : '';
-        const stillOpen =
-          result.boundaryStillOpenCount > 0
-            ? ` · ${result.boundaryStillOpenCount.toLocaleString('en-US')} معامله هنوز باز است`
-            : '';
-        onNotify(
-          `بک‌تست کامل و ذخیره شد (${result.tradesCount.toLocaleString('en-US')} معامله${followed}${stillOpen}).`,
+      if (!started.started) {
+        throw new Error(
+          started.reason === 'already_running'
+            ? 'یک بک‌تست هم‌اکنون در بک‌اند در حال اجراست.'
+            : 'شروع اجرای بک‌تست در بک‌اند ناموفق بود.',
         );
       }
+      startServerPolling();
+      return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'cancelled') {
@@ -745,7 +808,6 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
         setRunError(msg);
         onNotify(`خطا در اجرای بک‌تست: ${msg}`);
       }
-    } finally {
       disarmCancelConfirm();
       setStoppingMode(null);
       setRunningBacktest(false);
@@ -757,6 +819,13 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
   };
 
   const handlePauseRun = () => {
+    if (serverExecActiveRef.current) {
+      disarmCancelConfirm();
+      setStoppingMode('pausing');
+      setRunStageText('در حال توقف موقت و ذخیره وضعیت...');
+      void backtestApi.pauseServerRun().catch(() => {});
+      return;
+    }
     if (!abortRef.current) return;
     disarmCancelConfirm();
     setStoppingMode('pausing');
@@ -766,7 +835,7 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
   };
 
   const handleCancelRun = () => {
-    if (!abortRef.current) return;
+    if (!serverExecActiveRef.current && !abortRef.current) return;
     const savedChunks = chunkProgressRef.current?.chunksDone ?? 0;
     if (savedChunks > 0 && !confirmCancelArmedRef.current) {
       confirmCancelArmedRef.current = true;
@@ -785,8 +854,12 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
     disarmCancelConfirm();
     setStoppingMode('cancelling');
     setRunStageText('در حال لغو و پاک‌سازی...');
+    if (serverExecActiveRef.current) {
+      void backtestApi.cancelServerRun().catch(() => {});
+      return;
+    }
     abortReasonRef.current = 'cancel';
-    abortRef.current.abort();
+    abortRef.current?.abort();
   };
 
   const elapsedSec = runningBacktest && runStartedAtMs > 0
@@ -864,6 +937,25 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
 
       {subTab === 'run' && (
         <>
+          {onToggleLockbox && (
+            <label className="fp-card flex items-center gap-2 p-3 text-xs cursor-pointer">
+              <input type="checkbox" checked={lockboxEnabled}
+                onChange={event => onToggleLockbox(event.target.checked)} />
+              قفل کردن ۲۰٪ پایانی بک‌تست برای آزمون نهایی سبد
+            </label>
+          )}
+          {lockboxEnabled && activeRunSpanInfo && (
+            <LockboxBanner
+              testId="backtest-lockbox-card"
+              activeRunSpanInfo={activeRunSpanInfo}
+              basketRuleCount={basketRuleCount}
+              lockboxRevealed={lockboxRevealed}
+              basketModifiedAfterReveal={basketModifiedAfterReveal}
+              lockboxReport={lockboxReport}
+              onRevealLockbox={onRevealLockbox}
+              onPreviewTradesOnChart={onPreviewLockboxOnChart}
+            />
+          )}
           {/* BLOCK 3: RUN WALK-FORWARD BACKTEST */}
           <div className="fp-card p-4 space-y-3.5">
             <div style={{ borderColor: 'var(--fp-border)' }} className="border-b pb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -1073,18 +1165,71 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
                       CPU: {cpuAdvisor.detectedCores} هسته · پیشنهادی: {cpuAdvisor.recommendedWorkers} کارگر
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const rec = resetEngineSettingsToRecommended();
-                      setEngineSettings(rec);
-                      saveEngineSettings(rec);
-                    }}
-                    className="fp-btn-secondary flex items-center gap-1 px-2 py-1 rounded text-[11px] cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>بازگشت به پیشنهادی</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {calibrating ? (
+                      <button
+                        type="button"
+                        onClick={() => calibrateAbortRef.current?.abort()}
+                        className="fp-btn-danger flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold cursor-pointer"
+                      >
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>در حال کالیبره بک‌اند... (لغو)</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={runningBacktest || calibrating}
+                        onClick={async () => {
+                          const ac = new AbortController();
+                          calibrateAbortRef.current = ac;
+                          setCalibrating(true);
+                          try {
+                            const res = await backtestApi.calibrateServerHardware(
+                              { stepSec },
+                              ac.signal,
+                            );
+                            updateEngineSettings({
+                              workerMode: 'smart_auto',
+                              calibratedWorkers: res.recommendedWorkers,
+                              calibratedBarsPerSec: res.barsPerSec,
+                              calibratedAtMs: res.calibratedAtMs,
+                              chunkDays: res.chunkDays,
+                              interChunkCooldownMs: res.interChunkCooldownMs,
+                            });
+                            onNotify(
+                              `کالیبره بک‌اند انجام شد: ${res.recommendedWorkers} کارگر · تکه ${res.chunkDays} روز (${res.barsPerSec} کندل/ثانیه)`,
+                            );
+                          } catch (err) {
+                            if (!ac.signal.aborted) {
+                              const msg = err instanceof Error ? err.message : String(err);
+                              onNotify(`خطا در کالیبراسیون بک‌اند: ${msg}`);
+                            }
+                          } finally {
+                            setCalibrating(false);
+                            calibrateAbortRef.current = null;
+                          }
+                        }}
+                        className={`fp-btn-secondary flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold ${
+                          runningBacktest ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                        }`}
+                        title="سنجش واقعی کارگرهای Node.js روی همین بک‌اند"
+                      >
+                        <span>⚡ کالیبرهٔ هوشمند بک‌اند (Smart Auto)</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rec = resetEngineSettingsToRecommended();
+                        setEngineSettings(rec);
+                        saveEngineSettings(rec);
+                      }}
+                      className="fp-btn-secondary flex items-center gap-1 px-2 py-1 rounded text-[11px] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>بازگشت به پیشنهادی</span>
+                    </button>
+                  </div>
                 </div>
                 <div className="text-[11px] fp-muted">{cpuAdvisor.reasonFa}</div>
 
@@ -1101,6 +1246,17 @@ export const BacktestPanel: React.FC<BacktestPanelProps> = ({
                       >
                         خودکار ({cpuAdvisor.recommendedWorkers})
                       </button>
+                      {engineSettings.calibratedWorkers ? (
+                        <button
+                          type="button"
+                          onClick={() => updateEngineSettings({ workerMode: 'smart_auto' })}
+                          className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                            engineSettings.workerMode === 'smart_auto' ? 'fp-btn-primary' : 'fp-btn-secondary'
+                          }`}
+                        >
+                          هوشمند ({engineSettings.calibratedWorkers})
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => updateEngineSettings({ workerMode: 'manual' })}

@@ -3,7 +3,7 @@ import { StopLossMode } from '../types';
 import { DashboardMoneyConfig, EvaluatedMoneyTrade } from './analyticsEngine';
 import { MouthDpRow } from './mouthDpTable';
 import { MouthDpTableView } from './MouthDpTableView';
-import { NodeTypeRow, splitTimeMs } from './nodeTypeTable';
+import { NodeGroupingMode, NodeTypeRow, splitTimeMs, TimeframeSummaryRow } from './nodeTypeTable';
 import { NodeTypeTableView } from './NodeTypeTableView';
 import { RiskThresholds } from './riskClasses';
 
@@ -25,6 +25,12 @@ export interface DashboardKingsTabProps {
     useActiveFilter: boolean;
     onToggleActiveFilter: (v: boolean) => void;
   };
+  tfSummaryOverride?: TimeframeSummaryRow[];
+  groupingOverride?: NodeGroupingMode;
+  onGroupingChange?: (g: NodeGroupingMode) => void;
+  tfFilterOverride?: string;
+  onTfFilterChange?: (tf: string) => void;
+  showGroupingControls?: boolean;
 }
 
 const PoolNote: React.FC<{ note: NonNullable<DashboardKingsTabProps['poolNote']> }> = ({ note }) => (
@@ -61,6 +67,12 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
   moneyCfg,
   riskThresholds,
   poolNote,
+  tfSummaryOverride,
+  groupingOverride,
+  onGroupingChange,
+  tfFilterOverride,
+  onTfFilterChange,
+  showGroupingControls,
 }) => {
   const hasSpan = Boolean(minTimeMs && maxTimeMs && maxTimeMs > minTimeMs);
   return (
@@ -80,6 +92,12 @@ export const DashboardKingsTab: React.FC<DashboardKingsTabProps> = ({
         slMode={slMode}
         moneyCfg={moneyCfg}
         riskThresholds={riskThresholds}
+        tfSummaryOverride={tfSummaryOverride}
+        groupingOverride={groupingOverride}
+        onGroupingChange={onGroupingChange}
+        tfFilterOverride={tfFilterOverride}
+        onTfFilterChange={onTfFilterChange}
+        showGroupingControls={showGroupingControls}
       />
       <MouthDpTableView rows={mouthDpRows} />
     </div>

@@ -33,3 +33,5 @@
 | `frontend/src/flagpro/dashboard/patternLab/train.ts` | use | `train` | Pattern Lab (onRegistryFrozen) |
 | `frontend/src/flagpro/dashboard/patternLab/trialRegistry.ts` | use | `SearchStageCounts` | Pattern Lab (frozenExecutionKeys, frozenHypotheses, frozenSet) |
 | `frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` | use | `PatternLabWorkspace` | Pattern Lab (frozenAtMs, frozen) |
+| `frontend/src/flagpro/dashboard/runAnalyticsApi.ts` | carry | `evaluatePatternLabVaultRemote`, `frozenAtMs` | Sends frozen timestamp metadata to the server PatternLab vault endpoint. |
+| `frontend/src/flagpro/server/runResearchJobsServer.ts` | carry | `computePatternLabVault`, `frozenAtMs` | Forwards frozen timestamp metadata into `freezeBasketVersion` on the sidecar. |

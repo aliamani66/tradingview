@@ -23,6 +23,9 @@ export interface IpRegistrySnapshot {
   items: IndependentPivotItem[];
 }
 
+/** Search positions only. Never cache a winning pivot or a lock across steps. */
+export type HtfLockHints = Map<FlagProTimeframe, Uint32Array>;
+
 /**
  * Registry maintaining Independent Pivots across the Top-Down timeframe cascade
  * (`1W -> 1D -> 4h -> 1h -> 15m -> 5m -> 1m`).
@@ -38,7 +41,11 @@ export class IndependentPivotRegistry {
   private settings: FlagProSettings;
   private skipIds: boolean;
 
-  constructor(settings: FlagProSettings, pointSize: number, skipIds = false) {
+  constructor(
+    settings: FlagProSettings, pointSize: number, skipIds = false,
+    private readonly lockHints?: HtfLockHints,
+    private readonly fastSaturated = false,
+  ) {
     this.settings = settings;
     this.pointSize = pointSize > 0 ? pointSize : 0.0001;
     this.skipIds = skipIds;
@@ -57,6 +64,7 @@ export class IndependentPivotRegistry {
         ...it,
         tfTags: [...it.tfTags],
         sourceTfs: [...it.sourceTfs],
+        ...(it.structuralTurnTfs ? { structuralTurnTfs: [...it.structuralTurnTfs] } : {}),
       };
     }
     return { items };
@@ -75,9 +83,11 @@ export class IndependentPivotRegistry {
         x.isHigh !== y.isHigh ||
         x.hasIP !== y.hasIP ||
         x.fromBoxEdgeLock !== y.fromBoxEdgeLock ||
+        x.isStructuralTurn !== y.isStructuralTurn ||
         x.pending !== y.pending ||
         x.tfTags.length !== y.tfTags.length ||
-        x.sourceTfs.length !== y.sourceTfs.length
+        x.sourceTfs.length !== y.sourceTfs.length ||
+        (x.structuralTurnTfs?.length ?? 0) !== (y.structuralTurnTfs?.length ?? 0)
       ) {
         return false;
       }
@@ -86,6 +96,11 @@ export class IndependentPivotRegistry {
       }
       for (let k = 0; k < x.sourceTfs.length; k++) {
         if (x.sourceTfs[k] !== y.sourceTfs[k]) return false;
+      }
+      if (x.structuralTurnTfs && y.structuralTurnTfs) {
+        for (let k = 0; k < x.structuralTurnTfs.length; k++) {
+          if (x.structuralTurnTfs[k] !== y.structuralTurnTfs[k]) return false;
+        }
       }
     }
     return true;
@@ -106,6 +121,7 @@ export class IndependentPivotRegistry {
         ...it,
         tfTags: [...it.tfTags],
         sourceTfs: [...it.sourceTfs],
+        ...(it.structuralTurnTfs ? { structuralTurnTfs: [...it.structuralTurnTfs] } : {}),
       };
       this.items.push(cloned);
       if (cloned.fromBoxEdgeLock) this.lockedItems.push(cloned);
@@ -158,8 +174,18 @@ export class IndependentPivotRegistry {
     hasIP: boolean;
     fromBoxEdgeLock: boolean;
     pending?: boolean;
+    isStructuralTurn?: boolean;
   }): IndependentPivotItem {
-    const { timestampMs, price, isHigh, tf, hasIP, fromBoxEdgeLock, pending } = params;
+    const {
+      timestampMs,
+      price,
+      isHigh,
+      tf,
+      hasIP,
+      fromBoxEdgeLock,
+      pending,
+      isStructuralTurn,
+    } = params;
     const tfTag = FLAGPRO_TF_LABELS[tf];
     const timeTolMs = Math.max(FLAGPRO_TF_SECONDS[tf] * 1000, IP_BUCKET_MS);
     const priceTol = Math.max(this.pointSize * 12, Math.abs(price) * 0.00012);
@@ -214,6 +240,11 @@ export class IndependentPivotRegistry {
       const found = foundEntry.item;
       const wasLocked = found.fromBoxEdgeLock;
       if (hasIP) found.hasIP = true;
+      if (isStructuralTurn) {
+        found.isStructuralTurn = true;
+        if (!found.structuralTurnTfs) found.structuralTurnTfs = [tf];
+        else if (!found.structuralTurnTfs.includes(tf)) found.structuralTurnTfs.push(tf);
+      }
       if (pending !== undefined) {
         // A lock that only now arrives decides alone; an existing lock is kept non-pending.
         found.pending = found.fromBoxEdgeLock
@@ -278,6 +309,9 @@ export class IndependentPivotRegistry {
       isHigh,
       hasIP,
       fromBoxEdgeLock,
+      ...(isStructuralTurn === true
+        ? { isStructuralTurn: true, structuralTurnTfs: [tf] }
+        : {}),
       pending: pending === true ? true : undefined,
       tfTags: [tfTag],
       sourceTfs: [tf],
@@ -359,28 +393,59 @@ export class IndependentPivotRegistry {
     const curTag = FLAGPRO_TF_LABELS[currentTf];
 
     let isSorted = true;
+    let hasNaN = false;
+    let hints = this.lockHints;
+    const firstTs = pivots[0].timestampMs;
+    const lastTs = pivots[pivots.length - 1].timestampMs;
+    let previousTs = firstTs;
+    if (!(firstTs >= firstTs)) hasNaN = true;
     for (let i = 1; i < pivots.length; i++) {
-      if (pivots[i].timestampMs < pivots[i - 1].timestampMs) {
-        isSorted = false;
-        break;
+      const ts = pivots[i].timestampMs;
+      if (!(ts >= previousTs)) {
+        if (ts < previousTs) {
+          isSorted = false;
+          break;
+        }
+        hasNaN = true;
+        hints = undefined; // NaN: retain the original search without hinting.
+      }
+      previousTs = ts;
+    }
+
+    let starts: Uint32Array | undefined;
+    // A one-pivot recovery probe must not overwrite the main series' hints.
+    if (hints && isSorted && pivots.length > 1) {
+      starts = hints.get(currentTf);
+      if (!starts || starts.length < this.lockedItems.length) {
+        starts = new Uint32Array(Math.max(this.lockedItems.length, (starts?.length ?? 0) * 2));
+        hints.set(currentTf, starts);
       }
     }
+    const canBoundSkip = Boolean(starts || (this.fastSaturated && isSorted && !hasNaN));
 
     for (let ipIdx = 0; ipIdx < this.lockedItems.length; ipIdx++) {
       const ip = this.lockedItems[ipIdx];
 
       let maxHtfSec = 0;
       const srcTfs = ip.sourceTfs;
-      for (let s = 0; s < srcTfs.length; s++) {
-        const sec = FLAGPRO_TF_SECONDS[srcTfs[s]];
-        if (sec > curSec && sec > maxHtfSec) {
-          maxHtfSec = sec;
+      if (srcTfs.length === 1) {
+        const sec = FLAGPRO_TF_SECONDS[srcTfs[0]];
+        if (sec > curSec) maxHtfSec = sec;
+      } else {
+        for (let s = 0; s < srcTfs.length; s++) {
+          const sec = FLAGPRO_TF_SECONDS[srcTfs[s]];
+          if (sec > curSec && sec > maxHtfSec) {
+            maxHtfSec = sec;
+          }
         }
       }
       if (maxHtfSec === 0) continue;
 
       // Allow matching within the HTF candle span around exact wick timestamp
       const timeWindowMs = maxHtfSec * 1000;
+      const minTs = ip.timestampMs - timeWindowMs;
+      const maxTs = ip.timestampMs + timeWindowMs;
+      if (canBoundSkip && (maxTs < firstTs || minTs > lastTs)) continue;
       const priceTol = Math.max(
         this.pointSize * 15,
         Math.abs(ip.price) * 0.0002
@@ -388,17 +453,24 @@ export class IndependentPivotRegistry {
 
       let bestPivotIdx = -1;
       let bestPriceDiff = Number.POSITIVE_INFINITY;
-      const minTs = ip.timestampMs - timeWindowMs;
-      const maxTs = ip.timestampMs + timeWindowMs;
 
       if (isSorted) {
-        let lo = 0;
-        let hi = pivots.length;
-        while (lo < hi) {
-          const mid = (lo + hi) >>> 1;
-          if (pivots[mid].timestampMs < minTs) lo = mid + 1;
-          else hi = mid;
+        // Even if the window slid or registry order changed, these two inequalities
+        // prove the exact lower bound, including the first of equal timestamps.
+        let lo = starts ? starts[ipIdx] : 0;
+        // A capped M1 series often loses exactly one pivot at its left edge.
+        if (lo > 0 && lo <= pivots.length && pivots[lo - 1].timestampMs >= minTs) lo--;
+        if (!starts || lo >= pivots.length || !(pivots[lo].timestampMs >= minTs) ||
+            (lo > 0 && pivots[lo - 1].timestampMs >= minTs)) {
+          lo = 0;
+          let hi = pivots.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (pivots[mid].timestampMs < minTs) lo = mid + 1;
+            else hi = mid;
+          }
         }
+        if (starts) starts[ipIdx] = lo;
         for (let i = lo; i < pivots.length; i++) {
           const p = pivots[i];
           if (p.timestampMs > maxTs) break;
@@ -407,6 +479,7 @@ export class IndependentPivotRegistry {
           if (dp <= priceTol && dp < bestPriceDiff) {
             bestPriceDiff = dp;
             bestPivotIdx = i;
+            if (starts && dp === 0) break; // The first exact match wins ties.
           }
         }
       } else {
@@ -425,14 +498,19 @@ export class IndependentPivotRegistry {
 
       if (bestPivotIdx >= 0) {
         const target = pivots[bestPivotIdx];
-        const existingLocks = target.lockedByHTF ? [...target.lockedByHTF] : [];
-        for (let s = 0; s < srcTfs.length; s++) {
-          const htf = srcTfs[s];
-          if (FLAGPRO_TF_SECONDS[htf] > curSec && !existingLocks.includes(htf)) {
-            existingLocks.push(htf);
+        if (starts && srcTfs.length === 1 && !target.lockedByHTF) {
+          // maxHtfSec already proved the sole source is higher. Never alias sourceTfs.
+          target.lockedByHTF = [srcTfs[0]];
+        } else {
+          const existingLocks = target.lockedByHTF ? [...target.lockedByHTF] : [];
+          for (let s = 0; s < srcTfs.length; s++) {
+            const htf = srcTfs[s];
+            if (FLAGPRO_TF_SECONDS[htf] > curSec && !existingLocks.includes(htf)) {
+              existingLocks.push(htf);
+            }
           }
+          target.lockedByHTF = existingLocks;
         }
-        target.lockedByHTF = existingLocks;
 
         // Also attach currentTf tag onto the IndependentPivotItem so OInner on currentTf pairs cleanly with it
         if (!ip.tfTags.includes(curTag)) {

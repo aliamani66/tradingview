@@ -64,6 +64,30 @@ function findFinestCandleAtTs(
   };
 }
 
+// Direction and lifetime are invariant during this scan. Preserve input order for equal scores.
+export function indexReactionBoxes(boxes: FlagBoxItem[], settings: FlagProSettings) {
+  type Entry = { box: FlagBoxItem; formed: number; end: number };
+  const highs: Entry[] = [];
+  const lows: Entry[] = [];
+  for (const box of boxes) {
+    const side = getEffectiveBoxBullish(box, settings) ? lows : highs;
+    const broken = box.mitigationTimeMs && box.mitigationTimeMs > 0 ? box.mitigationTimeMs : box.t2Ms;
+    side.push({
+      box,
+      formed: Math.max(box.confirmationTimeMs, box.topPivotTimeMs, box.bottomPivotTimeMs),
+      end: box.isMitigated ? broken : Infinity,
+    });
+  }
+  return (high: boolean, time: number) => {
+    const matches: FlagBoxItem[] = [];
+    for (const e of high ? highs : lows) {
+      if (time <= e.formed || e.end < time) continue;
+      matches.push(e.box);
+    }
+    return matches;
+  };
+}
+
 interface DirectReactionMatch {
   ok: boolean;
   score: number;
@@ -437,6 +461,7 @@ export function resolveIndepPivotSourceNodes(params: {
     (b) => FLAGPRO_TF_SECONDS[b.tf] <= FLAGPRO_TF_SECONDS['1h']
   );
   const combinedStandardPool = [...activeBoxes, ...eligibleBackgroundPool];
+  const ipCandidates = indexReactionBoxes(combinedStandardPool, settings);
   const promotedMap = new Map<string, FlagBoxItem>();
 
   // Measure post-IP displacement using the finest series covering `ip.timestampMs` onward
@@ -489,7 +514,7 @@ export function resolveIndepPivotSourceNodes(params: {
       0
     );
 
-    for (const b of combinedStandardPool) {
+    for (const b of ipCandidates(ip.isHigh, ip.timestampMs)) {
       // A hidden (`showBoxes=false`) intraday box can only be promoted as the source of a strictly higher-TF IP.
       if (!activeIds.has(b.id) && maxIpSec > 0 && FLAGPRO_TF_SECONDS[b.tf] >= maxIpSec) {
         continue;
@@ -641,6 +666,8 @@ export function detectBoxStructuralReactions(params: {
   const promotedBgList: FlagBoxItem[] = [];
 
   const maxRecentPivotsToScan = 60;
+  const trackedAt = indexReactionBoxes(trackedBoxes, settings);
+  const backgroundAt = indexReactionBoxes(backgroundMicroBoxes, settings);
   let significantEvaluated = 0;
 
   for (let i = chartZigZag.length - 1; i >= 0; i--) {
@@ -672,7 +699,7 @@ export function detectBoxStructuralReactions(params: {
 
     let hasFineM1Match = false;
 
-    for (const b of trackedBoxes) {
+    for (const b of trackedAt(p.isHigh, p.timestampMs)) {
       const res = evaluateDirectNodeReaction({
         box: b,
         pivotPrice: p.price,
@@ -707,7 +734,7 @@ export function detectBoxStructuralReactions(params: {
       backgroundMicroBoxes.length > 0
     ) {
       let bestBgMatch: { box: FlagBoxItem; score: number } | null = null;
-      for (const bg of backgroundMicroBoxes) {
+      for (const bg of backgroundAt(p.isHigh, p.timestampMs)) {
         if (trackedIds.has(bg.id)) continue;
         const res = evaluateDirectNodeReaction({
           box: bg,

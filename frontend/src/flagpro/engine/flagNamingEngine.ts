@@ -12,7 +12,63 @@ import {
   RSOriginLineItem,
   TF_TOP_DOWN_ORDER,
 } from '../types';
-import { buildNodeIdentity, formatNodeName, resolveTradeDirection } from './nodeIdentity';
+import {
+  buildNodeIdentity,
+  createIdentityTemplateCache,
+  formatNodeName,
+  IdentityTemplateCache,
+  resolveCachedNodeIdentity,
+  resolveTradeDirection,
+} from './nodeIdentity';
+import { createDpWorkspace, type DpWorkspace } from './edgeBreakEngine';
+import { createMouthWorkspace, type MouthWorkspace } from './mouthEngine';
+
+export class RoleWorkspace {
+  identityCache: IdentityTemplateCache = createIdentityTemplateCache();
+  mouth: MouthWorkspace = createMouthWorkspace();
+  dp: DpWorkspace = createDpWorkspace();
+  rsBull: RsPoolIndex = emptyRsPool();
+  rsBear: RsPoolIndex = emptyRsPool();
+  rsBullBoxes: FlagBoxItem[] = [];
+  rsBearBoxes: FlagBoxItem[] = [];
+  rsSlots: Array<RsBreakCacheEntry | undefined> = [];
+  rsKeys: number[] = [];
+  originBoxesByTf: FlagBoxItem[][] = [[], [], [], [], [], [], []];
+  originBullIdx: Int32Array = new Int32Array(0);
+  originBearIdx: Int32Array = new Int32Array(0);
+  originBullStart: Float64Array = new Float64Array(0);
+  originBearStart: Float64Array = new Float64Array(0);
+  originSortTmp: Int32Array = new Int32Array(0);
+
+  reset(): void {
+    this.identityCache.clear();
+    this.rsSlots.length = 0;
+    this.rsKeys.length = 0;
+  }
+}
+
+function hasStr(arr: string[], val: string): boolean {
+  for (let i = 0; i < arr.length; i++) if (arr[i] === val) return true;
+  return false;
+}
+
+function emptyRsPool(): RsPoolIndex {
+  return {
+    boxes: [], nb: 0,
+    minStart: new Float64Array(0), maxStart: new Float64Array(0), maxEnd: new Float64Array(0),
+    minShape: new Float64Array(0), maxShape: new Float64Array(0),
+    minBottom: new Float64Array(0), maxTop: new Float64Array(0),
+    t1Base: 0, t1Head: new Int32Array(0), t1Next: new Int32Array(0), t1Touched: [], t1Ready: false,
+    shapeOrderAll: [], shapeTimesAll: new Float64Array(0),
+    shapeOrderByTf: [[], [], [], [], [], [], []],
+    shapeTimesByTf: [
+      new Float64Array(0), new Float64Array(0), new Float64Array(0), new Float64Array(0),
+      new Float64Array(0), new Float64Array(0), new Float64Array(0),
+    ],
+    shapeReady: false,
+  };
+}
+import { packTfMinutePairKey } from './boxDetector';
 import { findBarIndexMs } from './pivotTimeMapper';
 import {
   CandleRangeIndex,
@@ -76,15 +132,28 @@ export function resolveAnchorTimeframes(
 interface PreBucketedIps {
   byTf: Record<FlagProTimeframe, IndependentPivotItem[]>;
   lockedByTf: Record<FlagProTimeframe, IndependentPivotItem[]>;
+  turnByTf: Record<FlagProTimeframe, IndependentPivotItem[]>;
   sortedAll: IndependentPivotItem[];
 }
 
 function buildPreBucketedIps(indepPivots: IndependentPivotItem[]): PreBucketedIps {
-  const sortedAll = [...indepPivots].sort((a, b) => a.timestampMs - b.timestampMs);
+  let alreadySorted = true;
+  for (let i = 1; i < indepPivots.length; i++) {
+    if (indepPivots[i].timestampMs < indepPivots[i - 1].timestampMs) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  const sortedAll = alreadySorted
+    ? indepPivots
+    : [...indepPivots].sort((a, b) => a.timestampMs - b.timestampMs);
   const byTf: Record<FlagProTimeframe, IndependentPivotItem[]> = {
     '1W': [], '1D': [], '4h': [], '1h': [], '15m': [], '5m': [], '1m': [],
   };
   const lockedByTf: Record<FlagProTimeframe, IndependentPivotItem[]> = {
+    '1W': [], '1D': [], '4h': [], '1h': [], '15m': [], '5m': [], '1m': [],
+  };
+  const turnByTf: Record<FlagProTimeframe, IndependentPivotItem[]> = {
     '1W': [], '1D': [], '4h': [], '1h': [], '15m': [], '5m': [], '1m': [],
   };
   for (let i = 0; i < sortedAll.length; i++) {
@@ -96,8 +165,12 @@ function buildPreBucketedIps(indepPivots: IndependentPivotItem[]): PreBucketedIp
     if (ip.fromBoxEdgeLock) {
       for (let s = 0; s < src.length; s++) lockedByTf[src[s]].push(ip);
     }
+    if (ip.isStructuralTurn === true) {
+      const turnSrc = ip.structuralTurnTfs ?? src;
+      for (let s = 0; s < turnSrc.length; s++) turnByTf[turnSrc[s]].push(ip);
+    }
   }
-  return { byTf, lockedByTf, sortedAll };
+  return { byTf, lockedByTf, turnByTf, sortedAll };
 }
 
 function resolveAnchorIpsForTimeframe(
@@ -136,15 +209,13 @@ function resolveAnchorIpsForTimeframe(
   const checkedHtfList = resolveAnchorTimeframes(tf, settings);
 
   if (checkedHtfList.length === 1) {
-    const single = bucketed.lockedByTf[checkedHtfList[0]];
-    if (single.length > 0) {
-      return {
-        ips: single,
-        usingCrossTf: true,
-        sourceLabel: FLAGPRO_TF_LABELS[checkedHtfList[0]],
-        anchorTfs: checkedHtfList,
-      };
-    }
+    const single = bucketed.turnByTf[checkedHtfList[0]];
+    return {
+      ips: single,
+      usingCrossTf: true,
+      sourceLabel: FLAGPRO_TF_LABELS[checkedHtfList[0]],
+      anchorTfs: checkedHtfList,
+    };
   } else if (checkedHtfList.length > 1) {
     let m0 = false, m1 = false, m2 = false, m3 = false, m4 = false, m5 = false, m6 = false;
     for (let i = 0; i < checkedHtfList.length; i++) {
@@ -161,8 +232,8 @@ function resolveAnchorIpsForTimeframe(
     const all = bucketed.sortedAll;
     for (let i = 0; i < all.length; i++) {
       const ip = all[i];
-      if (!ip.fromBoxEdgeLock) continue;
-      const src = ip.sourceTfs;
+      if (ip.isStructuralTurn !== true) continue;
+      const src = ip.structuralTurnTfs ?? ip.sourceTfs;
       let hit = false;
       for (let s = 0; s < src.length; s++) {
         const t = src[s];
@@ -176,15 +247,13 @@ function resolveAnchorIpsForTimeframe(
       }
       if (hit) htfIps.push(ip);
     }
-    if (htfIps.length > 0) {
-      const label = checkedHtfList.map((t) => FLAGPRO_TF_LABELS[t]).join(',');
-      return {
-        ips: htfIps,
-        usingCrossTf: true,
-        sourceLabel: label,
-        anchorTfs: checkedHtfList,
-      };
-    }
+    const label = checkedHtfList.map((t) => FLAGPRO_TF_LABELS[t]).join(',');
+    return {
+      ips: htfIps,
+      usingCrossTf: true,
+      sourceLabel: label,
+      anchorTfs: checkedHtfList,
+    };
   }
 
   return {
@@ -227,15 +296,221 @@ function upperBoundCandStart(cands: IndexedBoxCand[], ltTimeMs: number): number 
  * 1. Cross-Timeframe & Same-Timeframe `Origin` (`OInner`) and `LS` (`Pre-IP`) Pairing Engine.
  * Supports e.g. finding `5m Origin` and `1m Origin` directly from `1h` Independent Pivots!
  */
+const RS_TF_IDX: Record<FlagProTimeframe, number> = {
+  '1W': 0, '1D': 1, '4h': 2, '1h': 3, '15m': 4, '5m': 5, '1m': 6,
+};
+
+function sortIntIndicesByStart(order: number[], boxes: FlagBoxItem[]): void {
+  order.sort((a, b) => {
+    const sa = boxes[a].shapeStartMs ?? boxes[a].t1Ms;
+    const sb = boxes[b].shapeStartMs ?? boxes[b].t1Ms;
+    return sa - sb || a - b;
+  });
+}
+
+function buildOriginFastBuffers(
+  tfBoxes: FlagBoxItem[],
+  ws: RoleWorkspace,
+): {
+  bullCount: number;
+  bearCount: number;
+  bullIdx: Int32Array;
+  bearIdx: Int32Array;
+  bullStart: Float64Array;
+  bearStart: Float64Array;
+} {
+  const n = tfBoxes.length;
+  if (ws.originBullIdx.length < n) {
+    const cap = Math.max(n, ws.originBullIdx.length * 2, 128);
+    ws.originBullIdx = new Int32Array(cap);
+    ws.originBearIdx = new Int32Array(cap);
+    ws.originBullStart = new Float64Array(cap);
+    ws.originBearStart = new Float64Array(cap);
+    ws.originSortTmp = new Int32Array(cap);
+  }
+  const bullIdx = ws.originBullIdx;
+  const bearIdx = ws.originBearIdx;
+  const bullStart = ws.originBullStart;
+  const bearStart = ws.originBearStart;
+  let bullCount = 0;
+  let bearCount = 0;
+  let bullSorted = true;
+  let bearSorted = true;
+  let prevBull = -Infinity;
+  let prevBear = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const c = tfBoxes[i];
+    const s = c.shapeStartMs ?? c.t1Ms;
+    if (c.isBullish) {
+      if (s < prevBull) bullSorted = false;
+      prevBull = s;
+      bullIdx[bullCount] = i;
+      bullStart[bullCount] = s;
+      bullCount++;
+    } else {
+      if (s < prevBear) bearSorted = false;
+      prevBear = s;
+      bearIdx[bearCount] = i;
+      bearStart[bearCount] = s;
+      bearCount++;
+    }
+  }
+  const sortPair = (idxArr: Int32Array, stArr: Float64Array, len: number) => {
+    const tmp: number[] = new Array(len);
+    for (let i = 0; i < len; i++) tmp[i] = idxArr[i];
+    tmp.sort((a, b) => ((tfBoxes[a].shapeStartMs ?? tfBoxes[a].t1Ms) - (tfBoxes[b].shapeStartMs ?? tfBoxes[b].t1Ms)) || (a - b));
+    for (let i = 0; i < len; i++) {
+      const oi = tmp[i];
+      idxArr[i] = oi;
+      stArr[i] = tfBoxes[oi].shapeStartMs ?? tfBoxes[oi].t1Ms;
+    }
+  };
+  if (!bullSorted) sortPair(bullIdx, bullStart, bullCount);
+  if (!bearSorted) sortPair(bearIdx, bearStart, bearCount);
+  return { bullCount, bearCount, bullIdx, bearIdx, bullStart, bearStart };
+}
+
 export function processOriginAndLSBoxes(params: {
   boxes: FlagBoxItem[];
   indepPivots: IndependentPivotItem[];
   settings: FlagProSettings;
+  roleWorkspace?: RoleWorkspace;
+  fastSaturated?: boolean;
 }): void {
-  const { boxes, indepPivots, settings } = params;
+  const { boxes, indepPivots, settings, roleWorkspace, fastSaturated = false } = params;
   if (boxes.length === 0 || indepPivots.length === 0) return;
 
   const bucketedIps = buildPreBucketedIps(indepPivots);
+
+  if (fastSaturated && roleWorkspace) {
+    const byTf = roleWorkspace.originBoxesByTf;
+    for (let t = 0; t < 7; t++) byTf[t].length = 0;
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      byTf[RS_TF_IDX[b.tf]].push(b);
+    }
+
+    for (const tf of TF_TOP_DOWN_ORDER) {
+      const tfBoxes = byTf[RS_TF_IDX[tf]];
+      if (tfBoxes.length === 0) continue;
+
+      if (settings.enableLS) {
+        for (let i = 0; i < tfBoxes.length; i++) {
+          const b = tfBoxes[i];
+          if (b.isPreIP) {
+            b.isLSBull = b.targetIPIsHigh;
+            if (!hasStr(b.rsTags, 'LS')) b.rsTags.push('LS');
+          }
+        }
+      }
+
+      const { ips, usingCrossTf, anchorTfs } = resolveAnchorIpsForTimeframe(
+        tf,
+        bucketedIps,
+        settings
+      );
+      if (ips.length === 0) continue;
+
+      const { bullCount, bearCount, bullIdx, bearIdx, bullStart, bearStart } =
+        buildOriginFastBuffers(tfBoxes, roleWorkspace);
+      let bullPreHi = 0;
+      let bearPreHi = 0;
+      let bullPostLo = 0;
+      let bearPostLo = 0;
+      const defaultOriginFallback = FLAGPRO_TF_LABELS[anchorTfs[0] || tf];
+      const singleAnchor = anchorTfs.length === 1;
+      const singleAnchorTf = anchorTfs[0];
+      const singleAnchorLabel = FLAGPRO_TF_LABELS[singleAnchorTf];
+      const computeIpOriginLabel = (ip: IndependentPivotItem): string => {
+        if (singleAnchor) {
+          return ip.sourceTfs.includes(singleAnchorTf)
+            ? singleAnchorLabel
+            : defaultOriginFallback;
+        }
+        let out = '';
+        for (let a = 0; a < anchorTfs.length; a++) {
+          const aTf = anchorTfs[a];
+          if (ip.sourceTfs.includes(aTf)) {
+            out = out ? `${out},${FLAGPRO_TF_LABELS[aTf]}` : FLAGPRO_TF_LABELS[aTf];
+          }
+        }
+        return out || defaultOriginFallback;
+      };
+
+      const wantLs = usingCrossTf && settings.enableLS;
+      const wantOi = settings.enableOInner;
+      for (let k = 0; k < ips.length; k++) {
+        const ip = ips[k];
+        const pivotTimeMs = ip.timestampMs;
+        const prevPivotTimeMs = k > 0 ? ips[k - 1].timestampMs : 0;
+        const nextPivotTimeMs = k < ips.length - 1 ? ips[k + 1].timestampMs : 0;
+        const isHigh = ip.isHigh;
+        let cachedIpOriginLabel: string | null = null;
+
+        if (wantLs) {
+          const matchLen = isHigh ? bullCount : bearCount;
+          const matchStart = isHigh ? bullStart : bearStart;
+          const matchIdx = isHigh ? bullIdx : bearIdx;
+          let hi = isHigh ? bullPreHi : bearPreHi;
+          while (hi < matchLen && matchStart[hi] < pivotTimeMs) hi++;
+          if (isHigh) bullPreHi = hi;
+          else bearPreHi = hi;
+
+          if (hi > 0) {
+            let idx = hi - 1;
+            const bestStart = matchStart[idx];
+            if (bestStart > -1 && !(prevPivotTimeMs > 0 && bestStart <= prevPivotTimeMs)) {
+              while (idx > 0 && matchStart[idx - 1] === bestStart) idx--;
+              const lastPreBox = tfBoxes[matchIdx[idx]];
+              if (!lastPreBox.lsSourceTfTag) {
+                cachedIpOriginLabel ??= computeIpOriginLabel(ip);
+                lastPreBox.isPreIP = true;
+                lastPreBox.isLSBull = isHigh;
+                lastPreBox.lsSourceTfTag = cachedIpOriginLabel;
+                lastPreBox.lsAnchorIpPrice = ip.price;
+                lastPreBox.targetIPTimeMs = pivotTimeMs;
+                lastPreBox.targetIPIsHigh = isHigh;
+                if (!hasStr(lastPreBox.rsTags, 'LS')) {
+                  lastPreBox.rsTags.push('LS');
+                }
+              }
+            }
+          }
+        }
+
+        if (wantOi) {
+          const oppLen = isHigh ? bearCount : bullCount;
+          const oppStart = isHigh ? bearStart : bullStart;
+          const oppIdx = isHigh ? bearIdx : bullIdx;
+          const minStart = pivotTimeMs - 60_000;
+          let lo = isHigh ? bearPostLo : bullPostLo;
+          while (lo < oppLen && oppStart[lo] < minStart) lo++;
+          if (isHigh) bearPostLo = lo;
+          else bullPostLo = lo;
+
+          for (let j = lo; j < oppLen; j++) {
+            if (nextPivotTimeMs > 0 && oppStart[j] >= nextPivotTimeMs) break;
+            const box = tfBoxes[oppIdx[j]];
+            if (box.isOInner) continue;
+            box.isOInner = true;
+            box.isOInnerBull = !isHigh;
+            box.isBullish = !isHigh;
+            box.originSourceTfTag = usingCrossTf
+              ? (cachedIpOriginLabel ?? computeIpOriginLabel(ip))
+              : '';
+            box.originAnchorIpPrice = ip.price;
+            box.originAnchorIpTimeMs = pivotTimeMs;
+            box.originAnchorIpIsHigh = isHigh;
+            if (!hasStr(box.rsTags, 'Origin')) {
+              box.rsTags.push('Origin');
+            }
+            break;
+          }
+        }
+      }
+    }
+    return;
+  }
 
   const boxesByTf = new Map<FlagProTimeframe, FlagBoxItem[]>();
   for (const b of boxes) {
@@ -251,29 +526,22 @@ export function processOriginAndLSBoxes(params: {
     const tfBoxes = boxesByTf.get(tf);
     if (!tfBoxes || tfBoxes.length === 0) continue;
 
+    if (settings.enableLS) {
+      for (let i = 0; i < tfBoxes.length; i++) {
+        const b = tfBoxes[i];
+        if (b.isPreIP) {
+          b.isLSBull = b.targetIPIsHigh;
+          if (!hasStr(b.rsTags, 'LS')) b.rsTags.push('LS');
+        }
+      }
+    }
+
     const { ips, usingCrossTf, anchorTfs } = resolveAnchorIpsForTimeframe(
       tf,
       bucketedIps,
       settings
     );
     if (ips.length === 0) continue;
-
-    // When anchored to a cross-TF Independent Pivot (e.g. 5m/1m anchored to H1),
-    // recompute LS & Origin strictly relative to those HTF Independent Pivots!
-    if (usingCrossTf) {
-      for (const b of tfBoxes) {
-        b.isPreIP = false;
-        b.isLSBull = false;
-        b.lsSourceTfTag = '';
-        b.lsAnchorIpPrice = undefined;
-        b.targetIPTimeMs = 0;
-        b.targetIPIsHigh = false;
-        if (b.rsTags.length > 0) {
-          const lsIdx = b.rsTags.indexOf('LS');
-          if (lsIdx >= 0) b.rsTags.splice(lsIdx, 1);
-        }
-      }
-    }
 
     const bullCands: IndexedBoxCand[] = [];
     const bearCands: IndexedBoxCand[] = [];
@@ -351,7 +619,7 @@ export function processOriginAndLSBoxes(params: {
             lastPreBox = matchCands[idx].box;
           }
         }
-        if (lastPreBox && !lastPreBox.isPreIP) {
+        if (lastPreBox && !lastPreBox.lsSourceTfTag) {
           cachedIpOriginLabel ??= computeIpOriginLabel(ip);
           lastPreBox.isPreIP = true;
           lastPreBox.isLSBull = isHigh;
@@ -359,7 +627,7 @@ export function processOriginAndLSBoxes(params: {
           lastPreBox.lsAnchorIpPrice = ip.price;
           lastPreBox.targetIPTimeMs = pivotTimeMs;
           lastPreBox.targetIPIsHigh = isHigh;
-          if (!lastPreBox.rsTags.includes('LS')) {
+          if (!hasStr(lastPreBox.rsTags, 'LS')) {
             lastPreBox.rsTags.push('LS');
           }
         }
@@ -394,7 +662,7 @@ export function processOriginAndLSBoxes(params: {
           firstPostBox.originAnchorIpTimeMs = pivotTimeMs;
           firstPostBox.originAnchorIpIsHigh = isHigh;
 
-          if (!firstPostBox.rsTags.includes('Origin')) {
+          if (!hasStr(firstPostBox.rsTags, 'Origin')) {
             firstPostBox.rsTags.push('Origin');
           }
         }
@@ -405,36 +673,242 @@ export function processOriginAndLSBoxes(params: {
 
 // Preserve detector order for ties. A block can be skipped only when none
 // of its boxes can cover the break or be the first subsequent shape.
-const RS_BLOCK = 16;
-function indexRsPool(boxes: FlagBoxItem[]) {
-  const blocks = [];
-  for (let i = 0; i < boxes.length; i += RS_BLOCK) {
-    let minStart = Infinity, maxStart = -Infinity, maxEnd = -Infinity;
-    let minShape = Infinity, maxShape = -Infinity;
-    const end = Math.min(i + RS_BLOCK, boxes.length);
-    for (let j = i; j < end; j++) {
-      const b = boxes[j];
-      minStart = Math.min(minStart, b.t1Ms);
-      maxStart = Math.max(maxStart, b.t1Ms);
-      maxEnd = Math.max(maxEnd, b.t2Ms);
-      const shape = b.shapeStartMs ?? b.t1Ms;
-      minShape = Math.min(minShape, shape);
-      maxShape = Math.max(maxShape, shape);
-    }
-    blocks.push({ i, end, minStart, maxStart, maxEnd, minShape, maxShape });
+const RS_BLOCK_SHIFT = 4;
+const RS_BLOCK = 1 << RS_BLOCK_SHIFT; // 16
+const RS_TIME_BUCKET_MS = 4 * 3_600_000;
+const RS_TIME_MAX_SPAN = 4096;
+const RS_TIME_QUERY_CAP = 16;
+
+interface RsPoolIndex {
+  boxes: FlagBoxItem[];
+  nb: number;
+  minStart: Float64Array;
+  maxStart: Float64Array;
+  maxEnd: Float64Array;
+  minShape: Float64Array;
+  maxShape: Float64Array;
+  minBottom: Float64Array;
+  maxTop: Float64Array;
+  t1Base: number;
+  t1Head: Int32Array;
+  t1Next: Int32Array;
+  t1Touched: number[];
+  t1Ready: boolean;
+  shapeOrderAll: number[];
+  shapeTimesAll: Float64Array;
+  shapeOrderByTf: number[][];
+  shapeTimesByTf: Float64Array[];
+  shapeReady: boolean;
+}
+
+function indexRsPoolInto(boxes: FlagBoxItem[], pool: RsPoolIndex, fastSaturated = false): RsPoolIndex {
+  const n = boxes.length;
+  const nb = (n + RS_BLOCK - 1) >>> RS_BLOCK_SHIFT;
+  if (pool.minStart.length < nb) {
+    const cap = Math.max(nb, pool.minStart.length * 2, 16);
+    pool.minStart = new Float64Array(cap);
+    pool.maxStart = new Float64Array(cap);
+    pool.maxEnd = new Float64Array(cap);
+    pool.minShape = new Float64Array(cap);
+    pool.maxShape = new Float64Array(cap);
+    pool.minBottom = new Float64Array(cap);
+    pool.maxTop = new Float64Array(cap);
   }
-  return { boxes, blocks };
+  pool.boxes = boxes;
+  pool.nb = nb;
+  pool.t1Ready = false;
+  pool.shapeReady = false;
+  const { minStart, maxStart, maxEnd, minShape, maxShape, minBottom, maxTop } = pool;
+  let globalMinT1 = Infinity;
+  let globalMaxT1 = -Infinity;
+  for (let blk = 0; blk < nb; blk++) {
+    const start = blk << RS_BLOCK_SHIFT;
+    const end = Math.min(start + RS_BLOCK, n);
+    let mnS = Infinity, mxS = -Infinity, mxE = -Infinity;
+    let mnSh = Infinity, mxSh = -Infinity;
+    let mnB = Infinity, mxT = -Infinity;
+    for (let j = start; j < end; j++) {
+      const b = boxes[j];
+      if (b.t1Ms < mnS) mnS = b.t1Ms;
+      if (b.t1Ms > mxS) mxS = b.t1Ms;
+      if (b.t2Ms > mxE) mxE = b.t2Ms;
+      const shape = b.shapeStartMs ?? b.t1Ms;
+      if (shape < mnSh) mnSh = shape;
+      if (shape > mxSh) mxSh = shape;
+      if (b.bottom < mnB) mnB = b.bottom;
+      if (b.top > mxT) mxT = b.top;
+    }
+    minStart[blk] = mnS;
+    maxStart[blk] = mxS;
+    maxEnd[blk] = mxE;
+    minShape[blk] = mnSh;
+    maxShape[blk] = mxSh;
+    minBottom[blk] = mnB;
+    maxTop[blk] = mxT;
+    if (mnS < globalMinT1) globalMinT1 = mnS;
+    if (mxS > globalMaxT1) globalMaxT1 = mxS;
+  }
+
+  if (fastSaturated && n > 0) {
+    const baseBucket = Math.floor(globalMinT1 / RS_TIME_BUCKET_MS);
+    const span = Math.floor(globalMaxT1 / RS_TIME_BUCKET_MS) - baseBucket + 1;
+    if (Number.isFinite(span) && span > 0 && span <= RS_TIME_MAX_SPAN) {
+      const oldHead = pool.t1Head;
+      const touched = pool.t1Touched;
+      for (let i = 0; i < touched.length; i++) oldHead[touched[i]] = -1;
+      touched.length = 0;
+      if (oldHead.length < span) {
+        pool.t1Head = new Int32Array(Math.max(span, oldHead.length * 2, 256)).fill(-1);
+      }
+      if (pool.t1Next.length < n) {
+        pool.t1Next = new Int32Array(Math.max(n, pool.t1Next.length * 2, 256));
+      }
+      pool.t1Base = baseBucket;
+      const head = pool.t1Head;
+      const next = pool.t1Next;
+      for (let i = 0; i < n; i++) {
+        const bi = Math.floor(boxes[i].t1Ms / RS_TIME_BUCKET_MS) - baseBucket;
+        const prev = head[bi];
+        if (prev === -1) touched.push(bi);
+        next[i] = prev;
+        head[bi] = i;
+      }
+      pool.t1Ready = true;
+    }
+  }
+  return pool;
+}
+
+function ensureRsShapeIndex(pool: RsPoolIndex): void {
+  if (pool.shapeReady) return;
+  pool.shapeReady = true;
+  const boxes = pool.boxes;
+  const n = boxes.length;
+  const all = pool.shapeOrderAll;
+  all.length = n;
+  const byTf = pool.shapeOrderByTf;
+  for (let t = 0; t < 7; t++) byTf[t].length = 0;
+  for (let i = 0; i < n; i++) {
+    all[i] = i;
+    byTf[RS_TF_IDX[boxes[i].tf]].push(i);
+  }
+  sortIntIndicesByStart(all, boxes);
+  if (pool.shapeTimesAll.length < n) {
+    pool.shapeTimesAll = new Float64Array(Math.max(n, pool.shapeTimesAll.length * 2, 128));
+  }
+  const stAll = pool.shapeTimesAll;
+  for (let i = 0; i < n; i++) {
+    const b = boxes[all[i]];
+    stAll[i] = b.shapeStartMs ?? b.t1Ms;
+  }
+  for (let t = 0; t < 7; t++) {
+    const arr = byTf[t];
+    const len = arr.length;
+    if (len > 1) sortIntIndicesByStart(arr, boxes);
+    if (pool.shapeTimesByTf[t].length < len) {
+      pool.shapeTimesByTf[t] = new Float64Array(Math.max(len, pool.shapeTimesByTf[t].length * 2, 64));
+    }
+    const stTf = pool.shapeTimesByTf[t];
+    for (let i = 0; i < len; i++) {
+      const b = boxes[arr[i]];
+      stTf[i] = b.shapeStartMs ?? b.t1Ms;
+    }
+  }
+}
+
+function lowerBoundFloat(arr: Float64Array, len: number, target: number): number {
+  let lo = 0;
+  let hi = len;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function indexRsPool(boxes: FlagBoxItem[]): RsPoolIndex {
+  return indexRsPoolInto(boxes, emptyRsPool(), false);
 }
 
 function findRsTarget(
-  pool: ReturnType<typeof indexRsPool>, tf: FlagProTimeframe,
+  pool: RsPoolIndex, tf: FlagProTimeframe,
   minStart: number, time: number, price: number,
+  fastSaturated = false,
 ): FlagBoxItem | null {
+  const { boxes, nb, minStart: bMinS, maxStart: bMaxS, maxEnd: bMaxE, minShape: bMinSh, maxShape: bMaxSh, minBottom: bMinB, maxTop: bMaxT } = pool;
+  const n = boxes.length;
+  if (fastSaturated && pool.t1Ready) {
+    const headLen = pool.t1Head.length;
+    const b1 = Math.max(0, Math.floor(minStart / RS_TIME_BUCKET_MS) - pool.t1Base);
+    const b2 = Math.min(headLen - 1, Math.floor(time / RS_TIME_BUCKET_MS) - pool.t1Base);
+    if (b2 >= b1 && b2 - b1 <= RS_TIME_QUERY_CAP) {
+      const head = pool.t1Head;
+      const next = pool.t1Next;
+      let bestSame = Number.POSITIVE_INFINITY;
+      let bestAny = Number.POSITIVE_INFINITY;
+      for (let bi = b1; bi <= b2; bi++) {
+        let i = head[bi];
+        while (i !== -1) {
+          const b = boxes[i];
+          const isSame = b.tf === tf;
+          if ((isSame && i < bestSame) || (bestSame === Number.POSITIVE_INFINITY && i < bestAny)) {
+            if (b.t1Ms >= minStart && b.t1Ms <= time && time <= b.t2Ms && price >= b.bottom && price <= b.top) {
+              if (isSame) bestSame = i;
+              else if (i < bestAny) bestAny = i;
+            }
+          }
+          i = next[i];
+        }
+      }
+      if (bestSame !== Number.POSITIVE_INFINITY) return boxes[bestSame];
+      if (bestAny !== Number.POSITIVE_INFINITY) return boxes[bestAny];
+    } else if (b2 >= b1) {
+      let overlap: FlagBoxItem | null = null;
+      for (let blk = 0; blk < nb; blk++) {
+        if (
+          bMaxS[blk] < minStart || bMinS[blk] > time || bMaxE[blk] < time ||
+          price < bMinB[blk] || price > bMaxT[blk]
+        ) continue;
+        const start = blk << RS_BLOCK_SHIFT;
+        const end = Math.min(start + RS_BLOCK, n);
+        for (let i = start; i < end; i++) {
+          const b = boxes[i];
+          if (overlap && b.tf !== tf) continue;
+          if (b.t1Ms >= minStart && b.t1Ms <= time && time <= b.t2Ms && price >= b.bottom && price <= b.top) {
+            if (b.tf === tf) return b;
+            overlap ??= b;
+          }
+        }
+      }
+      if (overlap) return overlap;
+    }
+
+    ensureRsShapeIndex(pool);
+    const tIdx = RS_TF_IDX[tf];
+    const tfOrder = pool.shapeOrderByTf[tIdx];
+    const tfPos = lowerBoundFloat(pool.shapeTimesByTf[tIdx], tfOrder.length, time);
+    if (tfPos < tfOrder.length) {
+      return boxes[tfOrder[tfPos]];
+    }
+    const allPos = lowerBoundFloat(pool.shapeTimesAll, n, time);
+    return allPos < n ? boxes[pool.shapeOrderAll[allPos]] : null;
+  }
+
   let overlap: FlagBoxItem | null = null;
-  for (const block of pool.blocks) {
-    if (block.maxStart < minStart || block.minStart > time || block.maxEnd < time) continue;
-    for (let i = block.i; i < block.end; i++) {
-      const b = pool.boxes[i];
+  for (let blk = 0; blk < nb; blk++) {
+    if (
+      bMaxS[blk] < minStart ||
+      bMinS[blk] > time ||
+      bMaxE[blk] < time ||
+      price < bMinB[blk] ||
+      price > bMaxT[blk]
+    ) continue;
+    const start = blk << RS_BLOCK_SHIFT;
+    const end = Math.min(start + RS_BLOCK, n);
+    for (let i = start; i < end; i++) {
+      const b = boxes[i];
+      if (overlap && b.tf !== tf) continue;
       if (b.t1Ms >= minStart && b.t1Ms <= time && time <= b.t2Ms && price >= b.bottom && price <= b.top) {
         if (b.tf === tf) return b;
         overlap ??= b;
@@ -445,10 +919,12 @@ function findRsTarget(
 
   let best: FlagBoxItem | null = null;
   let sameTime = Infinity, anyTime = Infinity;
-  for (const block of pool.blocks) {
-    if (block.maxShape < time || block.minShape >= sameTime) continue;
-    for (let i = block.i; i < block.end; i++) {
-      const b = pool.boxes[i];
+  for (let blk = 0; blk < nb; blk++) {
+    if (bMaxSh[blk] < time || bMinSh[blk] >= sameTime) continue;
+    const start = blk << RS_BLOCK_SHIFT;
+    const end = Math.min(start + RS_BLOCK, n);
+    for (let i = start; i < end; i++) {
+      const b = boxes[i];
       const shape = b.shapeStartMs ?? b.t1Ms;
       if (shape < time) continue;
       if (b.tf === tf && shape < sameTime) {
@@ -463,6 +939,14 @@ function findRsTarget(
   return best;
 }
 
+export interface RsBreakCacheEntry {
+  mode: 'chart' | 'mtf';
+  startTimeMs: number;
+  linePrice: number;
+  targetIsHigh: boolean;
+  endTimeMs: number;
+}
+
 /**
  * 2. Processes RS Breakout Lines from Pre-IP (`LS`) Launch Boxes & tags `RS` boxes.
  */
@@ -473,8 +957,21 @@ export function processRSLinesAndTags(params: {
   settings: FlagProSettings;
   rangeCache?: CandleRangeIndexCache;
   skipOriginLines?: boolean;
+  rsBreakCache?: Map<number, RsBreakCacheEntry>;
+  roleWorkspace?: RoleWorkspace;
+  fastSaturated?: boolean;
 }): RSOriginLineItem[] {
-  const { boxes, chartCandles, mtfCandles, settings, rangeCache, skipOriginLines = false } = params;
+  const {
+    boxes,
+    chartCandles,
+    mtfCandles,
+    settings,
+    rangeCache,
+    skipOriginLines = false,
+    rsBreakCache,
+    roleWorkspace,
+    fastSaturated = false,
+  } = params;
   const rsLines: RSOriginLineItem[] = [];
   if (!settings.enableRS && (!settings.enableOriginLines || skipOriginLines)) {
     return rsLines;
@@ -482,8 +979,10 @@ export function processRSLinesAndTags(params: {
   const localCache: CandleRangeIndexCache =
     rangeCache ?? new Map<Candle[], CandleRangeIndex>();
 
-  const bullBoxes: FlagBoxItem[] = [];
-  const bearBoxes: FlagBoxItem[] = [];
+  const bullBoxes = roleWorkspace ? roleWorkspace.rsBullBoxes : [];
+  const bearBoxes = roleWorkspace ? roleWorkspace.rsBearBoxes : [];
+  bullBoxes.length = 0;
+  bearBoxes.length = 0;
   if (settings.enableRS) {
     for (let i = 0; i < boxes.length; i++) {
       if (boxes[i].isBullish) bullBoxes.push(boxes[i]);
@@ -491,43 +990,110 @@ export function processRSLinesAndTags(params: {
     }
   }
 
-  const bulls = indexRsPool(bullBoxes);
-  const bears = indexRsPool(bearBoxes);
+  const bulls = roleWorkspace
+    ? indexRsPoolInto(bullBoxes, roleWorkspace.rsBull, fastSaturated)
+    : indexRsPool(bullBoxes);
+  const bears = roleWorkspace
+    ? indexRsPoolInto(bearBoxes, roleWorkspace.rsBear, fastSaturated)
+    : indexRsPool(bearBoxes);
+  const rsSlots = roleWorkspace?.rsSlots;
+  const rsKeys = roleWorkspace?.rsKeys;
+  const chartStartTs = chartCandles.length > 0 ? chartCandles[0].timestamp : Number.POSITIVE_INFINITY;
+
   for (let b = 0; b < boxes.length; b++) {
     const box = boxes[b];
     if (!box.isPreIP || box.targetIPTimeMs <= 0) continue;
 
-    const refCandles =
+    const startTimeMs = box.targetIPTimeMs;
+    const useChart =
       chartCandles.length > 0 &&
-      box.targetIPTimeMs >=
-        chartCandles[0].timestamp - FLAGPRO_TF_SECONDS[box.tf] * 1000
-        ? chartCandles
-        : mtfCandles[box.tf] && mtfCandles[box.tf]!.length > 0
-        ? mtfCandles[box.tf]!
-        : chartCandles;
+      startTimeMs >= chartStartTs - FLAGPRO_TF_SECONDS[box.tf] * 1000;
+    const refCandles = useChart
+      ? chartCandles
+      : mtfCandles[box.tf] && mtfCandles[box.tf]!.length > 0
+      ? mtfCandles[box.tf]!
+      : chartCandles;
 
     if (refCandles.length === 0) continue;
 
     const targetIsHigh = box.targetIPIsHigh;
-    const startTimeMs = box.targetIPTimeMs;
     const linePrice = targetIsHigh ? box.bottom : box.top;
     const lineColor = targetIsHigh
       ? settings.originLowColor
       : settings.originHighColor;
 
-    let searchStart = findBarIndexMs(refCandles, startTimeMs);
-    if (searchStart < 0) searchStart = 0;
+    const refMode: 'chart' | 'mtf' = refCandles === chartCandles ? 'chart' : 'mtf';
+    const cacheKey =
+      rsBreakCache !== undefined && box.segmentIdx === undefined
+        ? (box._numKey ?? (box._numKey = packTfMinutePairKey(box.tf, box.topPivotTimeMs, box.bottomPivotTimeMs)))
+        : 0;
+    let didBreak = false;
+    let breakIdx = refCandles.length - 1;
+    let endTimeMs = 0;
+    let hitCache = false;
 
-    const rIdx = getOrBuildRangeIndex(refCandles, localCache);
-    const hitK = targetIsHigh
-      ? rIdx.findFirstBelowLow(searchStart + 1, refCandles.length, linePrice)
-      : rIdx.findFirstAboveHigh(searchStart + 1, refCandles.length, linePrice);
-    const didBreak = hitK >= 0;
-    const breakIdx = didBreak ? hitK : refCandles.length - 1;
+    if (rsBreakCache !== undefined && box.segmentIdx === undefined && refCandles[0].timestamp <= startTimeMs) {
+      let cached = rsSlots && rsKeys && rsKeys[b] === cacheKey ? rsSlots[b] : undefined;
+      if (
+        !cached ||
+        cached.mode !== refMode ||
+        cached.startTimeMs !== startTimeMs ||
+        cached.linePrice !== linePrice ||
+        cached.targetIsHigh !== targetIsHigh
+      ) {
+        cached = rsBreakCache.get(cacheKey);
+        if (rsSlots && rsKeys && cached) {
+          rsKeys[b] = cacheKey;
+          rsSlots[b] = cached;
+        }
+      }
+      if (
+        cached &&
+        cached.mode === refMode &&
+        cached.startTimeMs === startTimeMs &&
+        cached.linePrice === linePrice &&
+        cached.targetIsHigh === targetIsHigh
+      ) {
+        didBreak = true;
+        endTimeMs = cached.endTimeMs;
+        hitCache = true;
+      }
+    }
 
-    let endTimeMs = refCandles[breakIdx].timestamp;
-    if (endTimeMs <= startTimeMs) {
-      endTimeMs = refCandles[refCandles.length - 1].timestamp;
+    if (!hitCache) {
+      let searchStart = findBarIndexMs(refCandles, startTimeMs);
+      if (searchStart < 0) searchStart = 0;
+
+      const rIdx = getOrBuildRangeIndex(refCandles, localCache);
+      const hitK = targetIsHigh
+        ? rIdx.findFirstBelowLow(searchStart + 1, refCandles.length, linePrice)
+        : rIdx.findFirstAboveHigh(searchStart + 1, refCandles.length, linePrice);
+      didBreak = hitK >= 0;
+      breakIdx = didBreak ? hitK : refCandles.length - 1;
+
+      endTimeMs = refCandles[breakIdx].timestamp;
+      if (endTimeMs <= startTimeMs) {
+        endTimeMs = refCandles[refCandles.length - 1].timestamp;
+      } else if (
+        rsBreakCache !== undefined &&
+        box.segmentIdx === undefined &&
+        didBreak &&
+        breakIdx < refCandles.length - 1 &&
+        refCandles[0].timestamp <= startTimeMs
+      ) {
+        const entry: RsBreakCacheEntry = {
+          mode: refMode,
+          startTimeMs,
+          linePrice,
+          targetIsHigh,
+          endTimeMs,
+        };
+        rsBreakCache.set(cacheKey, entry);
+        if (rsSlots && rsKeys) {
+          rsKeys[b] = cacheKey;
+          rsSlots[b] = entry;
+        }
+      }
     }
 
     if (!skipOriginLines && settings.enableOriginLines) {
@@ -548,14 +1114,14 @@ export function processRSLinesAndTags(params: {
 
     if (settings.enableRS && didBreak && breakIdx <= refCandles.length - 1) {
       const wantRsBull = !targetIsHigh;
-      const target = findRsTarget(wantRsBull ? bulls : bears, box.tf, startTimeMs - 60_000, endTimeMs, linePrice);
+      const target = findRsTarget(wantRsBull ? bulls : bears, box.tf, startTimeMs - 60_000, endTimeMs, linePrice, fastSaturated);
 
       if (target) {
         target.isBOFlag = true;
         target.isRSBull = wantRsBull;
         target.rsParentBoxId = box.id;
         target.rsBreakTimeMs = endTimeMs;
-        if (!target.rsTags.includes('RS')) {
+        if (!hasStr(target.rsTags, 'RS')) {
           target.rsTags.push('RS');
         }
       }
@@ -565,13 +1131,47 @@ export function processRSLinesAndTags(params: {
   return rsLines;
 }
 
+const PLAIN_FLAG_TEMPLATE_CACHE = new Map<
+  string,
+  { label: string; identity: NonNullable<FlagBoxItem['identity']> }
+>();
+
+function getPlainFlagTemplate(tf: FlagProTimeframe, tfTag: string, isBull: boolean) {
+  const key = `${tf}|${tfTag}|${isBull ? 1 : 0}`;
+  let tpl = PLAIN_FLAG_TEMPLATE_CACHE.get(key);
+  if (!tpl) {
+    tpl = {
+      label: `${tfTag} ${isBull ? '▲' : '▼'} Flag`,
+      identity: {
+        tf,
+        tfTag,
+        roles: [],
+        lsRefTfTag: '',
+        originRefTfTag: '',
+        dpRefTfTag: '',
+        mouthParentTfTag: '',
+        mouthRxParentTfTag: '',
+        rtpRefTfTag: '',
+        engRefTfTag: '',
+        engIsPure: false,
+        swapSourceRole: '',
+        swapGeneration: 0,
+        isBullish: isBull,
+      },
+    };
+    PLAIN_FLAG_TEMPLATE_CACHE.set(key, tpl);
+  }
+  return tpl;
+}
+
 /**
  * 3. Computes final display labels (`Origin`, `LS`, `RS`, `Swap`, `Flag`), colors, styles,
  * and evaluates per-timeframe `visibleRoles` filter!
  */
 export function finalizeBoxLabelsAndStyles(
   boxes: FlagBoxItem[],
-  settings: FlagProSettings
+  settings: FlagProSettings,
+  identityCache?: IdentityTemplateCache
 ): void {
   const showRefTag = settings.showOriginSourceTag;
   const isFullChain = settings.labelFormat === 'full_chain';
@@ -586,6 +1186,9 @@ export function finalizeBoxLabelsAndStyles(
       box.rsTags.length === 0 &&
       !hasDp &&
       !hasMouth &&
+      !box.reactedToMouthParentTfTag &&
+      !box.rtpLink &&
+      !box.createdFromEngulf &&
       !box.isPreIP &&
       !box.isOInner &&
       !box.isBOFlag &&
@@ -593,23 +1196,12 @@ export function finalizeBoxLabelsAndStyles(
     ) {
       const isBull = box.isBullish;
       const baseRole = isBull ? 'Flag-BU' : 'Flag-BE';
-      const label = `${box.tfTag} ${isBull ? '▲' : '▼'} Flag`;
+      const tpl = getPlainFlagTemplate(box.tf, box.tfTag, isBull);
       box.conciseRoleTag = baseRole;
       box.fullChainRoleTag = baseRole;
-      box.identity = {
-        tf: box.tf,
-        tfTag: box.tfTag,
-        roles: [],
-        lsRefTfTag: '',
-        originRefTfTag: '',
-        dpRefTfTag: '',
-        mouthParentTfTag: '',
-        swapSourceRole: '',
-        swapGeneration: 0,
-        isBullish: isBull,
-      };
-      box.nodeTypeKey = label;
-      box.displayLabel = label;
+      box.identity = tpl.identity;
+      box.nodeTypeKey = tpl.label;
+      box.displayLabel = tpl.label;
       box.drawColor = box.baseColor;
       box.drawWidth = box.baseWidth;
       box.drawStyle = box.baseStyle;
@@ -741,15 +1333,22 @@ export function finalizeBoxLabelsAndStyles(
     box.fullChainRoleTag = fullRole || baseRole;
 
     // The chain engine rebuilds this identity with the real swap generation
-    const identity = buildNodeIdentity(box, settings, 0);
-    box.identity = identity;
-    box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
-    box.displayLabel = showRefTag && !isFullChain
-      ? box.nodeTypeKey
-      : formatNodeName(identity, {
-          showRefTf: showRefTag,
-          separator: isFullChain ? ' > ' : '/',
-        });
+    if (identityCache) {
+      const tpl = resolveCachedNodeIdentity(box, settings, 0, identityCache);
+      box.identity = tpl.identity;
+      box.nodeTypeKey = tpl.nodeTypeKey;
+      box.displayLabel = tpl.displayLabel;
+    } else {
+      const identity = buildNodeIdentity(box, settings, 0);
+      box.identity = identity;
+      box.nodeTypeKey = formatNodeName(identity, { showRefTf: true });
+      box.displayLabel = showRefTag && !isFullChain
+        ? box.nodeTypeKey
+        : formatNodeName(identity, {
+            showRefTf: showRefTag,
+            separator: isFullChain ? ' > ' : '/',
+          });
+    }
     box.drawColor = drawColor;
     box.drawWidth = drawWidth;
     box.drawStyle = drawStyle;

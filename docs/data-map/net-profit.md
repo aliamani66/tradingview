@@ -1,4 +1,4 @@
-﻿# net-profit â€” Ø³ÙˆØ¯ Ùˆ Ø²ÛŒØ§Ù† Ù¾ÙˆÙ„ÛŒ (Ø®Ø§Ù„Øµ Ùˆ Ù†Ø§Ø®Ø§Ù„Øµ)
+# net-profit â€” Ø³ÙˆØ¯ Ùˆ Ø²ÛŒØ§Ù† Ù¾ÙˆÙ„ÛŒ (Ø®Ø§Ù„Øµ Ùˆ Ù†Ø§Ø®Ø§Ù„Øµ)
 
 - Meaning: Money result of trades after costs. FlagPro dashboard: per closed trade `netMoney = round(effectiveR * riskMoney - commissionPerLot*lot - tradeSwap, 2)` with `riskMoney = max(1.5, riskPips) * pipValuePerStdLot * lot` and optional overnight swap `tradeSwap = nights * swapPerLotPerNight * lot` (weekend nights skipped, Wednesday Ã—3, default 0 â€” see money-config.md); open trades count 0 money and no commission; `netProfit = finalBalance - startingBalance`. Manual-trading journal and paper trading use other formulas (see Flow). `effectiveR` here is already volume-step adjusted for partial scale-out models (fractions floored to the 0.01 broker lot step, remainder closed at the runner price â€” see money-config.md).
 - Detect: `net_?money|net_?profit|net_?pnl|gross_?(profit|loss|money)|pnl_?money|total_?pnl|cum(ulative)?_?pnl`
@@ -28,7 +28,7 @@ These three worlds (FlagPro dashboard, paper/backtest session, MT5 journal) are 
 | `frontend/src/components/TradingAnalyticsModal.tsx` | show, compute | `net_pnl`, `net_profit`, `gross_profit`, `gross_loss`, `monthSummary`, `weekPnl` | Shows journal KPIs and calendar; sums daily `net_pnl` into calendar week and month totals. |
 | `frontend/src/flagpro/dashboard/patternLab/SpreadPanel.tsx` | use | `SpreadPanel` | Fetches warm-up and discovery candles for an isolated spread check and displays matched net results. |
 | `frontend/src/flagpro/dashboard/patternLab/research.ts` | use | `research` | Runs time-sliced discovery, frozen model replay and out-of-sample risk accounting. |
-| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computePortfolioSimulation`, `EvaluatedMoneyTrade`, `PortfolioKpis`, `classifyOutcome`, `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns`, `buildChainAnalytics`, `computeWeeklyStats` | Main money formula (R times riskMoney minus commission, open = 0) and KPI sums; breakdown builders re-sum closed-trade `netMoney` per group (open trades only count in `openTrades`). |
+| `frontend/src/flagpro/dashboard/analyticsEngine.ts` | compute, define | `computePortfolioSimulation`, `scanPortfolioOutcomes`, `simulatePortfolio`, `closedTradeMetrics`, `EvaluatedMoneyTrade`, `PortfolioKpis`, `classifyOutcome`, `buildPatternKingsLeaderboard`, `buildPeriodBreakdowns`, `buildChainAnalytics`, `computeWeeklyStats` | Portfolio and monthly screening use the same sizing, exit, commission and swap calculation. Group totals include only closed trades. |
 | `frontend/src/flagpro/backtest/headlessRunner.ts` | show, carry | `executeHeadlessBacktest`, `netProfit` | Copies `sim.kpis.netProfit` into `HeadlessRunSummary` and prints it in the headless summary output. |
 | `frontend/src/flagpro/dashboard/backtestAnalyzer.ts` | compute, use | `analyzeBacktestRun`, `searchStrategies`, `OptimizerProfile`, `sortCategoryProfiles` | Re-sums closed-trade `netMoney` for the report and what-if; stage 1 recomputes net money by hand with the same formula; ranks profiles by `netProfit`. |
 | `frontend/src/flagpro/dashboard/validationLab.ts` | use | `selectSliceStrategy`, `evaluateSliceFilter` | Selects train zones with `netMoney > 0` and reports slice `netProfit` from the portfolio simulation. |
@@ -63,7 +63,7 @@ These three worlds (FlagPro dashboard, paper/backtest session, MT5 journal) are 
 | `backend/models.py` | define | `BacktestTradeModel`, `BacktestAnalyticsResponse`, `JournalTradeItem`, `CalendarDaySummary`, `pnl_money`, `net_profit`, `net_pnl` | Pydantic shapes for paper trade money and the money KPI fields. |
 | `backend/mt5_service.py` | unrelated | â€” | `total_pnl` is the floating profit of mock open positions in the account snapshot. |
 | `frontend/src/flagpro/engine/patternFeatures.ts` | define | `PatternOutcomeRef`, `netMoney` | Declares separate outcome carrier holding `netMoney` outside `PatternFacts`. |
-| `frontend/src/flagpro/dashboard/monthlyConsistentScreener.ts` | use, carry | `evaluateCandidateOnTrack`, `evaluateMonthlyScreenerVault`, `netMoney`, `netProfit` | Reads `sim.kpis.netProfit` for candidate screening, drop-top-1 anti-luck check, and whole-dollar vault reporting. |
+| `frontend/src/flagpro/dashboard/monthlyConsistentScreener.ts` | use, carry | `buildScreenerOutcomeMatrix`, `evaluateCandidateOnTrack`, `evaluateMonthlyScreenerVault`, `netMoney`, `netProfit` | Screening aggregates closed outcomes from the development pool in stable order. Full simulations provide scores and drawdown. Vault reporting remains separate. |
 | `frontend/src/flagpro/dashboard/DashboardMonthlyScreenerTab.tsx` | show | `DashboardMonthlyScreenerTab`, `netMoney`, `formatWholeDollar` | Renders whole-dollar 80% net profit, monthly tooltips, and 20% vault breakdown via `formatWholeDollar`. |
 
 | `frontend/src/flagpro/dashboard/patternLab/basket.ts` | use | `basket` | Pattern Lab (netMoney) |
@@ -106,3 +106,7 @@ These three worlds (FlagPro dashboard, paper/backtest session, MT5 journal) are 
 
 ## Inconsistencies
 - Duplicated formula: `backtestAnalyzer.ts` `searchStrategies` stage 1 re-implements effective R and money by hand (same `max(1.5, riskPips)` and commission) instead of calling `computePortfolioSimulation`; a change to the formula in `analyticsEngine.ts` must be copied there.
+| `frontend/src/flagpro/dashboard/journalExportUtils.ts` | show, carry | `buildJournalCsvRows`, `journalSortValue`, `netMoney` | Rounds net money for CSV export and provides the journal sort value. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | compute | `computeRunJournal`, `netMoney` | Sums `netMoney` across all filtered journal rows on the server. |
+| `frontend/src/flagpro/dashboard/runAnalyticsApi.ts` | carry | `evaluatePatternLabVaultRemote`, `trainNetMoney` | Sends frozen `trainNetMoney` to the server PatternLab vault endpoint. |
+| `frontend/src/flagpro/server/runResearchJobsServer.ts` | carry | `computePatternLabVault`, `trainNetMoney` | Forwards frozen `trainNetMoney` into `freezeBasketVersion` on the sidecar. |

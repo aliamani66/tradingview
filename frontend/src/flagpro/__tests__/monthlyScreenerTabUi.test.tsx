@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DashboardMoneyConfig } from '../dashboard/analyticsEngine';
 import { DashboardMonthlyScreenerTab } from '../dashboard/DashboardMonthlyScreenerTab';
+import type { MonthlyScreenerResult } from '../dashboard/monthlyConsistentScreener';
 import { DashboardSidebar } from '../dashboard/DashboardSidebar';
 import type { DashboardTabId } from '../dashboard/dashboardTypes';
 import {
@@ -707,5 +708,168 @@ describe('N-39: DashboardMonthlyScreenerTab UI & sidebar integration', () => {
       );
     });
     expect(mountedContainer.querySelector('[aria-label="آمار هفتگی"]')).toBeNull();
+  });
+
+  it('N-80: renders 3-level monthly heatmap cells with trade counts, hover popups, and minTradesPerMonth filter input', async () => {
+    const emptyFunnel = {
+      totalCandidates: 0, baseCandidates: 0, chainCandidates: 0, passedCount: 0,
+      failedMinTrades: 0, failedActiveMonths: 0, failedMonthlyPct: 0, failedWinRate: 0, failedAntiLuck: 0,
+    };
+    const row = {
+      id: 'n80_row',
+      track: 'rr_1to2' as const,
+      kind: 'base_zone' as const,
+      baseZoneKey: 'M5 ▲ Origin',
+      titleFa: 'M5 ▲ Origin',
+      chainBadgeFa: 'تک‌ناحیه',
+      upliftSummaryFa: '',
+      grouping: 'core_role' as const,
+      slMode: 'fixed_pips' as const,
+      exitModel: 'fixed_2r' as const,
+      trades: 14,
+      wins: 10,
+      losses: 4,
+      winRate: 71.4,
+      profitFactor: 2.1,
+      netMoney: 240,
+      avgR: 0.7,
+      maxEquityDdPct: 2,
+      activeMonths: 4,
+      profitableMonths: 3,
+      totalMonths: 5,
+      profitableMonthsPct: 75,
+      activeWeeks: 4,
+      profitableWeeks: 3,
+      totalWeeks: 8,
+      maxStagnationDays: 5,
+      monthlyCells: [
+        { monthKey: '2026-01', labelShort: 'Jan', netMoney: 0, trades: 0, state: 'no_trade' as const },
+        { monthKey: '2026-02', labelShort: 'Feb', netMoney: 24.4, trades: 2, state: 'profit' as const },
+        { monthKey: '2026-03', labelShort: 'Mar', netMoney: 72, trades: 4, state: 'profit' as const },
+        { monthKey: '2026-04', labelShort: 'Apr', netMoney: 168, trades: 6, state: 'profit' as const },
+        { monthKey: '2026-05', labelShort: 'May', netMoney: -24, trades: 3, state: 'loss_or_flat' as const },
+      ],
+      matchedDevTradeIds: [],
+      score: 10,
+      rule: {
+        id: 'n80_rule',
+        label: 'M5 ▲ Origin',
+        allowedTfs: ['M5'],
+        allowedHours: Array.from({ length: 24 }, (_, i) => i),
+        side: 'ALL' as const,
+        selectedZoneKeys: ['M5 ▲ Origin'],
+        grouping: 'tf_role_family' as const,
+        slMode: 'fixed_pips' as const,
+        exitModel: 'fixed_2r' as const,
+      },
+    };
+    const cached: MonthlyScreenerResult = {
+      config: {
+        grouping: 'core_role',
+        includeChains: true,
+        exitSearchScope: 'pure_rr',
+        minHighWrPct: 50,
+        minProfitableMonthsPct: 80,
+        minActiveMonths: 3,
+        minTradesPerMonth: 1,
+        minTrainTrades: 10,
+        allowedTfs: ['M5'],
+        side: 'ALL',
+      },
+      rangeFromMs: Date.UTC(2026, 0, 1),
+      rangeToMs: Date.UTC(2026, 5, 1),
+      totalCalendarMonths: 5,
+      tracks: {
+        rr_1to2: { rows: [row], funnel: emptyFunnel },
+        rr_1to3: { rows: [], funnel: emptyFunnel },
+        rr_1to4: { rows: [], funnel: emptyFunnel },
+        rr_1to6: { rows: [], funnel: emptyFunnel },
+        rr_1to10: { rows: [], funnel: emptyFunnel },
+      },
+      highWrRows: [row],
+      highRrRows: [],
+      highWrFunnel: emptyFunnel,
+      highRrFunnel: emptyFunnel,
+    };
+
+    mountedContainer = document.createElement('div');
+    document.body.appendChild(mountedContainer);
+    mountedRoot = createRoot(mountedContainer);
+    await act(async () => {
+      mountedRoot!.render(
+        <DashboardMonthlyScreenerTab
+          rawPool={[]}
+          minTimeMs={Date.UTC(2026, 0, 1)}
+          maxTimeMs={Date.UTC(2026, 6, 1)}
+          moneyCfg={MONEY_CFG}
+          excludeH4Plus={true}
+          symbol="XAUUSD"
+          runId="run_n80"
+          sourceMarket="mt5"
+          storage={makeMemoryStorage()}
+          cachedResult={cached}
+          onSaveResult={() => {}}
+          onAddRulesToBasket={() => {}}
+          onPreviewTradesOnChart={() => {}}
+        />
+      );
+    });
+
+    const cells = Array.from(mountedContainer.querySelectorAll('[data-testid="ms-month-cell"]'));
+    expect(cells).toHaveLength(5);
+    expect(cells.map((el) => el.getAttribute('data-intensity'))).toEqual([
+      'empty', 'profit-low', 'profit-mid', 'profit-high', 'loss-mid',
+    ]);
+    expect(cells[0].textContent).toContain('·');
+    expect(cells[1].textContent).toContain('2');
+    expect(cells[1].textContent).toContain('+$24');
+    expect(cells[2].textContent).toContain('4');
+    expect(cells[3].textContent).toContain('6');
+    expect(cells[4].textContent).toContain('-$24');
+    expect(mountedContainer.textContent).toContain('حداقل معامله در ماه');
+    expect(mountedContainer.textContent).toContain('۱-۲ کم‌رنگ');
+
+    // Verify editing "حداقل معامله در ماه" to 3 sends minTradesPerMonth: 3 when scanning.
+    const labels = Array.from(mountedContainer.querySelectorAll('label'));
+    const minTradesLabel = labels.find((l) => l.textContent?.includes('حداقل معامله در ماه'));
+    const input = minTradesLabel?.querySelector('input') as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    const onSaveResult = vi.fn<(r: MonthlyScreenerResult | null) => void>();
+    await act(async () => {
+      mountedRoot!.render(
+        <DashboardMonthlyScreenerTab
+          rawPool={buildDataset().trades}
+          minTimeMs={Date.UTC(2026, 0, 1)}
+          maxTimeMs={Date.UTC(2026, 8, 1)}
+          moneyCfg={MONEY_CFG}
+          excludeH4Plus={true}
+          symbol="XAUUSD"
+          runId="run_n80_scan"
+          sourceMarket="mt5"
+          storage={makeMemoryStorage()}
+          onSaveResult={onSaveResult}
+          onAddRulesToBasket={() => {}}
+          onPreviewTradesOnChart={() => {}}
+        />
+      );
+    });
+    const scanInput = Array.from(mountedContainer.querySelectorAll('label'))
+      .find((l) => l.textContent?.includes('حداقل معامله در ماه'))
+      ?.querySelector('input') as HTMLInputElement;
+    await act(async () => {
+      nativeSetter.call(scanInput, '3');
+      scanInput.dispatchEvent(new Event('change', { bubbles: true }));
+      scanInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(scanInput.value).toBe('3');
+    await act(async () => {
+      findButton(mountedContainer!, 'اسکن ماه‌به‌ماه').click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    const saved = onSaveResult.mock.calls.find(([r]) => r !== null)?.[0];
+    expect(saved?.config.minTradesPerMonth).toBe(3);
   });
 });

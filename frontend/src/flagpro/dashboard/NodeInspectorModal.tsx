@@ -12,6 +12,7 @@ import { yieldForPaint } from './DashboardLoadingOverlay';
 import { formatWholeDollar } from './dashboardFormat';
 import { NodeGroupingMode } from './nodeTypeTable';
 import { inspectSingleZone, ZoneInspectionBucketRow, ZoneInspectionReport } from './truthAuditEngine';
+import { runAnalyticsApi, type RunOverviewParams } from './runAnalyticsApi';
 
 const SL_LABELS: Record<StopLossMode, string> = {
   fixed_pips: 'پیپ ثابت',
@@ -31,6 +32,8 @@ export interface NodeInspectorModalProps {
   maxTimeMs?: number;
   excludeH4Plus: boolean;
   onClose: () => void;
+  remoteRunId?: string | null;
+  remoteCommonParams?: RunOverviewParams | null;
 }
 
 function BreakdownSection(props: { title: string; rows: ZoneInspectionBucketRow[] }) {
@@ -101,6 +104,8 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
   maxTimeMs,
   excludeH4Plus,
   onClose,
+  remoteRunId = null,
+  remoteCommonParams = null,
 }) => {
   const [slMode, setSlMode] = useState<StopLossMode>(initialSlMode);
   const [exitModel, setExitModel] = useState<ExitStrategyModel>(initialExitModel);
@@ -119,6 +124,23 @@ export const NodeInspectorModal: React.FC<NodeInspectorModalProps> = ({
     let cancelled = false;
     setIsInspecting(true);
     void (async () => {
+      if (remoteRunId && remoteCommonParams) {
+        try {
+          const computed = await runAnalyticsApi.inspectNodeRemote(remoteRunId, {
+            commonParams: { ...remoteCommonParams, moneyCfg, excludeH4Plus },
+            zoneKey,
+            grouping,
+            slMode,
+            exitModel,
+          });
+          if (!cancelled) setReport(computed);
+        } catch {
+          if (!cancelled) setReport(null);
+        } finally {
+          if (!cancelled) setIsInspecting(false);
+        }
+        return;
+      }
       await yieldForPaint();
       if (cancelled) return;
       const computed = inspectSingleZone({

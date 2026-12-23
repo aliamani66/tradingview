@@ -100,5 +100,5 @@ Vitest hides `console.log`; write values to a file or assert on them.
 - A running Vite dev server can lock folders during `git checkout` ("cannot stat ... Permission denied"); retry.
 - `frontend/src/__probe__.test.ts` and `frontend/vitest.probe.config.ts` are untracked leftovers; leave them.
 - When delegating, give subagents the file list from the table above so they do not re-explore.
-- "تسکش رو بزن" = only write a ready-to-run task block in `docs/NEXT_TASKS.md` (6 parts: goal, code location, exact change, pitfalls, TDD test, verify commands); do not touch code. Last task id used: `N-38`.
-- Open tasks live in the `## باز` section of `docs/NEXT_TASKS.md` (around line 95). Note: **`F-11`** at the top of `NEXT_TASKS.md` is the owner's #1 strategic research/design problem (deep investigation of which zones, causal chains, and sub-chains genuinely work without zero-output over-complexity and without selection bias) — do NOT auto-code `F-11` with a cheap model without an explicit design session with the owner.
+- "تسکش رو بزن" = write a ready-to-run Phase 2 task block in `tasks.md` and do not touch code unless the owner asks for implementation.
+Phase 2 tasks live in `tasks.md`. The previous `docs/NEXT_TASKS.md` and older plans are historical and are not imported into Phase 2 unless the owner explicitly requests that review.

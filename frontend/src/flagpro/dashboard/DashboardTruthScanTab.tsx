@@ -6,6 +6,8 @@ import { mineRecurringSubChains, RecurringSubChainHit } from '../engine/subChain
 import { DashboardMoneyConfig } from './analyticsEngine';
 import { DashboardLoadingOverlay, useDashboardBusy } from './DashboardLoadingOverlay';
 import { runTruthScanWorkerTask, ValidationTaskCancelledError } from './validationWorkerClient';
+import { runAnalyticsApi, type RunOverviewParams } from './runAnalyticsApi';
+import type { TruthScanWorkerResult } from './validation.worker';
 import { formatWholeDollar } from './dashboardFormat';
 import { EXIT_MODEL_SHORT_LABELS, NodeGroupingMode } from './nodeTypeTable';
 import { NodeInspectorModal } from './NodeInspectorModal';
@@ -72,6 +74,8 @@ export interface DashboardTruthScanTabProps {
     slMode?: StopLossMode,
     exitModel?: ExitStrategyModel
   ) => void;
+  remoteRunId?: string | null;
+  remoteCommonParams?: RunOverviewParams | null;
 }
 
 /**
@@ -94,6 +98,8 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
   onAddRuleToBasket,
   onAddRulesToBasket,
   onPreviewTradesOnChart,
+  remoteRunId = null,
+  remoteCommonParams = null,
 }) => {
   const [helpTopic, setHelpTopic] = useState<ValidationHelpTopicId | null>(null);
   const [truthAudit, setTruthAudit] = useState<FullTruthAuditResult | null>(
@@ -133,7 +139,7 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
   } = useTableSort(truthAudit?.matrix.survivors ?? [], survivorSortValue, 'netMoney', true);
 
   const handleRunTruthScan = () => {
-    if (pool.length === 0 || isTruthScanning) return;
+    if ((!remoteRunId && pool.length === 0) || isTruthScanning) return;
     const taskId = `truth_audit_${++taskSeqRef.current}`;
     let cancelFn: (() => void) | null = null;
     setIsTruthScanning(true);
@@ -145,29 +151,44 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
     });
     void (async () => {
       try {
-        const out = await runTruthScanWorkerTask(
-          {
-            kind: 'truth_audit',
-            pool,
-            moneyCfg,
-            minTimeMs,
-            maxTimeMs,
-            excludeH4Plus,
-          },
-          {
-            registerCancel: (fn) => {
-              cancelFn = fn;
-            },
-            fallbackRun: () =>
-              runFullTruthAudit({
-                pool,
-                moneyCfg,
-                minTimeMs,
-                maxTimeMs,
-                excludeH4Plus,
-              }),
-          }
-        );
+        const out =
+          remoteRunId && remoteCommonParams
+            ? await runAnalyticsApi.runAndPollResearchJob<TruthScanWorkerResult>(
+                remoteRunId,
+                {
+                  kind: 'truth_audit',
+                  commonParams: { ...remoteCommonParams, moneyCfg, excludeH4Plus },
+                },
+                {
+                  registerCancel: (fn) => {
+                    cancelFn = fn;
+                  },
+                  onProgress: (pct, detailFa) => busy.updateBusy(taskId, { pct, detailFa }),
+                }
+              )
+            : await runTruthScanWorkerTask(
+                {
+                  kind: 'truth_audit',
+                  pool,
+                  moneyCfg,
+                  minTimeMs,
+                  maxTimeMs,
+                  excludeH4Plus,
+                },
+                {
+                  registerCancel: (fn) => {
+                    cancelFn = fn;
+                  },
+                  fallbackRun: () =>
+                    runFullTruthAudit({
+                      pool,
+                      moneyCfg,
+                      minTimeMs,
+                      maxTimeMs,
+                      excludeH4Plus,
+                    }),
+                }
+              );
         if (out.kind === 'truth_audit') {
           setTruthAudit(out.result);
           setCheckedSurvivors(
@@ -178,7 +199,10 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
           onSaveTruthAudit?.(out.result);
         }
       } catch (err) {
-        if (!(err instanceof ValidationTaskCancelledError)) throw err;
+        const cancelled =
+          err instanceof ValidationTaskCancelledError ||
+          (err instanceof Error && err.message === 'JOB_CANCELLED');
+        if (!cancelled) throw err;
       } finally {
         busy.endBusy(taskId);
         setIsTruthScanning(false);
@@ -187,7 +211,7 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
   };
 
   const handleRunSubChainMiner = () => {
-    if (pool.length === 0 || isMiningSubChains) return;
+    if ((!remoteRunId && pool.length === 0) || isMiningSubChains) return;
     const taskId = `subchain_${++taskSeqRef.current}`;
     let cancelFn: (() => void) | null = null;
     setIsMiningSubChains(true);
@@ -199,34 +223,52 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
     });
     void (async () => {
       try {
-        const out = await runTruthScanWorkerTask(
-          {
-            kind: 'subchain_mine',
-            pool,
-            moneyCfg,
-            minTimeMs,
-            maxTimeMs,
-          },
-          {
-            registerCancel: (fn) => {
-              cancelFn = fn;
-            },
-            fallbackRun: () =>
-              mineRecurringSubChains({
-                pool,
-                moneyCfg,
-                minTimeMs,
-                maxTimeMs,
-              }),
-          }
-        );
+        const out =
+          remoteRunId && remoteCommonParams
+            ? await runAnalyticsApi.runAndPollResearchJob<TruthScanWorkerResult>(
+                remoteRunId,
+                {
+                  kind: 'subchain_mine',
+                  commonParams: { ...remoteCommonParams, moneyCfg, excludeH4Plus },
+                },
+                {
+                  registerCancel: (fn) => {
+                    cancelFn = fn;
+                  },
+                  onProgress: (pct, detailFa) => busy.updateBusy(taskId, { pct, detailFa }),
+                }
+              )
+            : await runTruthScanWorkerTask(
+                {
+                  kind: 'subchain_mine',
+                  pool,
+                  moneyCfg,
+                  minTimeMs,
+                  maxTimeMs,
+                },
+                {
+                  registerCancel: (fn) => {
+                    cancelFn = fn;
+                  },
+                  fallbackRun: () =>
+                    mineRecurringSubChains({
+                      pool,
+                      moneyCfg,
+                      minTimeMs,
+                      maxTimeMs,
+                    }),
+                }
+              );
         if (out.kind === 'subchain_mine') {
           setSubChains(out.result);
           setCheckedSubChains(new Set(out.result.map((h) => h.id)));
           onSaveSubChains?.(out.result);
         }
       } catch (err) {
-        if (!(err instanceof ValidationTaskCancelledError)) throw err;
+        const cancelled =
+          err instanceof ValidationTaskCancelledError ||
+          (err instanceof Error && err.message === 'JOB_CANCELLED');
+        if (!cancelled) throw err;
       } finally {
         busy.endBusy(taskId);
         setIsMiningSubChains(false);
@@ -235,7 +277,7 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
   };
 
   const handleRunContextualDiscovery = () => {
-    if (pool.length === 0 || isDiscovering) return;
+    if ((!remoteRunId && pool.length === 0) || isDiscovering) return;
     const taskId = `discovery_${++taskSeqRef.current}`;
     let cancelFn: (() => void) | null = null;
     setIsDiscovering(true);
@@ -247,35 +289,53 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
     });
     void (async () => {
       try {
-        const out = await runTruthScanWorkerTask(
-          {
-            kind: 'contextual_discovery',
-            pool,
-            moneyCfg,
-            minTimeMs,
-            maxTimeMs,
-            excludeH4Plus,
-          },
-          {
-            registerCancel: (fn) => {
-              cancelFn = fn;
-            },
-            fallbackRun: () =>
-              discoverContextualSetups({
-                pool,
-                moneyCfg,
-                minTimeMs,
-                maxTimeMs,
-                excludeH4Plus,
-              }),
-          }
-        );
+        const out =
+          remoteRunId && remoteCommonParams
+            ? await runAnalyticsApi.runAndPollResearchJob<TruthScanWorkerResult>(
+                remoteRunId,
+                {
+                  kind: 'contextual_discovery',
+                  commonParams: { ...remoteCommonParams, moneyCfg, excludeH4Plus },
+                },
+                {
+                  registerCancel: (fn) => {
+                    cancelFn = fn;
+                  },
+                  onProgress: (pct, detailFa) => busy.updateBusy(taskId, { pct, detailFa }),
+                }
+              )
+            : await runTruthScanWorkerTask(
+                {
+                  kind: 'contextual_discovery',
+                  pool,
+                  moneyCfg,
+                  minTimeMs,
+                  maxTimeMs,
+                  excludeH4Plus,
+                },
+                {
+                  registerCancel: (fn) => {
+                    cancelFn = fn;
+                  },
+                  fallbackRun: () =>
+                    discoverContextualSetups({
+                      pool,
+                      moneyCfg,
+                      minTimeMs,
+                      maxTimeMs,
+                      excludeH4Plus,
+                    }),
+                }
+              );
         if (out.kind === 'contextual_discovery') {
           setDiscoveryRes(out.result);
           onSaveDiscovery?.(out.result);
         }
       } catch (err) {
-        if (!(err instanceof ValidationTaskCancelledError)) throw err;
+        const cancelled =
+          err instanceof ValidationTaskCancelledError ||
+          (err instanceof Error && err.message === 'JOB_CANCELLED');
+        if (!cancelled) throw err;
       } finally {
         busy.endBusy(taskId);
         setIsDiscovering(false);
@@ -332,7 +392,7 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
           <button
             type="button"
             onClick={handleRunTruthScan}
-            disabled={pool.length === 0 || isTruthScanning}
+            disabled={(!remoteRunId && pool.length === 0) || isTruthScanning}
             className="fp-btn-primary px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isTruthScanning ? (
@@ -649,7 +709,7 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
             <button
               type="button"
               onClick={handleRunSubChainMiner}
-              disabled={pool.length === 0 || isMiningSubChains}
+              disabled={(!remoteRunId && pool.length === 0) || isMiningSubChains}
               className="fp-btn-secondary px-3 py-1.5 rounded-lg text-[11.5px] font-bold cursor-pointer border flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isMiningSubChains ? (
@@ -794,7 +854,7 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
           <button
             type="button"
             onClick={handleRunContextualDiscovery}
-            disabled={pool.length === 0 || isDiscovering}
+            disabled={(!remoteRunId && pool.length === 0) || isDiscovering}
             className="fp-btn-secondary px-3 py-1.5 rounded-lg text-[11.5px] font-bold cursor-pointer border flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isDiscovering ? (
@@ -819,9 +879,12 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
         ) : (
           <div className="space-y-2">
             {discoveryRes.setups.map((st) => {
-              const matchedIds = pool
-                .filter((t) => tradeMatchesZoneFilter(t, st.rule))
-                .map((t) => t.id);
+              const serverIds = (st as { matchedTradeIds?: string[] }).matchedTradeIds;
+              const matchedIds = serverIds
+                ? serverIds
+                : pool
+                    .filter((t) => tradeMatchesZoneFilter(t, st.rule))
+                    .map((t) => t.id);
               return (
                 <div
                   key={st.id}
@@ -898,6 +961,8 @@ export const DashboardTruthScanTab: React.FC<DashboardTruthScanTabProps> = ({
           minTimeMs={minTimeMs}
           maxTimeMs={maxTimeMs}
           excludeH4Plus={excludeH4Plus}
+          remoteRunId={remoteRunId}
+          remoteCommonParams={remoteCommonParams}
           onClose={() => setInspectedTarget(null)}
         />
       )}

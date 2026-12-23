@@ -9,7 +9,7 @@
 - FTR base nodes are skipped by those three (no `nodeTypeKey` set).
 - `simulateSingleNodeTrade` copies it to `SimulatedTradeSetup.nodeTypeKey` (fallback `box.displayLabel`); backtest `tradePass` copies it from `NodeInterval.nodeTypeKey`, which `TimelineRecorder` took from the box or built with the same call.
 - Backtest runs store it in the run records; `normalizeStoredTrade` in `dataSource` reads it back without a fallback.
-- `nodeTypeKeyOf` (fallback `tfTag | conciseRole`) is the single reader; `nodeGroupKeyOf` and `roleFamilyOf` derive group keys (modes `exact`, `role_family`, `tf_role_family`).
+- `nodeTypeKeyOf` (fallback `tfTag | conciseRole`) is the single reader; `nodeGroupKeyOf` and `roleFamilyOf` derive group keys (modes `exact`, `pure_genus`, `scale_genus`, `role_family`, `tf_role_family`).
 - Used by node type table, loss-intel leaderboard, analyzer zone selection, zone lock and `isQualifiedGoldenKing` (allowed kings list).
 - Shown in the node type table, trade journal and trade inspection label.
 
@@ -37,7 +37,8 @@
 | `frontend/src/flagpro/engine/chainEngine.ts` | compute | `refreshBoxIdentitiesWithSwapGen`, `buildBoxPassportsAndChains` | Sets box.nodeTypeKey from identity with the real swap generation. |
 | `frontend/src/flagpro/engine/entryContextEngine.ts` | use | `computeEntryMarketContext`, `nodeTypeKey` | Reads `nodeTypeKey` of opposing walls and HTF launch boxes into `opposingWallRole` and `launchedFromHtfRole`. |
 | `frontend/src/flagpro/engine/flagNamingEngine.ts` | compute | `finalizeBoxLabelsAndStyles` | Sets box.nodeTypeKey from identity in final labelling. |
-| `frontend/src/flagpro/engine/mouthEngine.ts` | compute | `assignMouthLinks` | Rebuilds nodeTypeKey for mouth nodes with the mouth role. |
+| `frontend/src/flagpro/engine/mouthEngine.ts` | compute | `assignMouthLinks`, `assignMouthReactionBoxes` | Rebuilds nodeTypeKey for mouth and mouth-reaction nodes. |
+| `frontend/src/flagpro/engine/pipeline.ts` | compute | `runFlagProPipeline` | Rebuilds identity and nodeTypeKey after MouthRx, RTP, and ENG tagging before labelsOnly exit. |
 | `frontend/src/flagpro/engine/singleNodeSim.ts` | carry, use | `simulateSingleNodeTrade` | Copies the key to the trade (fallback displayLabel) and passes it to isQualifiedGoldenKing. |
 | `frontend/src/flagpro/engine/subChainMotifEngine.ts` | use | `mineRecurringSubChains`, `nodeTypeKeyOf`, `nodeGroupKeyOf`, `baseRoleFamily` | Groups setups by both exact `nodeTypeKeyOf` and `tf_role_family` (`nodeGroupKeyOf`) before mining recurring parent/ancestry sub-chains. |
 | `frontend/src/flagpro/engine/tradeFilters.ts` | use | `isQualifiedGoldenKing` | Matches nodeTypeKey exactly against the custom allowed kings list. |
@@ -68,3 +69,6 @@
 | `frontend/src/flagpro/dashboard/patternLab/familySplit.ts` | use | `FamilySplitResult` | Pattern Lab (allowedNodeTypeKeys, excludedNodeTypeKeys, novelNodeTypeKeys) |
 | `frontend/src/flagpro/dashboard/patternLab/train.ts` | use | `train` | Pattern Lab (allowedNodeTypeKeys, nodeTypeKey, excludedNodeTypeKeys) |
 | `frontend/src/flagpro/dashboard/patternLab/formatPatternRuleFa.ts` | show | `formatPatternRuleFa` | Display the exact node type in a Persian rule description. |
+| `frontend/src/flagpro/dashboard/journalExportUtils.ts` | use | `journalSortValue`, `nodeTypeKey` | Sorts journal rows by `nodeTypeKey` with name/role fallback. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | use | `applyLockedZoneScope`, `nodeGroupKeyOf` | Filters stored-run setups by locked zone scope key on the analytics sidecar. |
+| `frontend/src/flagpro/engine/nodeIdentity.ts` | compute | `resolveCachedNodeIdentity`, `formatPureGenusKey`, `formatScaleGenusKey` | Caches immutable `identity`, `nodeTypeKey` (`formatNodeName` with `showRefTf: true`), and `displayLabel` templates for role naming, plus pure/scale genus formatters. |

@@ -1,4 +1,4 @@
-﻿# risk-class â€” Ø¯Ø³ØªÙ‡â€ŒØ¨Ù†Ø¯ÛŒ Ø±ÛŒØ³Ú© (Ú©Ù… / Ù…ØªÙˆØ³Ø· / Ø²ÛŒØ§Ø¯)
+# risk-class â€” Ø¯Ø³ØªÙ‡â€ŒØ¨Ù†Ø¯ÛŒ Ø±ÛŒØ³Ú© (Ú©Ù… / Ù…ØªÙˆØ³Ø· / Ø²ÛŒØ§Ø¯)
 
 - Meaning: Risk class is `low`, `medium`, `high` or `null` for a strategy or a node type, decided by `classifyRisk` from win rate, floating drawdown (`%` via `maxDdPct` or `$` via `maxDdMoney` depending on each tier's `ddUnit`) and number of active weeks against three tiers of user limits (`RiskThresholds`: `low` defaults 60 / 5% / 3w, `medium` defaults 50 / 12% / 2w, `high` defaults 0 / 100% / 1w). Strategies/zones failing `high` limits get `null` (excluded from `high` tab and get no node badge, while still remaining in `topProfit`); a wiped account can never be `low` or `medium` and gets `high` only if it passes `high` limits.
 - Detect: `risk_?class|risk_?threshold`
@@ -26,3 +26,6 @@
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute | `buildNodeTypeTable`, `riskClass` | Computes a risk class for each zone row with `classifyRisk` and the zone floating drawdown (`maxEquityDdPct` and `maxEquityDdMoney`, as in the optimizer; 100%+ = wiped account). |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show | `riskThresholds`, `RISK_BADGE_CLASS`, `RISK_CLASS_LABELS_FA` | Shows the risk badge of each row (when non-null) and recomputes rows when the limits or the money config change. |
 | `frontend/src/flagpro/dashboard/riskClasses.ts` | define, compute | `RiskClass`, `DrawdownLimitUnit`, `RiskThresholds`, `RiskNumericField`, `DEFAULT_RISK_THRESHOLDS`, `sanitizeRiskThresholds`, `commitRiskField`, `classifyRisk`, `RISK_CLASS_LABELS_FA` | Defines the type, defaults, clamping (`pct` and `usd` units) and the 3-tier classification rule returning `RiskClass` or `null`. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | carry | `RunTabRequest`, `computeRunTab`, `RiskThresholds` | Passes user risk thresholds into `buildNodeTypeTable` on the sidecar. |
+| `frontend/src/flagpro/dashboard/runAnalyticsApi.ts` | carry | `RunTabClientRequest`, `RiskThresholds`, `riskThresholds` | Sends risk thresholds for server-side node-type table badges. |
+| `frontend/src/flagpro/server/runResearchJobsServer.ts` | carry | `StartResearchJobPayload`, `RiskThresholds`, `riskThresholds` | Forwards risk thresholds into server-side validation checkup jobs. |

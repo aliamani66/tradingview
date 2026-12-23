@@ -36,7 +36,6 @@ import {
 } from '../types';
 import {
   buildFourSlModeBattle,
-  buildPatternKingsLeaderboard,
   buildPeriodBreakdowns,
   buildScaleOutComparison,
   computePortfolioSimulation,
@@ -128,6 +127,26 @@ import {
 } from './nodeTypeTable';
 import { TableSortState } from './tableSort';
 import './dashboard.css';
+
+import {
+  EMPTY_STAGNATION_STATS,
+  filterExplicitlyAllowsH4Plus,
+  resolveActiveSetupPool,
+  resolveHeaderActiveSetups,
+} from './setupPoolUtils';
+export {
+  filterExplicitlyAllowsH4Plus,
+  resolveActiveSetupPool,
+  resolveHeaderActiveSetups,
+};
+
+const EMPTY_PERIOD_BREAKDOWNS = {
+  byTimeframe: [],
+  bySession: [],
+  byWeek: [],
+  byHour: [],
+  byWaitBucket: [],
+};
 
 const LS_DASHBOARD_SOURCE_KEY = 'flagpro_dashboard_source_v1';
 const LS_DASHBOARD_BASKET_KEY = 'flagpro_dashboard_basket_v1';
@@ -315,47 +334,6 @@ export function resolveUniformChartSyncModels(params: {
   };
 }
 
-const H4_PLUS_TF_TAGS = new Set(['H4', 'D1', 'W1']);
-
-/** True when the active manual basket filter explicitly includes any H4/D1/W1 timeframe. */
-export function filterExplicitlyAllowsH4Plus(filter: AnalyzerDashboardFilter | null): boolean {
-  if (!filter) return false;
-  if (filter.allowedTfs?.some((tf) => H4_PLUS_TF_TAGS.has(tf))) return true;
-  return Boolean(filter.rules?.some((r) => r.allowedTfs?.some((tf) => H4_PLUS_TF_TAGS.has(tf))));
-}
-
-/**
- * Excludes macro H4/D1/W1 setups from dashboard header `activeSetups` when `excludeH4Plus` is on
- * and the user has not explicitly picked H4+ inside a basket filter.
- */
-export function resolveHeaderActiveSetups(params: {
-  pool: SimulatedTradeSetup[];
-  analyzerFilter: AnalyzerDashboardFilter | null;
-  excludeH4Plus: boolean;
-}): SimulatedTradeSetup[] {
-  const { pool, analyzerFilter, excludeH4Plus } = params;
-  if (!excludeH4Plus || filterExplicitlyAllowsH4Plus(analyzerFilter)) return pool;
-  return pool.filter((t) => !H4_PLUS_TF_TAGS.has(t.tfTag ?? ''));
-}
-
-export function resolveActiveSetupPool(params: {
-  snapshot: FlagProComputedSnapshot | null;
-  isRunSource: boolean;
-  scopeMode: DatasetScopeMode;
-  rawPool: SimulatedTradeSetup[];
-  analyzerFilter: AnalyzerDashboardFilter | null;
-}): SimulatedTradeSetup[] {
-  const { snapshot, isRunSource, scopeMode, rawPool, analyzerFilter } = params;
-  if (!snapshot) return [];
-  if (isRunSource || scopeMode === 'raw_unfiltered') {
-    return rawPool;
-  }
-  if (analyzerFilter !== null) {
-    return rawPool;
-  }
-  return snapshot.trades || [];
-}
-
 export function buildScenarioSettingsPatch(params: {
   activeSettings: FlagProSettings;
   analyzerFilter: AnalyzerDashboardFilter | null;
@@ -477,184 +455,23 @@ export function extractDashboardBasketFromScenario(sc: SavedDashboardScenario): 
   };
 }
 
-export interface JournalCsvRow {
-  symbol: string;
-  tfTag: string;
-  nodeName: string;
-  roleTag: string;
-  passportDescriptionFa: string;
-  causalChain: string;
-  fractalChain: string;
-  side: 'BUY' | 'SELL';
-  entryTimeUtc: string;
-  entryPrice: string;
-  riskPips: string;
-  appliedSlMode: string;
-  appliedExitModel: string;
-  resolvedSlPrice: string;
-  resolvedExitPrice: string;
-  resolvedR: string;
-  mfeR: string;
-  netMoney: string;
-  exitReason: string;
-  matchedRuleLabel: string;
-  matchedRuleId: string;
-  h1Trend: string;
-  m15Trend: string;
-  trendAlignment: string;
-  approachSpeed: string;
-  launchedFromHtf: string;
-  launchedFromRole: string;
-  opposingWallTf: string;
-  opposingWallRole: string;
-  roomPips: string;
-  roomR: string;
-  roomBucket: string;
-  entryContextFa: string;
-  appliedLot: string;
-  oversizedRisk: string;
-}
-
-const csvCell = (v: string): string => `"${v.replace(/[\r\n]+/g, ' ').replace(/"/g, '""')}"`;
-
-export function buildJournalCsvRows(
-  symbol: string,
-  evaluatedTrades: EvaluatedMoneyTrade[],
-  digits: number
-): JournalCsvRow[] {
-  return evaluatedTrades.map((row) => {
-    const t = row.setup;
-    const slPrice = row.resolvedSlPrice ?? t.slPrice;
-    const exitPrice = row.resolvedExitPrice ?? 0;
-    const rVal = row.resolvedR ?? row.effectiveR;
-    const slModeMfe = row.appliedSlMode ? t.slModes?.[row.appliedSlMode]?.mfeR : undefined;
-    const mfeVal = row.mfeR ?? slModeMfe ?? t.mfeR;
-    const ec = t.entryContext;
-    const resolvedRoom = ec ? resolveRoomRForSlMode(t, row.appliedSlMode ?? 'atr_buffer') : null;
-    const roomRVal = resolvedRoom ? resolvedRoom.roomR : ec?.roomR ?? null;
-    return {
-      symbol,
-      tfTag: t.tfTag,
-      nodeName: t.nodeName || t.conciseRole,
-      roleTag: t.roleTag || t.conciseRole || '',
-      passportDescriptionFa: t.passport?.descriptionFa ?? '',
-      causalChain: t.passport?.causalChainText ?? '',
-      fractalChain: t.passport?.fractalChainText ?? '',
-      side: t.isBuy ? 'BUY' : 'SELL',
-      entryTimeUtc: new Date(t.entryTimeMs).toISOString(),
-      entryPrice: t.entryPrice.toFixed(digits),
-      riskPips: Number.isFinite(row.riskPips) ? row.riskPips.toFixed(1) : '',
-      appliedSlMode: row.appliedSlMode ?? 'atr_buffer',
-      appliedExitModel: row.appliedExitModel ?? 'scale_out_be',
-      resolvedSlPrice: slPrice.toFixed(digits),
-      resolvedExitPrice: exitPrice > 0 ? exitPrice.toFixed(digits) : '',
-      resolvedR: String(rVal),
-      mfeR: typeof mfeVal === 'number' && Number.isFinite(mfeVal) ? mfeVal.toFixed(2) : '',
-      netMoney: String(roundWholeDollar(row.netMoney)),
-      exitReason: row.resolvedExitReason ?? row.outcomeLabel,
-      matchedRuleLabel: row.matchedRuleLabel ?? '',
-      matchedRuleId: row.matchedRuleId ?? row.setup.matchedRuleId ?? '',
-      h1Trend: ec?.h1Trend ?? '',
-      m15Trend: ec?.m15Trend ?? '',
-      trendAlignment: ec?.trendAlignment ?? '',
-      approachSpeed: ec?.approachSpeed ?? '',
-      launchedFromHtf: ec?.launchedFromHtfTf ?? '',
-      launchedFromRole: ec?.launchedFromHtfRole ?? '',
-      opposingWallTf: ec?.opposingWallTf ?? '',
-      opposingWallRole: ec?.opposingWallRole ?? '',
-      roomPips: ec?.roomPips != null ? ec.roomPips.toFixed(1) : '',
-      roomR: roomRVal != null ? roomRVal.toFixed(2) : '',
-      roomBucket: resolvedRoom ? resolvedRoom.roomBucket : ec?.roomBucket ?? '',
-      entryContextFa: formatEntryContextSummaryFa(t, row.appliedSlMode ?? 'atr_buffer') ?? '',
-      appliedLot: row.appliedLot != null ? row.appliedLot.toFixed(2) : '',
-      oversizedRisk: row.isOversizedForRisk ? 'OVERSIZED_MIN_LOT' : '',
-    };
-  });
-}
-
-export function buildDashboardJournalCsv(
-  symbol: string,
-  evaluatedTrades: EvaluatedMoneyTrade[],
-  digits: number
-): string {
-  const header = [
-    'Symbol',
-    'Timeframe',
-    'NodeName',
-    'Side',
-    'EntryTimeUTC',
-    'EntryPrice',
-    'AppliedSlMode',
-    'AppliedExitModel',
-    'ResolvedSlPrice',
-    'ResolvedExitPrice',
-    'ResolvedR',
-    'NetMoney',
-    'MatchedRule',
-    'ExitReason',
-    'RoleTag',
-    'PassportDescriptionFa',
-    'CausalChain',
-    'FractalChain',
-    'RiskPips',
-    'MfeR',
-    'H1_Trend',
-    'M15_Trend',
-    'TrendAlignment',
-    'ApproachSpeed',
-    'LaunchedFromHTF',
-    'LaunchedFromRole',
-    'OpposingWallTF',
-    'OpposingWallRole',
-    'RoomPips',
-    'RoomR',
-    'RoomBucket',
-    'EntryContextFa',
-    'AppliedLot',
-    'OversizedRisk',
-    'MatchedRuleId',
-  ].join(',');
-  const rows = buildJournalCsvRows(symbol, evaluatedTrades, digits).map((r) =>
-    [
-      r.symbol,
-      r.tfTag,
-      csvCell(r.nodeName),
-      r.side,
-      r.entryTimeUtc,
-      r.entryPrice,
-      r.appliedSlMode,
-      r.appliedExitModel,
-      r.resolvedSlPrice,
-      r.resolvedExitPrice,
-      r.resolvedR,
-      r.netMoney,
-      csvCell(r.matchedRuleLabel),
-      csvCell(r.exitReason),
-      csvCell(r.roleTag),
-      csvCell(r.passportDescriptionFa),
-      csvCell(r.causalChain),
-      csvCell(r.fractalChain),
-      r.riskPips,
-      r.mfeR,
-      r.h1Trend,
-      r.m15Trend,
-      r.trendAlignment,
-      r.approachSpeed,
-      r.launchedFromHtf,
-      csvCell(r.launchedFromRole),
-      r.opposingWallTf,
-      csvCell(r.opposingWallRole),
-      r.roomPips,
-      r.roomR,
-      r.roomBucket,
-      csvCell(r.entryContextFa),
-      r.appliedLot,
-      r.oversizedRisk,
-      csvCell(r.matchedRuleId),
-    ].join(',')
-  );
-  return [header, ...rows].join('\n');
-}
+import {
+  buildDashboardJournalCsv,
+  buildJournalCsvRows,
+  filterJournalRows,
+  type JournalCsvRow,
+  toInspectableBacktestTrade,
+} from './journalExportUtils';
+import {
+  runAnalyticsApi,
+  type PatternLabSourceSummaryResponse,
+  type RunJournalResponse,
+  type RunOverviewParams,
+  type RunOverviewResponse,
+  type RunTabResponse,
+  type ServerTabId,
+} from './runAnalyticsApi';
+export { buildDashboardJournalCsv, buildJournalCsvRows, type JournalCsvRow };
 
 function loadInitialDashboardSource(): DashboardSource {
   try {
@@ -674,36 +491,13 @@ function persistDashboardSource(src: DashboardSource): void {
   } catch {}
 }
 
-function toInspectableBacktestTrade(
-  row: EvaluatedMoneyTrade,
-  matchedBox: {
-    t1Ms: number;
-    t2Ms: number;
-    top: number;
-    bottom: number;
-    confirmationTimeMs: number;
-  } | undefined,
-  slFallback: StopLossMode,
-  exitFallback: ExitStrategyModel
-): BacktestTrade {
-  const existingGeom = (row.setup as BacktestTrade).boxGeometry;
-  return {
-    ...(row.setup as BacktestTrade),
-    appliedSlMode: row.appliedSlMode ?? row.setup.appliedSlMode ?? slFallback,
-    appliedExitModel: row.appliedExitModel ?? row.setup.appliedExitModel ?? exitFallback,
-    matchedRuleLabel: row.matchedRuleLabel ?? row.setup.matchedRuleLabel,
-    ...(!existingGeom && matchedBox
-      ? {
-          boxGeometry: {
-            t1Ms: matchedBox.t1Ms,
-            t2Ms: matchedBox.t2Ms,
-            top: matchedBox.top,
-            bottom: matchedBox.bottom,
-            confirmationTimeMs: matchedBox.confirmationTimeMs,
-          },
-        }
-      : {}),
-  };
+export function initialDashboardTab(search: string): DashboardTabId {
+  const qp = new URLSearchParams(search).get('tab');
+  const valid: DashboardTabId[] = [
+    'backtest', 'analyzer', 'validation', 'truth_scan', 'pattern_lab', 'monthly_screener',
+    'equity', 'kings', 'reaction', 'scaleout', 'sl_battle', 'timeframes', 'weekly', 'journal',
+  ];
+  return qp && (valid as string[]).includes(qp) ? (qp as DashboardTabId) : 'analyzer';
 }
 
 export const FlagProDashboardApp: React.FC = () => (
@@ -739,11 +533,8 @@ const FlagProDashboardInner: React.FC = () => {
     new URLSearchParams(window.location.search).get('symbol') || '';
 
   const [labVisited,setLabVisited]=useState(false);
-  const [activeTab, setActiveTab] = useState<DashboardTabId>('analyzer');
+  const [activeTab, setActiveTab] = useState<DashboardTabId>(() => initialDashboardTab(window.location.search));
   const dashboardMain = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (new URLSearchParams(window.location.search).get('tab') === 'pattern_lab') setActiveTab('pattern_lab');
-  }, []);
   useEffect(() => {
     if (activeTab === 'pattern_lab' && dashboardMain.current) dashboardMain.current.scrollTop = 0;
   }, [activeTab]);
@@ -829,7 +620,25 @@ const FlagProDashboardInner: React.FC = () => {
   const [rawSnapshot, setSnapshot] = useState<FlagProComputedSnapshot | null>(null);
   const [lockboxEnabled, setLockboxEnabled] = useState<boolean>(() => loadLockboxEnabled(false));
   const [revealedLockboxBasketSig, setRevealedLockboxBasketSig] = useState<string | null>(null);
-  const isRunSource = isBacktestSnapshot(rawSnapshot) || dataSource.kind === 'run';
+  const isRemoteRunMode = dataSource.kind === 'run';
+  const isRunSource = isBacktestSnapshot(rawSnapshot) || isRemoteRunMode;
+  const [remoteOverview, setRemoteOverview] = useState<RunOverviewResponse | null>(null);
+  const [remoteLabSource, setRemoteLabSource] = useState<PatternLabSourceSummaryResponse | null>(null);
+  const [remoteTabData, setRemoteTabData] = useState<RunTabResponse | null>(null);
+  const [remoteJournalData, setRemoteJournalData] = useState<RunJournalResponse | null>(null);
+  const [remoteJournalPage, setRemoteJournalPage] = useState<number>(0);
+  const [remoteKingsGrouping, setRemoteKingsGrouping] = useState<NodeGroupingMode>('tf_role_family');
+  const [remoteKingsTfFilter, setRemoteKingsTfFilter] = useState<string>('ALL');
+  const [reactionSlMode, setReactionSlMode] = useState<StopLossMode>('fixed_pips');
+  // Read once, then kept in step with the limits saved in BacktestAnalyzerView (onRiskThresholdsChange).
+  const [riskThresholds, setRiskThresholds] = useState(() => loadAnalyzerRules().risk);
+  const remoteLoadedRunIdRef = useRef<string | null>(null);
+  const remoteFullTradesRunIdRef = useRef<string | null>(null);
+  const remoteFullTradesLoadingRef = useRef<boolean>(false);
+  const lastRemoteOverviewKeyRef = useRef<string>('');
+  const [remoteExcludeSimpleFlagsInit] = useState<boolean>(
+    () => Boolean(loadAnalyzerRules().excludeSimpleFlags)
+  );
 
   const labGeneration=useRef(0);
   const [loadedLab,setLoadedLab]=useState<{run:StoredRun; snapshot:FlagProComputedSnapshot; generation:number}|null>(null);
@@ -1077,9 +886,41 @@ const FlagProDashboardInner: React.FC = () => {
     try {
       const targetSym = symOverride ?? selectedSymbol;
       const runGeneration = isRunMode ? ++labGeneration.current : 0;
-      if (isRunMode) setLoadedLab(null);
-      const runPromise = isRunMode
-        ? backtestApi.getRun(dataSource.runId, { includeCarry: false })
+      if (isRunMode) {
+        setLoadedLab(null);
+        remoteLoadedRunIdRef.current = null;
+        remoteFullTradesRunIdRef.current = null;
+      }
+      const initialOverviewParams: RunOverviewParams = {
+        lockboxEnabled,
+        excludeSimpleFlags: excludeSimpleFlags ?? remoteExcludeSimpleFlagsInit,
+        excludeH4Plus: Boolean(loadAnalyzerRules().excludeH4Plus),
+        scopeMode: 'raw_unfiltered',
+        moneyCfg: {
+          startingBalance,
+          lotSize,
+          sizingMode,
+          riskPerTradeUsd,
+          pipValuePerStdLot,
+          commissionPerLot,
+          swapBuyPerLotPerNight,
+          swapSellPerLotPerNight,
+          exitModel,
+          slModeOverride,
+          minStopPips,
+        },
+        analyzerFilter,
+        basketOverrideMode,
+        revealLockbox: false,
+      };
+      const runSummaryPromise = isRunMode
+        ? backtestApi.getRun(dataSource.runId, { includeCarry: false, includeTrades: false })
+        : null;
+      const runOverviewPromise = isRunMode
+        ? runAnalyticsApi.fetchRunOverview(dataSource.runId, initialOverviewParams)
+        : null;
+      const runLabSourcePromise = isRunMode
+        ? runAnalyticsApi.fetchPatternLabSource(dataSource.runId).catch(() => null)
         : null;
       const [syms, scenarios, runs] = await Promise.all([
         fetchFlagProSymbols(),
@@ -1095,9 +936,13 @@ const FlagProDashboardInner: React.FC = () => {
       setSavedScenarios(scenarios);
       setStoredRuns(runs);
 
-      if (isRunMode && runPromise) {
+      if (isRunMode && runSummaryPromise && runOverviewPromise) {
         try {
-          const run = await runPromise;
+          const [run, overview, plSource] = await Promise.all([
+            runSummaryPromise,
+            runOverviewPromise,
+            runLabSourcePromise ?? Promise.resolve(null),
+          ]);
           if (isCancelled?.() || runGeneration !== labGeneration.current) return;
           const urlOverride = resolveRequestedSymbolOnRunLoad(pendingUrlSymbolRef.current, run.symbol);
           pendingUrlSymbolRef.current = '';
@@ -1113,9 +958,17 @@ const FlagProDashboardInner: React.FC = () => {
             }
             return;
           }
-          const loadedSnapshot = runToSnapshot(run);
+          const loadedSnapshot = runToSnapshot({ ...run, trades: [] });
           setLabLoadError('');
-          setLoadedLab({ run, snapshot: loadedSnapshot, generation: runGeneration });
+          remoteLoadedRunIdRef.current = dataSource.runId;
+          setRemoteOverview(overview);
+          setRemoteLabSource(plSource);
+          setRemoteTabData(null);
+          setRemoteJournalData(null);
+          setRemoteJournalPage(0);
+          lastRemoteOverviewKeyRef.current = JSON.stringify({ runId: dataSource.runId, ...initialOverviewParams });
+          setLoadedLab({ run: { ...run, trades: [] }, snapshot: loadedSnapshot, generation: runGeneration });
+          setPipValuePerStdLot(defaultPipValuePerStdLot(run.symbol));
           setSnapshot(loadedSnapshot);
           activateSymbol(run.symbol);
           setScopeMode('raw_unfiltered');
@@ -1246,6 +1099,200 @@ const FlagProDashboardInner: React.FC = () => {
   const basketModifiedAfterReveal =
     revealedLockboxBasketSig !== null && revealedLockboxBasketSig !== currentBasketSig;
 
+  const remoteOverviewParams = useMemo<RunOverviewParams>(
+    () => ({
+      lockboxEnabled,
+      excludeSimpleFlags,
+      excludeH4Plus: Boolean(loadAnalyzerRules().excludeH4Plus),
+      scopeMode,
+      moneyCfg,
+      analyzerFilter,
+      basketOverrideMode,
+      revealLockbox: lockboxRevealed,
+    }),
+    [
+      lockboxEnabled,
+      excludeSimpleFlags,
+      scopeMode,
+      moneyCfg,
+      analyzerFilter,
+      basketOverrideMode,
+      lockboxRevealed,
+    ]
+  );
+
+  const remoteOverviewKey = useMemo(
+    () =>
+      dataSource.kind === 'run'
+        ? JSON.stringify({ runId: dataSource.runId, ...remoteOverviewParams })
+        : '',
+    [dataSource.kind, dataSource.kind === 'run' ? dataSource.runId : '', remoteOverviewParams]
+  );
+
+  // N-44: refresh server overview with 200ms debounce and AbortController on parameter changes.
+  useEffect(() => {
+    if (!isRemoteRunMode || dataSource.kind !== 'run') return;
+    if (remoteLoadedRunIdRef.current !== dataSource.runId) return;
+    if (remoteOverviewKey === lastRemoteOverviewKeyRef.current) return;
+    const runId = dataSource.runId;
+    const ac = new AbortController();
+    const timer = setTimeout(() => {
+      const taskId = `remote_ov_${++busySeqRef.current}`;
+      busy.beginBusy({
+        id: taskId,
+        titleFa: 'در حال بازمحاسبهٔ آمار در بک‌اند...',
+        detailFa: 'بروزرسانی KPI و منحنی رشد',
+      });
+      void runAnalyticsApi
+        .fetchRunOverview(runId, remoteOverviewParams, ac.signal)
+        .then((res) => {
+          if (ac.signal.aborted) return;
+          lastRemoteOverviewKeyRef.current = remoteOverviewKey;
+          setRemoteOverview(res);
+        })
+        .catch(() => {})
+        .finally(() => {
+          busy.endBusy(taskId);
+        });
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      ac.abort();
+    };
+  }, [isRemoteRunMode, dataSource.kind, dataSource.kind === 'run' ? dataSource.runId : '', remoteOverviewKey, remoteOverviewParams]);
+
+  const remoteTabKey = useMemo(() => {
+    if (!isRemoteRunMode || dataSource.kind !== 'run') return '';
+    const serverTabs: string[] = ['kings', 'reaction', 'scaleout', 'sl_battle', 'timeframes', 'weekly'];
+    if (!serverTabs.includes(activeTab)) return '';
+    return JSON.stringify({
+      activeTab,
+      remoteOverviewKey,
+      remoteKingsGrouping,
+      remoteKingsTfFilter,
+      minSample,
+      tablesUseActiveFilter,
+      riskThresholds,
+      reactionSlMode,
+    });
+  }, [
+    isRemoteRunMode,
+    dataSource.kind,
+    activeTab,
+    remoteOverviewKey,
+    remoteKingsGrouping,
+    remoteKingsTfFilter,
+    minSample,
+    tablesUseActiveFilter,
+    riskThresholds,
+    reactionSlMode,
+  ]);
+
+  useEffect(() => {
+    if (!isRemoteRunMode || dataSource.kind !== 'run' || !remoteTabKey) return;
+    if (remoteLoadedRunIdRef.current !== dataSource.runId) return;
+    const runId = dataSource.runId;
+    const tab = activeTab as ServerTabId;
+    const ac = new AbortController();
+    const taskId = `remote_tab_${++busySeqRef.current}`;
+    busy.beginBusy({
+      id: taskId,
+      titleFa: 'در حال محاسبهٔ جدول در بک‌اند...',
+      detailFa: tab,
+    });
+    void runAnalyticsApi
+      .fetchRunTab(
+        runId,
+        {
+          tab,
+          commonParams: remoteOverviewParams,
+          ...(tab === 'kings' || tab === 'reaction'
+            ? {
+                kingsOpts: {
+                  grouping: remoteKingsGrouping,
+                  tfFilter: remoteKingsTfFilter,
+                  minSample,
+                  tablesUseActiveFilter,
+                  riskThresholds,
+                },
+              }
+            : {}),
+          ...(tab === 'reaction' ? { reactionSlMode } : {}),
+        },
+        ac.signal
+      )
+      .then((res) => {
+        if (!ac.signal.aborted) setRemoteTabData(res);
+      })
+      .catch(() => {})
+      .finally(() => {
+        busy.endBusy(taskId);
+      });
+    return () => {
+      ac.abort();
+    };
+  }, [remoteTabKey, isRemoteRunMode, dataSource.kind, dataSource.kind === 'run' ? dataSource.runId : '', activeTab]);
+
+  // Reset journal page on filter/sort/source change
+  useEffect(() => {
+    setRemoteJournalPage(0);
+  }, [remoteOverviewKey, journalSearch, journalTfFilter, journalRuleFilter, journalOutcomeFilter, tableSorts.journal]);
+
+  useEffect(() => {
+    if (!isRemoteRunMode || dataSource.kind !== 'run' || activeTab !== 'journal') return;
+    if (remoteLoadedRunIdRef.current !== dataSource.runId) return;
+    const runId = dataSource.runId;
+    const ac = new AbortController();
+    const timer = setTimeout(() => {
+      const taskId = `remote_journal_${++busySeqRef.current}`;
+      busy.beginBusy({
+        id: taskId,
+        titleFa: 'در حال دریافت صفحهٔ ژورنال از بک‌اند...',
+        detailFa: `صفحه ${remoteJournalPage + 1}`,
+      });
+      void runAnalyticsApi
+        .fetchRunJournal(
+          runId,
+          {
+            commonParams: remoteOverviewParams,
+            search: journalSearch,
+            tfFilter: journalTfFilter,
+            ruleFilter: journalRuleFilter,
+            outcomeFilter: journalOutcomeFilter,
+            sort: tableSorts.journal,
+            page: remoteJournalPage,
+            pageSize: 100,
+          },
+          ac.signal
+        )
+        .then((res) => {
+          if (!ac.signal.aborted) setRemoteJournalData(res);
+        })
+        .catch(() => {})
+        .finally(() => {
+          busy.endBusy(taskId);
+        });
+    }, journalSearch ? 200 : 0);
+    return () => {
+      clearTimeout(timer);
+      ac.abort();
+    };
+  }, [
+    isRemoteRunMode,
+    dataSource.kind,
+    dataSource.kind === 'run' ? dataSource.runId : '',
+    activeTab,
+    remoteOverviewKey,
+    journalSearch,
+    journalTfFilter,
+    journalRuleFilter,
+    journalOutcomeFilter,
+    tableSorts.journal,
+    remoteJournalPage,
+  ]);
+
+  // N-47 complete: zero raw trade downloads remain in remote run mode across all tabs.
+
   const lockboxReport: LockboxUiReport | null = useMemo(() => {
     if (!lockboxRevealed || !lockboxPartition || !rawSnapshot || !analyzerFilter) return null;
     return evaluateBasketOnLockbox({
@@ -1355,12 +1402,14 @@ const FlagProDashboardInner: React.FC = () => {
 
   const stagnationStats: StagnationMonthlyStats = useMemo(
     () =>
-      computeStagnationStats(
-        sim.evaluatedTrades,
-        snapshot?.minTimeMs ?? 0,
-        snapshot?.maxTimeMs ?? 0
-      ),
-    [sim.evaluatedTrades, snapshot?.minTimeMs, snapshot?.maxTimeMs]
+      activeTab === 'equity'
+        ? computeStagnationStats(
+            sim.evaluatedTrades,
+            snapshot?.minTimeMs ?? 0,
+            snapshot?.maxTimeMs ?? 0
+          )
+        : EMPTY_STAGNATION_STATS,
+    [activeTab, sim.evaluatedTrades, snapshot?.minTimeMs, snapshot?.maxTimeMs]
   );
 
   // Pool for the validation lab: rawPool plus the owner's excludeH4Plus rule.
@@ -1395,10 +1444,15 @@ const FlagProDashboardInner: React.FC = () => {
     setRevealedLockboxBasketSig(null);
   }, [validationRunKey]);
 
-  const rawLeaderboardSim = useMemo(
-    () => computePortfolioSimulation(rawPool, moneyCfg),
-    [rawPool, moneyCfg]
-  );
+  const needsRawLeaderboardSim =
+    activeTab === 'analyzer' ||
+    ((activeTab === 'kings' || activeTab === 'reaction') && !tablesUseActiveFilter);
+
+  const rawLeaderboardSim = useMemo(() => {
+    if (!needsRawLeaderboardSim) return sim;
+    if (!analyzerFilter && activeSetups.length === rawPool.length) return sim;
+    return computePortfolioSimulation(rawPool, moneyCfg);
+  }, [needsRawLeaderboardSim, analyzerFilter, activeSetups.length, rawPool, moneyCfg, sim]);
 
   const tablePoolTrades = tablesUseActiveFilter
     ? sim.evaluatedTrades
@@ -1416,25 +1470,29 @@ const FlagProDashboardInner: React.FC = () => {
     [tablesUseActiveFilter, moneyCfg, analyzerFilter, basketOverrideMode]
   );
 
-  const kingsRows = useMemo(
-    () => buildPatternKingsLeaderboard(tablePoolTrades),
-    [tablePoolTrades]
-  );
-
-  const [reactionSlMode, setReactionSlMode] = useState<StopLossMode>('fixed_pips');
   const reactionTable = useMemo(
     () =>
-      buildReactionTable(
-        tablePoolTrades.map((t) => t.setup),
-        reactionSlMode
-      ),
-    [tablePoolTrades, reactionSlMode]
+      activeTab === 'reaction'
+        ? buildReactionTable(
+            tablePoolTrades.map((t) => t.setup),
+            reactionSlMode
+          )
+        : {
+            slMode: reactionSlMode,
+            totalSamples: 0,
+            overallReactions: 0,
+            overallPct: 0,
+            minTimeMs: 0,
+            maxTimeMs: 0,
+            splitAtMs: 0,
+            rows: [],
+          },
+    [activeTab, tablePoolTrades, reactionSlMode]
   );
 
-  // Read once, then kept in step with the limits saved in BacktestAnalyzerView (onRiskThresholdsChange).
-  const [riskThresholds, setRiskThresholds] = useState(() => loadAnalyzerRules().risk);
-
   const nodeTypeRows = useMemo(() => {
+    // NodeTypeTableView rebuilds directly from `trades` when provided, so skip duplicating work here.
+    if (activeTab !== 'kings' || tablePoolTrades.length > 0) return [];
     const splitAt =
       isRunSource && snapshot && snapshot.maxTimeMs > snapshot.minTimeMs
         ? splitTimeMs(snapshot.minTimeMs, snapshot.maxTimeMs)
@@ -1448,6 +1506,7 @@ const FlagProDashboardInner: React.FC = () => {
       evaluatedTrades: tablePoolTrades,
     });
   }, [
+    activeTab,
     tablePoolTrades,
     minSample,
     isRunSource,
@@ -1457,23 +1516,26 @@ const FlagProDashboardInner: React.FC = () => {
   ]);
 
   const mouthDpRows = useMemo(
-    () => buildMouthDpTable(tablePoolTrades),
-    [tablePoolTrades]
+    () => (activeTab === 'kings' ? buildMouthDpTable(tablePoolTrades) : []),
+    [activeTab, tablePoolTrades]
   );
 
   const slBattle = useMemo(
-    () => buildFourSlModeBattle(activeSetups, moneyCfg),
-    [activeSetups, moneyCfg]
+    () => (activeTab === 'sl_battle' ? buildFourSlModeBattle(activeSetups, moneyCfg) : []),
+    [activeTab, activeSetups, moneyCfg]
   );
 
   const scaleOutRows = useMemo(
-    () => buildScaleOutComparison(activeSetups, moneyCfg),
-    [activeSetups, moneyCfg]
+    () => (activeTab === 'scaleout' ? buildScaleOutComparison(activeSetups, moneyCfg) : []),
+    [activeTab, activeSetups, moneyCfg]
   );
 
   const breakdowns = useMemo(
-    () => buildPeriodBreakdowns(sim.evaluatedTrades),
-    [sim.evaluatedTrades]
+    () =>
+      activeTab === 'timeframes' || activeTab === 'weekly'
+        ? buildPeriodBreakdowns(sim.evaluatedTrades)
+        : EMPTY_PERIOD_BREAKDOWNS,
+    [activeTab, sim.evaluatedTrades]
   );
 
   const previewEvaluatedRowsOnChart = async (rows: EvaluatedMoneyTrade[], label?: string) => {
@@ -1520,8 +1582,53 @@ const FlagProDashboardInner: React.FC = () => {
     tradeIds: string[],
     sourceLabel?: string,
     slModeArg?: StopLossMode,
-    exitModelArg?: ExitStrategyModel
+    exitModelArg?: ExitStrategyModel,
+    includeRevealedVault = false
   ) => {
+    if (isRemoteRunMode && dataSource.kind === 'run') {
+      const taskId = `preview_ids_remote_${++busySeqRef.current}`;
+      busy.beginBusy({
+        id: taskId,
+        titleFa: 'در حال آماده‌سازی معاملات انتخابی از بک‌اند...',
+        detailFa: sourceLabel ? `${tradeIds.length} شناسه (${sourceLabel})` : `${tradeIds.length} شناسه`,
+      });
+      void runAnalyticsApi
+        .fetchInspectTrades(dataSource.runId, {
+          commonParams: remoteOverviewParams,
+          mode: 'by_ids',
+          tradeIds,
+          slModeArg,
+          exitModelArg,
+          includeRevealedVault,
+        })
+        .then(async (res) => {
+          if (res.trades.length === 0) {
+            notify('معامله‌ای مطابق این ردیف برای نمایش روی چارت یافت نشد.');
+            return;
+          }
+          const open = await isChartTabOpen();
+          if (!open) {
+            notify('تب چارت باز نیست');
+            return;
+          }
+          sendDashboardCommandToChart({
+            type: 'show_journal_trades_on_chart',
+            symbol: res.symbol,
+            trades: res.trades,
+          });
+          try {
+            window.opener?.focus?.();
+          } catch {}
+          notify(
+            sourceLabel
+              ? `${res.trades.length} معامله (${sourceLabel}) روی تب چارت نمایش داده شد (◀ / ▶).`
+              : `${res.trades.length} معاملهٔ ژورنال روی تب چارت (حالت عادی) نمایش داده شد.`
+          );
+        })
+        .catch(() => notify('دریافت معاملات از بک‌اند ناموفق بود.'))
+        .finally(() => busy.endBusy(taskId));
+      return;
+    }
     const idSet = new Set(tradeIds);
     const matched = unmaskedRawPool.filter((t) => idSet.has(t.id));
     if (matched.length === 0) {
@@ -1723,6 +1830,28 @@ const FlagProDashboardInner: React.FC = () => {
   };
 
   const handleExportCsv = () => {
+    if (isRemoteRunMode && dataSource.kind === 'run') {
+      const taskId = `export_csv_remote_${++busySeqRef.current}`;
+      busy.beginBusy({
+        id: taskId,
+        titleFa: 'در حال ساخت و دریافت فایل CSV از بک‌اند...',
+        detailFa: snapshot?.symbol || selectedSymbol,
+      });
+      void runAnalyticsApi
+        .downloadRunCsv(dataSource.runId, remoteOverviewParams)
+        .then((csv) => {
+          const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `FlagPro_Dashboard_${snapshot?.symbol || 'RUN'}_${Date.now()}.csv`;
+          a.click();
+          URL.revokeObjectURL(url);
+        })
+        .catch(() => notify('خروجی CSV از بک‌اند ناموفق بود.'))
+        .finally(() => busy.endBusy(taskId));
+      return;
+    }
     if (!snapshot || sim.evaluatedTrades.length === 0) return;
     const csv = buildDashboardJournalCsv(snapshot.symbol, sim.evaluatedTrades, snapshot.digits);
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
@@ -1735,55 +1864,32 @@ const FlagProDashboardInner: React.FC = () => {
   };
 
   const equityDateSpan = useMemo(() => {
+    if (activeTab !== 'equity') return { start: '', end: '' };
     const { minTs, maxTs } = getEquityTimeSpan(sim.curve);
     return {
       start: formatEquityDateTime(minTs).slice(0, 10),
       end: formatEquityDateTime(maxTs).slice(0, 10),
     };
-  }, [sim.curve]);
+  }, [activeTab, sim.curve]);
 
   const availableRuleLabels = useMemo(() => {
+    if (activeTab !== 'journal') return [];
     const set = new Set<string>();
     for (const item of sim.evaluatedTrades) {
       if (item.matchedRuleLabel) set.add(item.matchedRuleLabel);
     }
     return Array.from(set);
-  }, [sim.evaluatedTrades]);
+  }, [activeTab, sim.evaluatedTrades]);
 
   const filteredJournal = useMemo(() => {
-    const q = journalSearch.trim().toLowerCase();
-    return sim.evaluatedTrades.filter((item) => {
-      if (journalTfFilter !== 'ALL' && item.setup.tfTag !== journalTfFilter) return false;
-      if (journalRuleFilter !== 'ALL' && item.matchedRuleLabel !== journalRuleFilter) return false;
-      if (journalOutcomeFilter === 'WIN' && (item.resolvedR ?? item.effectiveR) <= 0) return false;
-      if (journalOutcomeFilter === 'LOSS' && (item.resolvedR ?? item.effectiveR) >= 0) return false;
-      const rawTp = item.rawHitTP ?? item.hitTP;
-      if (journalOutcomeFilter === 'BIG_TP4' && rawTp < 4) return false;
-      if (journalOutcomeFilter === 'BIG_TP5' && rawTp < 5) return false;
-      if (journalOutcomeFilter === 'BIG_TP6' && rawTp < 6) return false;
-      if (q) {
-        const hay = [
-          item.setup.conciseRole,
-          item.setup.roleTag,
-          item.setup.tfTag,
-          item.matchedRuleLabel || '',
-          item.appliedSlMode || '',
-          item.appliedExitModel || '',
-          item.setup.passport?.shortChartTitle || '',
-          item.setup.passport?.descriptionFa || '',
-          item.setup.passport?.causalChainText || '',
-          item.setup.passport?.fractalChainText || '',
-          item.setup.entryContext?.summaryFa || '',
-          item.setup.entryContext?.launchedFromHtfRole || '',
-          item.setup.entryContext?.opposingWallRole || '',
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+    if (activeTab !== 'journal') return [];
+    return filterJournalRows(sim.evaluatedTrades, {
+      search: journalSearch,
+      tfFilter: journalTfFilter,
+      ruleFilter: journalRuleFilter,
+      outcomeFilter: journalOutcomeFilter,
     });
-  }, [sim.evaluatedTrades, journalSearch, journalTfFilter, journalOutcomeFilter, journalRuleFilter]);
+  }, [activeTab, sim.evaluatedTrades, journalSearch, journalTfFilter, journalOutcomeFilter, journalRuleFilter]);
 
   const digits = snapshot?.digits ?? 2;
 
@@ -1838,8 +1944,8 @@ const FlagProDashboardInner: React.FC = () => {
               () => setScopeMode(nextScope)
             );
           }}
-          rawPoolCount={rawPool.length}
-          activeSetupsCount={activeSetups.length}
+          rawPoolCount={isRemoteRunMode && remoteOverview ? remoteOverview.rawPoolCount : rawPool.length}
+          activeSetupsCount={isRemoteRunMode && remoteOverview ? remoteOverview.activeSetupsCount : activeSetups.length}
           onReloadFromDb={() => void reloadFromDatabase()}
           backtestLiveStatus={effectiveBacktestLiveStatus}
           onJumpToBacktest={() => setActiveTab('backtest')}
@@ -1890,7 +1996,7 @@ const FlagProDashboardInner: React.FC = () => {
           exitModel={exitModel}
           onChangeExitModel={handleManualExitModelChange}
           onExportCsv={handleExportCsv}
-          kpis={sim.kpis}
+          kpis={isRemoteRunMode && remoteOverview ? remoteOverview.kpis : sim.kpis}
           themeId={themeId}
           onChangeTheme={handleChangeTheme}
           basketOverrideNotice={
@@ -1944,14 +2050,14 @@ const FlagProDashboardInner: React.FC = () => {
             onRunStatusChange={setBacktestLiveStatus}
             lockboxEnabled={lockboxEnabled}
             onToggleLockbox={handleToggleLockbox}
-            activeRunSpanInfo={activeRunSpanInfo}
+            activeRunSpanInfo={isRemoteRunMode && remoteOverview ? remoteOverview.activeRunSpanInfo : activeRunSpanInfo}
             basketRuleCount={basketRules.length}
             lockboxRevealed={lockboxRevealed}
             basketModifiedAfterReveal={basketModifiedAfterReveal}
-            lockboxReport={lockboxReport}
+            lockboxReport={isRemoteRunMode && remoteOverview ? remoteOverview.lockboxReport : lockboxReport}
             onRevealLockbox={handleRevealLockbox}
             onPreviewLockboxOnChart={(ids) =>
-              handlePreviewTradeIdsOnChart(ids, 'صندوق نهایی ۲۰٪')
+              handlePreviewTradeIdsOnChart(ids, 'صندوق نهایی ۲۰٪', undefined, undefined, true)
             }
           />
         </div>
@@ -2015,17 +2121,19 @@ const FlagProDashboardInner: React.FC = () => {
             onBasketOverrideModeChange={setBasketOverrideMode}
             lockedZoneScope={lockedAnalyzerZoneScope}
             onClearLockedZoneScope={() => setLockedAnalyzerZoneScope(null)}
+            remoteRunId={isRemoteRunMode ? dataSource.runId : null}
+            remoteCommonParams={isRemoteRunMode ? remoteOverviewParams : null}
           />
         )}
 
         {activeTab === 'equity' && (
           <DashboardEquityTab
-            curve={sim.curve}
-            stagnationStats={stagnationStats}
+            curve={isRemoteRunMode && remoteOverview ? remoteOverview.curve : sim.curve}
+            stagnationStats={isRemoteRunMode && remoteOverview ? remoteOverview.stagnationStats : stagnationStats}
             startingBalance={startingBalance}
             showDrawdown={showDrawdown}
             onToggleShowDrawdown={setShowDrawdown}
-            equityDateSpan={equityDateSpan}
+            equityDateSpan={isRemoteRunMode && remoteOverview ? remoteOverview.equityDateSpan : equityDateSpan}
             savedScenarios={savedScenarios}
             newScenarioName={newScenarioName}
             onChangeNewScenarioName={setNewScenarioName}
@@ -2101,6 +2209,8 @@ const FlagProDashboardInner: React.FC = () => {
             maxTimeMs={snapshot?.maxTimeMs}
             moneyCfg={moneyCfg}
             excludeH4Plus={loadAnalyzerRules().excludeH4Plus}
+            remoteRunId={isRemoteRunMode ? dataSource.runId : null}
+            remoteCommonParams={isRemoteRunMode ? remoteOverviewParams : null}
             cachedTruthAudit={truthAuditCachedResult}
             onSaveTruthAudit={setTruthAuditCachedResult}
             cachedSubChains={subChainsCachedResult}
@@ -2147,17 +2257,27 @@ const FlagProDashboardInner: React.FC = () => {
             onChooseRun={runId => { setLabLoadError(''); setDataSource({kind:'run',runId}); }}
             onOpenBacktest={() => setActiveTab('backtest')}
             liveContext={{
-            runId:labSource?.run.id??null,runName:labSource?.run.id??selectedSymbol,
+            runId:labSource?.run.id??null,
+            remoteRunId: isRemoteRunMode && dataSource.kind === 'run' ? dataSource.runId : null,
+            runName:labSource?.run.id??selectedSymbol,
             symbol:rawSnapshot?.symbol||selectedSymbol,isRunSource:!!labSource,
             sourceMarket:String(labSource?.run.meta?.sourceMarket || 'mt5'),
-            minTimeMs:rawSnapshot?.minTimeMs??0,maxTimeMs:(labData?.split.cutoffMs??1)-1,
-            vaultEndMs:labData?.split.exclusiveEndMs??0,
-            sourceCheck:labData?.check,lockboxEnabled,
-            exposureStatus:labData && rawSnapshot ? checkVaultExposure({storage:labStorage,
-              sourceMarket:String(labSource?.run.meta?.sourceMarket || 'mt5'),symbol:rawSnapshot.symbol,
-              rangeStartMs:labData.split.cutoffMs,rangeEndMs:labData.split.exclusiveEndMs}).status:'unknown',
+            minTimeMs:rawSnapshot?.minTimeMs??0,
+            maxTimeMs:((isRemoteRunMode && remoteLabSource ? remoteLabSource.cutoffMs : labData?.split.cutoffMs)??1)-1,
+            vaultEndMs:(isRemoteRunMode && remoteLabSource ? remoteLabSource.exclusiveEndMs : labData?.split.exclusiveEndMs)??0,
+            sourceCheck:isRemoteRunMode && remoteLabSource
+              ? (remoteLabSource.check as unknown as import('./patternLab/source').LabSourceResult)
+              : labData?.check,
+            lockboxEnabled,
+            exposureStatus: (isRemoteRunMode && remoteLabSource
+              ? checkVaultExposure({storage:labStorage,
+                  sourceMarket:String(labSource?.run.meta?.sourceMarket || 'mt5'),symbol:rawSnapshot?.symbol||selectedSymbol,
+                  rangeStartMs:remoteLabSource.cutoffMs,rangeEndMs:remoteLabSource.exclusiveEndMs}).status
+              : labData && rawSnapshot ? checkVaultExposure({storage:labStorage,
+                  sourceMarket:String(labSource?.run.meta?.sourceMarket || 'mt5'),symbol:rawSnapshot.symbol,
+                  rangeStartMs:labData.split.cutoffMs,rangeEndMs:labData.split.exclusiveEndMs}).status : 'unknown'),
             moneyCfg,devTrades:labData?.split.devDataset.rows??[],
-            readVaultTrades:labData?()=>labData.split.vaultRows:undefined,
+            readVaultTrades:labData && !isRemoteRunMode?()=>labData.split.vaultRows:undefined,
             onNotify:notify,onExposure:refreshExposure,
             onPreview:handlePreviewTradeIdsOnChart,globalOverride:basketOverrideMode==='global_override',
             saveScenario:async (scenario)=>{
@@ -2204,6 +2324,8 @@ const FlagProDashboardInner: React.FC = () => {
             onAddRulesToBasket={handleAddRulesToBasketWithPriority}
             onPreviewTradesOnChart={handlePreviewTradeIdsOnChart}
             onExposure={refreshExposure}
+            remoteRunId={isRemoteRunMode ? dataSource.runId : null}
+            remoteCommonParams={isRemoteRunMode ? remoteOverviewParams : null}
           />
         )}
 
@@ -2221,11 +2343,13 @@ const FlagProDashboardInner: React.FC = () => {
             onSaveResult={setValidationCachedResult}
             onPreviewTradesOnChart={handlePreviewTradeIdsOnChart}
             lockboxEnabled={lockboxEnabled}
-            activeRunSpanInfo={activeRunSpanInfo}
+            activeRunSpanInfo={isRemoteRunMode && remoteOverview ? remoteOverview.activeRunSpanInfo : activeRunSpanInfo}
             lockboxRevealed={lockboxRevealed}
             basketModifiedAfterReveal={basketModifiedAfterReveal}
-            lockboxReport={lockboxReport}
+            lockboxReport={isRemoteRunMode && remoteOverview ? remoteOverview.lockboxReport : lockboxReport}
             onRevealLockbox={handleRevealLockbox}
+            remoteRunId={isRemoteRunMode ? dataSource.runId : null}
+            remoteCommonParams={isRemoteRunMode ? remoteOverviewParams : null}
             onApplyStableBasketRules={(rules) => {
               if (rules.length === 0) return;
               void runDeferredUiUpdate(
@@ -2291,7 +2415,11 @@ const FlagProDashboardInner: React.FC = () => {
 
         {activeTab === 'reaction' && (
           <DashboardReactionTab
-            result={reactionTable}
+            result={
+              isRemoteRunMode && remoteTabData?.tab === 'reaction'
+                ? remoteTabData.reactionTable
+                : reactionTable
+            }
             slMode={reactionSlMode}
             onChangeSlMode={setReactionSlMode}
           />
@@ -2299,15 +2427,33 @@ const FlagProDashboardInner: React.FC = () => {
 
         {activeTab === 'kings' && (
           <DashboardKingsTab
-            nodeTypeRows={nodeTypeRows}
-            evaluatedTrades={tablePoolTrades}
+            nodeTypeRows={
+              isRemoteRunMode && remoteTabData?.tab === 'kings'
+                ? remoteTabData.nodeTypeRows
+                : nodeTypeRows
+            }
+            evaluatedTrades={isRemoteRunMode ? [] : tablePoolTrades}
             poolNote={{
-              rawCount: rawLeaderboardSim.kpis.totalTrades,
-              activeCount: sim.kpis.totalTrades,
+              rawCount:
+                isRemoteRunMode && remoteTabData?.tab === 'kings'
+                  ? remoteTabData.rawCount
+                  : isRemoteRunMode && remoteOverview
+                  ? remoteOverview.rawPoolCount
+                  : rawLeaderboardSim.kpis.totalTrades,
+              activeCount:
+                isRemoteRunMode && remoteTabData?.tab === 'kings'
+                  ? remoteTabData.activeCount
+                  : isRemoteRunMode && remoteOverview
+                  ? remoteOverview.kpis.totalTrades
+                  : sim.kpis.totalTrades,
               useActiveFilter: tablesUseActiveFilter,
               onToggleActiveFilter: setTablesUseActiveFilter,
             }}
-            mouthDpRows={mouthDpRows}
+            mouthDpRows={
+              isRemoteRunMode && remoteTabData?.tab === 'kings'
+                ? remoteTabData.mouthDpRows
+                : mouthDpRows
+            }
             minTimeMs={snapshot?.minTimeMs}
             maxTimeMs={snapshot?.maxTimeMs}
             minSample={minSample}
@@ -2315,6 +2461,17 @@ const FlagProDashboardInner: React.FC = () => {
             slMode={tableMoneyCfg.slModeOverride ?? slModeOverride}
             moneyCfg={tableMoneyCfg}
             riskThresholds={riskThresholds}
+            {...(isRemoteRunMode
+              ? {
+                  tfSummaryOverride:
+                    remoteTabData?.tab === 'kings' ? remoteTabData.tfSummary : [],
+                  groupingOverride: remoteKingsGrouping,
+                  onGroupingChange: setRemoteKingsGrouping,
+                  tfFilterOverride: remoteKingsTfFilter,
+                  onTfFilterChange: setRemoteKingsTfFilter,
+                  showGroupingControls: true,
+                }
+              : {})}
           />
         )}
 
@@ -2323,12 +2480,20 @@ const FlagProDashboardInner: React.FC = () => {
             activeTab={activeTab}
             lotSize={lotSize}
             startingBalance={startingBalance}
-            curve={sim.curve}
+            curve={isRemoteRunMode && remoteOverview ? remoteOverview.curve : sim.curve}
             exitModel={exitModel}
             themeId={themeId}
             onSelectExitModel={handleManualExitModelChange}
-            scaleOutRows={scaleOutRows}
-            slBattle={slBattle}
+            scaleOutRows={
+              isRemoteRunMode && remoteTabData?.tab === 'scaleout'
+                ? remoteTabData.scaleOutRows
+                : scaleOutRows
+            }
+            slBattle={
+              isRemoteRunMode && remoteTabData?.tab === 'sl_battle'
+                ? remoteTabData.slBattle
+                : slBattle
+            }
             onApplySlModeToChart={(mode, title) => {
               handleManualSlModeChange(mode);
               const activeLock = analyzerFilter
@@ -2359,7 +2524,11 @@ const FlagProDashboardInner: React.FC = () => {
             slSortState={tableSorts.sl}
             onToggleSlSort={(k) => toggleTblSort('sl', k)}
             slSortArrow={(k) => tblArrow('sl', k)}
-            breakdowns={breakdowns}
+            breakdowns={
+              isRemoteRunMode && remoteTabData?.tab === 'timeframes'
+                ? remoteTabData.breakdowns
+                : breakdowns
+            }
             basketSummaryInfo={
               basketRules.length > 0
                 ? {
@@ -2375,14 +2544,34 @@ const FlagProDashboardInner: React.FC = () => {
         {(activeTab === 'weekly' || activeTab === 'journal') && (
           <DashboardMonitoringTabs
             activeTab={activeTab}
-            byWeek={breakdowns.byWeek}
-            weeklyTrades={sim.evaluatedTrades}
+            byWeek={
+              isRemoteRunMode && remoteTabData?.tab === 'weekly'
+                ? remoteTabData.byWeek
+                : breakdowns.byWeek
+            }
+            weeklyTrades={isRemoteRunMode ? [] : sim.evaluatedTrades}
+            weeklyStatsOverride={
+              isRemoteRunMode && remoteTabData?.tab === 'weekly'
+                ? remoteTabData.weeklyStats
+                : null
+            }
             minTimeMs={snapshot?.minTimeMs}
             maxTimeMs={snapshot?.maxTimeMs}
             weeklySort={tableSorts.weekly}
             onToggleSort={toggleTblSort}
             sortArrow={tblArrow}
-            filteredJournal={filteredJournal}
+            filteredJournal={
+              isRemoteRunMode
+                ? (remoteJournalData?.rows ?? [])
+                : filteredJournal
+            }
+            journalTotalsOverride={
+              isRemoteRunMode && remoteJournalData ? remoteJournalData.totals : null
+            }
+            journalPage={isRemoteRunMode ? remoteJournalPage : undefined}
+            journalTotalPages={isRemoteRunMode ? remoteJournalData?.totalPages : undefined}
+            journalPageSize={100}
+            onJournalPageChange={isRemoteRunMode ? setRemoteJournalPage : undefined}
             journalSearch={journalSearch}
             onChangeJournalSearch={setJournalSearch}
             journalTfFilter={journalTfFilter}
@@ -2391,7 +2580,11 @@ const FlagProDashboardInner: React.FC = () => {
             onChangeJournalOutcomeFilter={setJournalOutcomeFilter}
             journalRuleFilter={journalRuleFilter}
             onChangeJournalRuleFilter={setJournalRuleFilter}
-            availableRuleLabels={availableRuleLabels}
+            availableRuleLabels={
+              isRemoteRunMode
+                ? (remoteJournalData?.availableRuleLabels ?? [])
+                : availableRuleLabels
+            }
             journalSort={tableSorts.journal}
             digits={digits}
             isRunSource={isRunSource}
@@ -2448,6 +2641,46 @@ const FlagProDashboardInner: React.FC = () => {
               }
             }}
             onShowAllJournalTrades={(rows) => {
+              if (isRemoteRunMode && dataSource.kind === 'run') {
+                const taskId = `preview_journal_remote_${++busySeqRef.current}`;
+                busy.beginBusy({
+                  id: taskId,
+                  titleFa: 'در حال آماده‌سازی معاملات ژورنال از بک‌اند...',
+                  detailFa: snapshot?.symbol || selectedSymbol,
+                });
+                void runAnalyticsApi
+                  .fetchInspectTrades(dataSource.runId, {
+                    commonParams: remoteOverviewParams,
+                    mode: 'journal_filtered',
+                    journalFilter: {
+                      search: journalSearch,
+                      tfFilter: journalTfFilter,
+                      ruleFilter: journalRuleFilter,
+                      outcomeFilter: journalOutcomeFilter,
+                      sort: tableSorts.journal,
+                    },
+                  })
+                  .then(async (res) => {
+                    if (res.trades.length === 0) {
+                      notify('معامله‌ای برای نمایش وجود ندارد.');
+                      return;
+                    }
+                    const open = await isChartTabOpen();
+                    if (!open) {
+                      notify('تب چارت باز نیست');
+                      return;
+                    }
+                    sendDashboardCommandToChart({
+                      type: 'show_journal_trades_on_chart',
+                      symbol: res.symbol,
+                      trades: res.trades,
+                    });
+                    notify(`${res.trades.length} معاملهٔ ژورنال روی تب چارت (حالت عادی) نمایش داده شد.`);
+                  })
+                  .catch(() => notify('دریافت معاملات ژورنال ناموفق بود.'))
+                  .finally(() => busy.endBusy(taskId));
+                return;
+              }
               void previewEvaluatedRowsOnChart(rows);
             }}
           />

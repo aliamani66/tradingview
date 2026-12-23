@@ -50,6 +50,12 @@ import { describeHoursFa, SL_MODE_SHORT_LABELS_FA } from '../ui/zoneLockSummary'
 import { EquityCurveCanvas } from './EquityCurveCanvas';
 import { formatWholeDollar } from './dashboardFormat';
 import { FpNumberField } from './FpNumberField';
+import { useDashboardBusy } from './DashboardLoadingOverlay';
+import {
+  runAnalyticsApi,
+  type RunAnalyzerResponse,
+  type RunOverviewParams,
+} from './runAnalyticsApi';
 import {
   commitAllRiskDrafts,
   commitRiskField,
@@ -104,6 +110,9 @@ export interface BacktestAnalyzerViewProps {
   onPauseAutoSmart?: () => void;
   lockedZoneScope?: LockedAnalyzerZoneScope | null;
   onClearLockedZoneScope?: () => void;
+  /** Optional server-mode run identifier & params (`N-45`): avoids local simulation over raw trades. */
+  remoteRunId?: string | null;
+  remoteCommonParams?: RunOverviewParams | null;
 }
 
 export interface LockedAnalyzerZoneScope {
@@ -858,7 +867,13 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
   onPauseAutoSmart,
   lockedZoneScope = null,
   onClearLockedZoneScope,
+  remoteRunId = null,
+  remoteCommonParams = null,
 }) => {
+  const busy = useDashboardBusy();
+  const isRemote = Boolean(remoteRunId && remoteCommonParams);
+  const [remoteAnalyzer, setRemoteAnalyzer] = useState<RunAnalyzerResponse | null>(null);
+  const remoteReqSeqRef = React.useRef(0);
   const [riskSavedAt, setRiskSavedAt] = useState(0);
   const userTouchedRef = React.useRef<boolean>(false);
   const initialRules = useMemo(() => loadAnalyzerRules(), []);
@@ -1132,19 +1147,6 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     filterResetSeq,
   ]);
 
-  // Unfiltered baseline (so hourly & TF cards always show full picture + baseline KPIs)
-  const baseReport = useMemo(
-    () =>
-      analyzeBacktestRun({
-        trades,
-        minTimeMs,
-        maxTimeMs,
-        grouping,
-        minSample,
-      }),
-    [trades, minTimeMs, maxTimeMs, grouping, minSample]
-  );
-
   const activePreviewFilter = useMemo<AnalyzerDashboardFilter | null>(() => {
     const intradayTfCount = ALL_TF_TAGS.filter((tf) => !MACRO_TF_TAGS.has(tf)).length;
     const isDefaultUnfiltered = isAnalyzerStateDefaultUnfiltered({
@@ -1168,31 +1170,130 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     };
   }, [basketRules, enabledTfs, enabledHours, sideFilter, selectedZoneKeys, grouping, excludeH4Plus]);
 
-  // Live Equity Curves (Unfiltered vs Filtered) computed directly with unified per-rule SL/Exit
-  const baseSim = useMemo(
-    () => computePortfolioSimulation(effectiveRawSetups, effectiveMoneyCfg),
-    [effectiveRawSetups, effectiveMoneyCfg]
-  );
-  const filteredSim = useMemo(
-    () =>
-      computePortfolioSimulation(effectiveRawSetups, {
-        ...effectiveMoneyCfg,
-        zoneFilter: activePreviewFilter,
-        usePerRuleModels: basketOverrideMode === 'per_rule',
-      }),
-    [effectiveRawSetups, effectiveMoneyCfg, activePreviewFilter, basketOverrideMode]
-  );
+  // N-45: fetch server-side analyzer baseline, filtered preview, and slim curves when remoteRunId is set.
+  useEffect(() => {
+    if (!isRemote || !remoteRunId || !remoteCommonParams) {
+      setRemoteAnalyzer(null);
+      return;
+    }
+    const ac = new AbortController();
+    const timer = setTimeout(() => {
+      const taskId = `remote_analyzer_${++remoteReqSeqRef.current}`;
+      busy.beginBusy({
+        id: taskId,
+        titleFa: 'در حال تحلیل و پیش‌نمایش سبد در بک‌اند...',
+        detailFa: `تعداد حداقل نمونه: ${minSample}`,
+      });
+      void runAnalyticsApi
+        .fetchRunAnalyzer(
+          remoteRunId,
+          {
+            commonParams: {
+              ...remoteCommonParams,
+              moneyCfg: effectiveMoneyCfg,
+              excludeH4Plus,
+              excludeSimpleFlags,
+            },
+            grouping,
+            minSample,
+            activePreviewFilter,
+            lockedZoneScope,
+          },
+          ac.signal
+        )
+        .then((res) => {
+          if (!ac.signal.aborted) setRemoteAnalyzer(res);
+        })
+        .catch(() => {})
+        .finally(() => {
+          busy.endBusy(taskId);
+        });
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      ac.abort();
+    };
+  }, [
+    isRemote,
+    remoteRunId,
+    remoteCommonParams,
+    effectiveMoneyCfg,
+    excludeH4Plus,
+    excludeSimpleFlags,
+    grouping,
+    minSample,
+    activePreviewFilter,
+    lockedZoneScope,
+  ]);
 
-  const filteredReport = useMemo(
+  const emptyReport = useMemo(
     () =>
       analyzeBacktestRun({
-        trades: filteredSim.evaluatedTrades,
+        trades: [],
         minTimeMs,
         maxTimeMs,
         grouping,
         minSample,
       }),
-    [filteredSim.evaluatedTrades, minTimeMs, maxTimeMs, grouping, minSample]
+    [minTimeMs, maxTimeMs, grouping, minSample]
+  );
+
+  // Unfiltered baseline (so hourly & TF cards always show full picture + baseline KPIs)
+  const baseReport = useMemo(
+    () =>
+      isRemote
+        ? (remoteAnalyzer?.baseReport ?? emptyReport)
+        : analyzeBacktestRun({
+            trades,
+            minTimeMs,
+            maxTimeMs,
+            grouping,
+            minSample,
+          }),
+    [isRemote, remoteAnalyzer, emptyReport, trades, minTimeMs, maxTimeMs, grouping, minSample]
+  );
+
+  const emptySim = useMemo(
+    () => computePortfolioSimulation([], effectiveMoneyCfg),
+    [effectiveMoneyCfg]
+  );
+
+  // Live Equity Curves (Unfiltered vs Filtered) computed directly with unified per-rule SL/Exit
+  const baseSim = useMemo(
+    () =>
+      isRemote
+        ? remoteAnalyzer
+          ? { kpis: remoteAnalyzer.baseKpis, curve: remoteAnalyzer.baseCurve, evaluatedTrades: [] as EvaluatedMoneyTrade[] }
+          : emptySim
+        : computePortfolioSimulation(effectiveRawSetups, effectiveMoneyCfg),
+    [isRemote, remoteAnalyzer, emptySim, effectiveRawSetups, effectiveMoneyCfg]
+  );
+  const filteredSim = useMemo(
+    () =>
+      isRemote
+        ? remoteAnalyzer
+          ? { kpis: remoteAnalyzer.filteredKpis, curve: remoteAnalyzer.filteredCurve, evaluatedTrades: [] as EvaluatedMoneyTrade[] }
+          : emptySim
+        : computePortfolioSimulation(effectiveRawSetups, {
+            ...effectiveMoneyCfg,
+            zoneFilter: activePreviewFilter,
+            usePerRuleModels: basketOverrideMode === 'per_rule',
+          }),
+    [isRemote, remoteAnalyzer, emptySim, effectiveRawSetups, effectiveMoneyCfg, activePreviewFilter, basketOverrideMode]
+  );
+
+  const filteredReport = useMemo(
+    () =>
+      isRemote
+        ? (remoteAnalyzer?.filteredReport ?? emptyReport)
+        : analyzeBacktestRun({
+            trades: filteredSim.evaluatedTrades,
+            minTimeMs,
+            maxTimeMs,
+            grouping,
+            minSample,
+          }),
+    [isRemote, remoteAnalyzer, emptyReport, filteredSim.evaluatedTrades, minTimeMs, maxTimeMs, grouping, minSample]
   );
 
   const clearBasketRulesMode = () => {
@@ -1293,14 +1394,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     }
   };
 
-  const handleUnifyBasket = () => {
-    if (basketRules.length <= 1) return;
-    const res = unifyBasketWithBestModels({
-      basketRules,
-      rawSetups: effectiveRawSetups,
-      moneyCfg: effectiveMoneyCfg,
-      usePerRulePrev: basketOverrideMode === 'per_rule',
-    });
+  const applyUnifiedBasketResult = (res: ReturnType<typeof unifyBasketWithBestModels>) => {
     if (!res) {
       onNotify('معاملهٔ بسته‌شده‌ای برای یکپارچه‌سازی این سبد یافت نشد.');
       return;
@@ -1320,6 +1414,40 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     onNotify(
       `${basketRules.length.toLocaleString('fa-IR')} ردیف در یک قانون واحد ادغام شد · بهترین مدل: ${slLabel} و ${exitLabel} · سود: ${formatWholeDollar(res.prevNetProfit, { signed: true })} ← ${formatWholeDollar(res.netProfit, { signed: true })}${warnNote}`
     );
+  };
+
+  const handleUnifyBasket = () => {
+    if (basketRules.length <= 1) return;
+    if (isRemote && remoteRunId && remoteCommonParams) {
+      const taskId = `remote_unify_${++remoteReqSeqRef.current}`;
+      busy.beginBusy({
+        id: taskId,
+        titleFa: 'در حال ادغام هوشمند قوانین سبد در بک‌اند...',
+        detailFa: `${basketRules.length} ردیف`,
+      });
+      void runAnalyticsApi
+        .fetchRunAnalyzerUnify(remoteRunId, {
+          commonParams: {
+            ...remoteCommonParams,
+            moneyCfg: effectiveMoneyCfg,
+            excludeH4Plus,
+            excludeSimpleFlags,
+          },
+          basketRules,
+          lockedZoneScope,
+        })
+        .then((res) => applyUnifiedBasketResult(res))
+        .catch(() => onNotify('ادغام سبد در بک‌اند ناموفق بود.'))
+        .finally(() => busy.endBusy(taskId));
+      return;
+    }
+    const res = unifyBasketWithBestModels({
+      basketRules,
+      rawSetups: effectiveRawSetups,
+      moneyCfg: effectiveMoneyCfg,
+      usePerRulePrev: basketOverrideMode === 'per_rule',
+    });
+    applyUnifiedBasketResult(res);
   };
 
   const toggleZoneKey = (key: string) => {
@@ -1438,7 +1566,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
     }
   };
 
-  if (trades.length === 0) {
+  if (!isRemote && trades.length === 0) {
     return (
       <div className="fp-card p-6 text-center fp-muted text-[13px]">
         هنوز معامله‌ای در منبع فعلی وجود ندارد. ابتدا از تب «بک‌تست عمیق» یک اجرا بگیرید.
@@ -1565,7 +1693,7 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
             {lockedZoneScope.sourceLabel}»
           </span>
           <div className="flex items-center gap-2">
-            {effectiveRawSetups.length === 0 && (
+            {((isRemote ? (remoteAnalyzer?.rawCount ?? 1) : effectiveRawSetups.length) === 0) && (
               <span className="fp-muted font-semibold">
                 هیچ معامله‌ای با نواحی قفل‌شده مطابقت ندارد.
               </span>
@@ -2103,9 +2231,11 @@ export const BacktestAnalyzerView: React.FC<BacktestAnalyzerViewProps> = ({
                     <div className="fp-pill-group">
                       {(
                         [
+                          ['pure_genus', 'جنس خالص گره (بدون تایم‌فریم و اسکیل)'],
+                          ['scale_genus', 'جنس فراکتال گره (با حفظ اسکیل)'],
+                          ['exact', 'با تایم‌فریم کامل'],
                           ['tf_role_family', 'تایم + خانواده'],
                           ['role_family', 'خانواده'],
-                          ['exact', 'جزئیات دقیق'],
                         ] as Array<[NodeGroupingMode, string]>
                       ).map(([mode, label]) => (
                         <button

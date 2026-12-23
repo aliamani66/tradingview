@@ -12,12 +12,13 @@
 - Dashboard: `FlagProDashboardApp` builds `rawPool` (allEvaluatedTrades, else trades) and `activeSetups` (run/raw source or analyzer-filtered pool, then `resolveHeaderActiveSetups` applying `excludeH4Plus`).
 - `computePortfolioSimulation` turns `activeSetups` into `EvaluatedMoneyTrade[]` (effectiveR, riskMoney, netMoney, isWin) using `DashboardMoneyConfig`.
 - All dashboard tables, KPIs, journal, optimizer and zone filters read either the setups or the evaluated trades; the chart draws `snapshot.trades` and `allEvaluatedTrades` for inspection.
-- Nothing is persisted on the chart side; backtest trades persist in the backend run store.
+- The live chart persists a complete compact snapshot in local storage and on the server. Backtest trades persist in the backend run store.
 
 ## Files
 
 | File | Role | Where | Note |
 |---|---|---|---|
+| `frontend/src/flagpro/sync/flagProSyncBus.ts` | carry | `diffRows`, `restoreRows` | Cross-tab updates reuse identical rows by version and index. Persistent snapshots contain both complete trade lists. |
 | `frontend/src/flagpro/dashboard/patternLab/researchTransport.ts` | use | `packResearch` | Transfers finite model data in Float64 columns and preserves missing values. |
 | `frontend/src/flagpro/dashboard/patternLab/research.ts` | use | `research` | Runs time-sliced discovery, frozen model replay and out-of-sample risk accounting. |
 | `frontend/src/flagpro/backtest/tradePass.ts` | compute, define | `BacktestTrade` | Builds one BacktestTrade per node interval from simulateSingleNodeTrade and adds node, dp and mouth fields. |
@@ -72,3 +73,8 @@
 | `frontend/src/flagpro/dashboard/patternLab/selectStableModel.ts` | use | `selectStableModel` | Pattern Lab (SimulatedTradeSetup) |
 | `frontend/src/flagpro/dashboard/patternLab/shortlist.ts` | use | `shortlist` | Pattern Lab (SimulatedTradeSetup) |
 | `frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` | use | `PatternLabWorkspace` | Pattern Lab (SimulatedTradeSetup) |
+| `frontend/src/flagpro/dashboard/setupPoolUtils.ts` | compute, use | `resolveActiveSetupPool`, `resolveHeaderActiveSetups`, `SimulatedTradeSetup` | Shared setup-pool and `excludeH4Plus` guard helpers used by browser dashboard and sidecar. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | compute, use | `prepareRunContext`, `computeRunOverview`, `SimulatedTradeSetup`, `activeSetupsCount` | Builds server-side `rawPool` and `activeSetups` with identical lockbox and filter ordering. |
+| `frontend/src/flagpro/dashboard/journalExportUtils.ts` | use | `buildJournalCsvRows`, `filterJournalRows`, `toInspectableBacktestTrade`, `EvaluatedMoneyTrade` | Shared journal/CSV/chart-inspect helpers operating on `EvaluatedMoneyTrade`. |
+| `frontend/src/flagpro/dashboard/runAnalyticsApi.ts` | carry | `EvaluatedMoneyTrade`, `fetchRunJournal` | Transports paginated `EvaluatedMoneyTrade` rows from the backend sidecar. |
+| `frontend/src/flagpro/server/runResearchJobsServer.ts` | use | `ResearchJobManager`, `SimulatedTradeSetup` | Prepares authorized `SimulatedTradeSetup` pools for server-side research jobs. |

@@ -8,6 +8,7 @@ import { AsOfMtfSlicer, DEFAULT_BAR_CAPS, exportHtfCarry, HtfSeedMap } from './a
 import {
   mergeSegmentTimelines,
   NodeTimeline,
+  SPENT_CARRY_SENTINEL,
   TimelineRecorder,
 } from './nodeTimeline';
 import { BacktestRunSpec } from './runSettings';
@@ -17,6 +18,8 @@ const PROGRESS_CADENCE_STEPS = 500;
 const M1_MS = 60_000;
 /** Size of each extra fetch used to follow a still-open trade to its exit. */
 const DEFAULT_EXTENSION_BLOCK_MS = 30 * 86_400_000;
+/** Initial threshold for sharding `finalize` across workers (tune after real multi-year benchmark). */
+export const MIN_PARALLEL_FINALIZE_NODES = 1500;
 
 export interface BacktestProgress {
   doneSteps: number;
@@ -35,6 +38,24 @@ export interface NodeCarry {
   spentNodeKeys: string[];
 }
 
+export interface BacktestTelemetry {
+  segmentCache?: SegmentCacheStats[];
+  /** Included in walkWallMs. Present only for an explicitly separated warm-up. */
+  warmupWalkMs?: number;
+  walkWallMs: number;
+  workerElapsedMs: number[];
+  workerStepsRun: number[];
+  workerSkewRatio: number;
+  mergeMs: number;
+  tradeSimMs: number;
+  openExtendMs: number;
+  candleLoadMs?: number;
+  htfSeedMs?: number;
+  dbSaveMs?: number;
+  barsPerSec: number;
+  peakHeapMb: number | null;
+}
+
 export interface BacktestRunResult {
   spec: BacktestRunSpec;
   trades: BacktestTrade[];
@@ -48,11 +69,48 @@ export interface BacktestRunResult {
     boundaryOpenTrades?: number;
     /** Of those, the ones still open where the followed data ended. */
     boundaryStillOpenTrades?: number;
+    telemetry?: BacktestTelemetry;
   };
   /** Merged node timelines of this run (K-02): the state the next chunk must carry. */
   timelines?: NodeTimeline[];
   /** Node keys whose first entry happened during warm-up (< spec.fromMs) so later chunks skip them. */
   warmupSpentNodeKeys?: string[];
+}
+
+function readPeakHeapMb(): number | null {
+  try {
+    const proc = (globalThis as { process?: { memoryUsage?: () => { heapUsed?: number } } }).process;
+    const nodeHeap = proc?.memoryUsage?.()?.heapUsed;
+    if (typeof nodeHeap === 'number' && Number.isFinite(nodeHeap)) {
+      return +(nodeHeap / (1024 * 1024)).toFixed(1);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const perfMem = (globalThis as { performance?: { memory?: { usedJSHeapSize?: number } } }).performance?.memory;
+    const jsHeap = perfMem?.usedJSHeapSize;
+    if (typeof jsHeap === 'number' && Number.isFinite(jsHeap)) {
+      return +(jsHeap / (1024 * 1024)).toFixed(1);
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function computeWorkerSkewRatio(elapsedMs: number[]): number {
+  if (elapsedMs.length === 0) return 1;
+  let max = 0;
+  let sum = 0;
+  for (let i = 0; i < elapsedMs.length; i++) {
+    const v = Math.max(0, elapsedMs[i]);
+    if (v > max) max = v;
+    sum += v;
+  }
+  const mean = sum / elapsedMs.length;
+  if (mean <= 0) return 1;
+  return +(max / mean).toFixed(3);
 }
 
 /**
@@ -74,6 +132,9 @@ type FinalizeOutcome = {
   nodeCount: number;
   timelines?: NodeTimeline[];
   warmupSpentNodeKeys?: string[];
+  mergeMs?: number;
+  tradeSimMs?: number;
+  openExtendMs?: number;
 };
 type FinalizeFn = (
   m1: Candle[],
@@ -161,6 +222,9 @@ export async function finalizeWithOpenTradeExtension(params: {
       warmupSpentNodeKeys,
       boundaryOpenTrades: 0,
       boundaryStillOpenTrades: 0,
+      mergeMs: first.mergeMs ?? 0,
+      tradeSimMs: first.tradeSimMs ?? 0,
+      openExtendMs: 0,
     };
   }
 
@@ -176,6 +240,7 @@ export async function finalizeWithOpenTradeExtension(params: {
   let lastTs = m1.length > 0 ? m1[m1.length - 1].timestamp : extend.untilMs - M1_MS;
   let fetchFromMs = lastTs + M1_MS;
   const blockMs = Math.max(M1_MS, extend.blockMs ?? DEFAULT_EXTENSION_BLOCK_MS);
+  const extendT0 = performance.now();
 
   while (block.trades.length > 0 && fetchFromMs < extend.untilMs) {
     if (shouldCancel?.()) throw new Error('cancelled');
@@ -198,6 +263,7 @@ export async function finalizeWithOpenTradeExtension(params: {
     block.trades = block.trades.filter(needsMore);
     extend.onProgress?.({ openTrades: block.trades.length, loadedBars: extra.length });
   }
+  const openExtendMs = Math.max(0, performance.now() - extendT0);
 
   if (advanced.size) trades = trades.map(t => advanced.get(t.nodeKey) ?? t);
   return {
@@ -207,12 +273,17 @@ export async function finalizeWithOpenTradeExtension(params: {
     warmupSpentNodeKeys,
     boundaryOpenTrades,
     boundaryStillOpenTrades: trades.filter(t => t.isOpen).length,
+    mergeMs: first.mergeMs ?? 0,
+    tradeSimMs: first.tradeSimMs ?? 0,
+    openExtendMs,
   };
 }
 
 export type WorkerRequest =
   | {
       type: 'walk';
+      skipCache?: boolean;
+      measureSteps?: boolean;
       spec: BacktestRunSpec;
       m1: Float64Array;
       segFromMs: number;
@@ -228,20 +299,32 @@ export type WorkerRequest =
       segStartsMs: number[];
       onlyNodeKeys?: string[];
       skipNodeKeys?: string[];
+      omitTimelines?: boolean;
       seedHtf?: HtfSeedMap;
     }
   | { type: 'advance'; spec: BacktestRunSpec; m1: Float64Array; block: ExitBlock }
   | { type: 'cancel' };
 
+interface SegmentCacheStats {
+  hit: boolean;
+  readMs: number;
+  writeMs: number;
+  bytes: number;
+  error: boolean;
+}
+
 export type WorkerResponse =
   | { type: 'progress'; doneSteps: number; totalSteps: number }
-  | { type: 'done'; timelines: NodeTimeline[]; stepsRun: number; firstObservedMs?: number }
+  | { type: 'done'; timelines: NodeTimeline[]; stepsRun: number; firstObservedMs?: number; elapsedMs?: number;
+      sample?: { steps: number[]; boxes: number }; cache?: SegmentCacheStats }
   | {
       type: 'finalized';
       trades: BacktestTrade[];
       nodeCount: number;
       timelines?: NodeTimeline[];
       warmupSpentNodeKeys?: string[];
+      mergeMs?: number;
+      tradeSimMs?: number;
     }
   | { type: 'advanced'; block: ExitBlock }
   | { type: 'error'; message: string }
@@ -331,6 +414,69 @@ export function splitSegments(
   return out;
 }
 
+/**
+ * Splits `[spec.fromMs, spec.toMs)` into up to `count` contiguous segments with equal counts of
+ * active steps (steps where a new 1m bar closed since the previous step), keeping every boundary
+ * aligned to an exact integer multiple of `stepMs` from `spec.fromMs`.
+ */
+export function splitSegmentsByActiveSteps(
+  spec: BacktestRunSpec,
+  m1: Candle[],
+  count: number,
+): Array<{ fromMs: number; toMs: number }> {
+  const stepMs = spec.stepSec * 1000;
+  const totalSteps = Math.max(0, Math.ceil((spec.toMs - spec.fromMs) / stepMs));
+  if (totalSteps === 0) return [];
+  if (m1.length === 0 || count <= 1) {
+    return splitSegments(spec, Math.max(1, count));
+  }
+
+  // Binary search first m1 index where `timestamp + M1_MS > spec.fromMs - stepMs`
+  const preCutoff = spec.fromMs - stepMs;
+  let lo = 0;
+  let hi = m1.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (m1[mid].timestamp + M1_MS <= preCutoff) lo = mid + 1;
+    else hi = mid;
+  }
+  let idx = lo;
+  let prevLastTs = idx > 0 ? m1[idx - 1].timestamp : -Infinity;
+
+  const activeStepIndices: number[] = [];
+  for (let k = 0; k < totalSteps; k++) {
+    const tMs = spec.fromMs + k * stepMs;
+    while (idx < m1.length && m1[idx].timestamp + M1_MS <= tMs) {
+      idx++;
+    }
+    const curLastTs = idx > 0 ? m1[idx - 1].timestamp : -Infinity;
+    if (curLastTs !== prevLastTs) {
+      activeStepIndices.push(k);
+      prevLastTs = curLastTs;
+    }
+  }
+
+  if (activeStepIndices.length === 0) {
+    return [{ fromMs: spec.fromMs, toMs: spec.toMs }];
+  }
+
+  const n = Math.max(1, Math.min(Math.floor(count), activeStepIndices.length));
+  const base = Math.floor(activeStepIndices.length / n);
+  const rem = activeStepIndices.length % n;
+  const out: Array<{ fromMs: number; toMs: number }> = [];
+  let cursor = 0;
+  for (let i = 0; i < n; i++) {
+    const segFromMs = i === 0 ? spec.fromMs : spec.fromMs + activeStepIndices[cursor] * stepMs;
+    cursor += base + (i < rem ? 1 : 0);
+    const segToMs =
+      i === n - 1
+        ? spec.toMs
+        : Math.min(spec.toMs, spec.fromMs + activeStepIndices[cursor] * stepMs);
+    out.push({ fromMs: segFromMs, toMs: segToMs });
+  }
+  return out;
+}
+
 export function packCandlesToFloat64(candles: Candle[]): Float64Array {
   const buf = new Float64Array(candles.length * 6);
   for (let i = 0; i < candles.length; i++) {
@@ -364,6 +510,7 @@ export function unpackCandlesFromFloat64(buf: Float64Array): Candle[] {
 }
 
 function walkSegmentInternal(params: {
+  onStep?: (durationMs: number, boxes: number) => void;
   spec: BacktestRunSpec;
   m1: Candle[];
   segFromMs: number;
@@ -422,6 +569,7 @@ function walkSegmentInternal(params: {
     }
     iterCount++;
 
+    const stepStart = params.onStep ? performance.now() : 0;
     const view = slicer.advanceTo(T);
     const curM1 = view.mtfCandles['1m'] ?? [];
     const curLastTs = curM1.length > 0 ? curM1[curM1.length - 1].timestamp : -Infinity;
@@ -452,6 +600,7 @@ function walkSegmentInternal(params: {
 
     firstObservedMs ??= T;
     recorder.observe(T, snap.boxes, snap.allIndepPivots ?? []);
+    params.onStep?.(performance.now() - stepStart, snap.boxes.length);
     stepsRun++;
   }
 
@@ -464,6 +613,7 @@ function walkSegmentInternal(params: {
 }
 
 export function walkSegmentWithStats(params: {
+  onStep?: (durationMs: number, boxes: number) => void;
   spec: BacktestRunSpec;
   m1: Candle[];
   segFromMs: number;
@@ -498,10 +648,20 @@ export function finalizeSegmentsSync(params: {
   skipNodeKeys?: Set<string>;
   /** E-08: HTF candles carried from before the loaded 1m window, for the ATR series. */
   seedHtf?: HtfSeedMap;
-}): { trades: BacktestTrade[]; nodeCount: number; timelines: NodeTimeline[]; warmupSpentNodeKeys: string[] } {
+}): {
+  trades: BacktestTrade[];
+  nodeCount: number;
+  timelines: NodeTimeline[];
+  warmupSpentNodeKeys: string[];
+  mergeMs: number;
+  tradeSimMs: number;
+} {
   const { spec, m1, segTimelines, segStartsMs, onlyNodeKeys, skipNodeKeys, seedHtf } = params;
+  const mergeT0 = performance.now();
   const merged = mergeSegmentTimelines(segTimelines, segStartsMs);
+  const mergeMs = Math.max(0, performance.now() - mergeT0);
   const warmupSpent = new Set<string>();
+  const simT0 = performance.now();
   const trades = simulateTimelineTrades({
     timelines: merged,
     m1,
@@ -511,7 +671,52 @@ export function finalizeSegmentsSync(params: {
     warmupSpentNodeKeys: warmupSpent,
     seedHtf,
   });
-  return { trades, nodeCount: merged.length, timelines: merged, warmupSpentNodeKeys: Array.from(warmupSpent) };
+  const tradeSimMs = Math.max(0, performance.now() - simT0);
+  return {
+    trades,
+    nodeCount: merged.length,
+    timelines: merged,
+    warmupSpentNodeKeys: Array.from(warmupSpent),
+    mergeMs,
+    tradeSimMs,
+  };
+}
+
+export function walkRangeTimelines(params: {
+  spec: BacktestRunSpec;
+  m1: Candle[];
+  fromMs: number;
+  toMs: number;
+  segments?: number;
+  seedHtf?: HtfSeedMap;
+  seedLastClosed?: boolean;
+  shouldCancel?: () => boolean;
+}): { timelines: NodeTimeline[]; stepsRun: number } {
+  const { spec, m1, fromMs, toMs, segments = 1, seedHtf, seedLastClosed = false, shouldCancel } = params;
+  const rangeSpec: BacktestRunSpec = { ...spec, fromMs, toMs };
+  const segList = splitSegmentsByActiveSteps(rangeSpec, m1, segments);
+  const segTimelines: NodeTimeline[][] = [];
+  const segStartsMs: number[] = [];
+  const segmentData = segmentDataSource(m1, spec, seedHtf, seedLastClosed);
+  let stepsRunTotal = 0;
+  for (const seg of segList) {
+    const walked = walkSegmentInternal({
+      spec,
+      ...segmentData(seg),
+      segFromMs: seg.fromMs,
+      segToMs: seg.toMs,
+      shouldCancel,
+    });
+    if (walked.firstObservedMs !== undefined) {
+      segTimelines.push(walked.timelines);
+      segStartsMs.push(walked.firstObservedMs);
+    }
+    stepsRunTotal += walked.stepsRun;
+  }
+  return {
+    timelines: mergeSegmentTimelines(segTimelines, segStartsMs),
+    stepsRun: stepsRunTotal,
+  };
 }
 
 export function runBacktestSync(params: {
@@ -543,18 +748,22 @@ export function runBacktestSync(params: {
   // first-seen times, which the carry already has. The slice still starts at
   // `fromMs - warmupMs` so the pipeline keeps the warm-up candle history for indicators/ATR.
   const walkSpec = nodeCarry ? spec : withWalkedWarmup(spec);
-  const segList = splitSegments(walkSpec, segments);
+  const segList = splitSegmentsByActiveSteps(walkSpec, m1, segments);
   const stepMs = spec.stepSec * 1000;
   const totalSteps = Math.max(0, Math.ceil((walkSpec.toMs - walkSpec.fromMs) / stepMs));
 
   const segTimelines: NodeTimeline[][] = [];
   const segStartsMs: number[] = [];
   const segmentData = segmentDataSource(m1, spec, seedHtf, seedLastClosed);
+  const workerElapsedMs: number[] = [];
+  const workerStepsRun: number[] = [];
   let completedSegSteps = 0;
   let totalStepsRun = 0;
+  const walkT0 = performance.now();
 
   for (const seg of segList) {
     const segTotalSteps = Math.max(0, Math.ceil((seg.toMs - seg.fromMs) / stepMs));
+    const segT0 = performance.now();
     const { timelines, stepsRun, firstObservedMs } = walkSegmentInternal({
       spec,
       ...segmentData(seg),
@@ -569,6 +778,8 @@ export function runBacktestSync(params: {
             })
         : undefined,
     });
+    workerElapsedMs.push(Math.max(0, performance.now() - segT0));
+    workerStepsRun.push(stepsRun);
     if (firstObservedMs !== undefined) {
       segTimelines.push(timelines);
       segStartsMs.push(firstObservedMs);
@@ -576,6 +787,7 @@ export function runBacktestSync(params: {
     completedSegSteps += segTotalSteps;
     totalStepsRun += stepsRun;
   }
+  const walkWallMs = Math.max(0, performance.now() - walkT0);
 
   const simM1 = sliceCandlesForSegment(
     m1,
@@ -585,15 +797,19 @@ export function runBacktestSync(params: {
   collectTimelines?.(segTimelines, segStartsMs);
   const allSegTimelines = nodeCarry ? [nodeCarry.timelines, ...segTimelines] : segTimelines;
   const allSegStartsMs = nodeCarry ? [spec.fromMs, ...segStartsMs] : segStartsMs;
-  const { trades, nodeCount, timelines, warmupSpentNodeKeys } = finalizeSegmentsSync({
+  const { trades, nodeCount, timelines, warmupSpentNodeKeys, mergeMs, tradeSimMs } = finalizeSegmentsSync({
     spec,
     m1: simM1.length > 0 ? simM1 : m1,
     segTimelines: allSegTimelines,
     segStartsMs: allSegStartsMs,
-    skipNodeKeys: nodeCarry ? new Set(nodeCarry.spentNodeKeys) : undefined,
+    // Empty spentNodeKeys (e.g. from structural warm-up cache) must pass undefined so tradePass
+  // still evaluates warm-up entries under the current spread/expiration (N-52).
+  skipNodeKeys:
+    nodeCarry && nodeCarry.spentNodeKeys.length > 0 ? new Set(nodeCarry.spentNodeKeys) : undefined,
     seedHtf,
   });
   const openTrades = trades.filter((t) => t.isOpen).length;
+  const elapsedMs = Math.max(0, Date.now() - startedAt);
 
   return {
     spec,
@@ -605,12 +821,25 @@ export function runBacktestSync(params: {
       nodes: nodeCount,
       trades: trades.length,
       openTrades,
-      elapsedMs: Math.max(0, Date.now() - startedAt),
+      elapsedMs,
+      telemetry: {
+        walkWallMs: +walkWallMs.toFixed(1),
+        workerElapsedMs: workerElapsedMs.map((v) => +v.toFixed(1)),
+        workerStepsRun,
+        workerSkewRatio: computeWorkerSkewRatio(workerElapsedMs),
+        mergeMs: +mergeMs.toFixed(1),
+        tradeSimMs: +tradeSimMs.toFixed(1),
+        openExtendMs: 0,
+        barsPerSec: Math.round((totalStepsRun / Math.max(1, elapsedMs)) * 1000),
+        peakHeapMb: readPeakHeapMb(),
+      },
     },
   };
 }
 
 export async function runBacktestInWorkers(params: {
+  skipCache?: boolean;
+  separateWarmup?: boolean;
   spec: BacktestRunSpec;
   m1: Candle[];
   workers?: number;
@@ -676,30 +905,49 @@ export async function runBacktestInWorkers(params: {
       initialResult: { ...base, nodeCount: base.stats.nodes },
       segTimelines: [base.timelines],
       segStartsMs: [spec.fromMs],
-      skipNodeKeys: nodeCarry ? new Set(nodeCarry.spentNodeKeys) : undefined,
+      // Empty spentNodeKeys (e.g. from structural warm-up cache) must pass undefined so tradePass
+  // still evaluates warm-up entries under the current spread/expiration (N-52).
+  skipNodeKeys:
+    nodeCarry && nodeCarry.spentNodeKeys.length > 0 ? new Set(nodeCarry.spentNodeKeys) : undefined,
       seedHtf,
       extend,
       shouldCancel,
     });
-    return {
-      ...base,
-      trades: fin.trades,
-      timelines: fin.timelines,
-      warmupSpentNodeKeys: fin.warmupSpentNodeKeys ?? base.warmupSpentNodeKeys,
-      stats: {
-        ...base.stats,
-        elapsedMs: Date.now() - startedAt,
-        trades: fin.trades.length,
-        openTrades: fin.trades.filter((t) => t.isOpen).length,
-        boundaryOpenTrades: fin.boundaryOpenTrades,
-        boundaryStillOpenTrades: fin.boundaryStillOpenTrades,
-      },
-    };
+      const finElapsedMs = Date.now() - startedAt;
+      return {
+        ...base,
+        trades: fin.trades,
+        timelines: fin.timelines,
+        warmupSpentNodeKeys: fin.warmupSpentNodeKeys ?? base.warmupSpentNodeKeys,
+        stats: {
+          ...base.stats,
+          elapsedMs: finElapsedMs,
+          trades: fin.trades.length,
+          openTrades: fin.trades.filter((t) => t.isOpen).length,
+          boundaryOpenTrades: fin.boundaryOpenTrades,
+          boundaryStillOpenTrades: fin.boundaryStillOpenTrades,
+          telemetry: base.stats.telemetry
+            ? {
+                ...base.stats.telemetry,
+                openExtendMs: +(fin.openExtendMs ?? 0).toFixed(1),
+                barsPerSec: Math.round((base.stats.steps / Math.max(1, finElapsedMs)) * 1000),
+                peakHeapMb: readPeakHeapMb(),
+              }
+            : undefined,
+        },
+      };
   }
 
   const startedAt = Date.now();
   const walkSpec = nodeCarry ? spec : withWalkedWarmup(spec);
-  const segList = splitSegments(walkSpec, workerCount);
+  // Preserve the original step grid and a single trade pass. Only an aligned,
+  // fresh run can reuse a warm-up independently of the requested end date.
+  const splitWarmup = params.separateWarmup && !nodeCarry && spec.warmupMs > 0 &&
+    spec.warmupMs % (spec.stepSec * 1000) === 0;
+  const warmup = splitWarmup
+    ? splitSegmentsByActiveSteps({ ...walkSpec, toMs: spec.fromMs }, m1, workerCount)
+    : [];
+  const segList = warmup.concat(splitSegmentsByActiveSteps(splitWarmup ? spec : walkSpec, m1, workerCount));
   if (segList.length === 0) {
     return {
       spec,
@@ -824,13 +1072,15 @@ export async function runBacktestInWorkers(params: {
       throw new Error('cancelled');
     }
 
+    const walkT0 = performance.now();
     const segmentData = segmentDataSource(m1, spec, seedHtf, seedLastClosed);
-    const promises = segList.map((seg, idx) => {
+    const dispatch = (seg: typeof segList[number], idx: number) => {
       const segSeed = segmentData(seg);
       const segBuf = packCandlesToFloat64(segSeed.m1);
       const segTotal = Math.max(0, Math.ceil((seg.toMs - seg.fromMs) / stepMs));
       const req: WorkerRequest = {
         type: 'walk',
+        ...(params.skipCache ? { skipCache: true } : {}),
         spec,
         m1: segBuf,
         segFromMs: seg.fromMs,
@@ -838,7 +1088,13 @@ export async function runBacktestInWorkers(params: {
         seedHtf: segSeed.seedHtf,
         seedLastClosed: segSeed.seedLastClosed,
       };
-      return runWorkerTask<{ timelines: NodeTimeline[]; stepsRun: number; firstObservedMs: number }>(
+      return runWorkerTask<{
+        timelines: NodeTimeline[];
+        stepsRun: number;
+        firstObservedMs: number;
+        elapsedMs: number;
+        cache?: SegmentCacheStats;
+      }>(
         req,
         [segBuf.buffer],
         (msg, done) => {
@@ -848,19 +1104,34 @@ export async function runBacktestInWorkers(params: {
           } else if (msg.type === 'done') {
             perWorkerDone[idx] = segTotal;
             reportCombined();
-            done({ timelines: msg.timelines, stepsRun: msg.stepsRun, firstObservedMs: msg.firstObservedMs ?? seg.fromMs });
+            done({
+              timelines: msg.timelines,
+              stepsRun: msg.stepsRun,
+              firstObservedMs: msg.firstObservedMs ?? seg.fromMs,
+              elapsedMs: msg.elapsedMs ?? 0,
+              cache: msg.cache,
+            });
           }
         },
       );
-    });
+    };
 
-    const results = await Promise.all(promises);
+    // Two batches reuse the same pool. Filter out gaps by firstObservedMs
+    // below, exactly as with a single batch. Do not invent a join at fromMs.
+    const prefix = warmup.length ? await Promise.all(warmup.map(dispatch)) : [];
+    const warmupWalkMs = warmup.length ? performance.now() - walkT0 : undefined;
+    if (aborted || signal?.aborted) throw new Error('cancelled');
+    const suffix = await Promise.all(segList.slice(warmup.length).map((seg,i) => dispatch(seg, i + warmup.length)));
+    const results = prefix.concat(suffix);
+    const walkWallMs = Math.max(0, performance.now() - walkT0);
     if (aborted || signal?.aborted) {
       throw new Error('cancelled');
     }
 
     onStage?.('finalizing');
     const totalStepsRun = results.reduce((acc, r) => acc + r.stepsRun, 0);
+    const workerElapsedMs = results.map((r) => +r.elapsedMs.toFixed(1));
+    const workerStepsRun = results.map((r) => r.stepsRun);
     const observed = results.filter(r => r.stepsRun > 0);
     const segTimelines = observed.map(r => r.timelines);
     const segStartsMs = observed.map(r => r.firstObservedMs);
@@ -890,35 +1161,115 @@ export async function runBacktestInWorkers(params: {
         );
       },
       runFinalize: async (simM1, onlyNodeKeys) => {
-        const simBuf = packCandlesToFloat64(simM1);
-        return runWorkerTask<{
-          trades: BacktestTrade[];
-          nodeCount: number;
-          timelines?: NodeTimeline[];
-          warmupSpentNodeKeys?: string[];
-        }>(
-          {
-            type: 'finalize',
-            spec,
-            m1: simBuf,
-            segTimelines: allSegTimelines,
-            segStartsMs: allSegStartsMs,
-            onlyNodeKeys: onlyNodeKeys ? Array.from(onlyNodeKeys) : undefined,
-            skipNodeKeys: nodeCarry ? Array.from(new Set(nodeCarry.spentNodeKeys)) : undefined,
-            seedHtf,
-          },
-          [simBuf.buffer],
-          (msg, done) => {
-            if (msg.type === 'finalized') {
-              done({
-                trades: msg.trades,
-                nodeCount: msg.nodeCount,
-                timelines: msg.timelines,
-                warmupSpentNodeKeys: msg.warmupSpentNodeKeys,
-              });
-            }
-          },
+        const skipList =
+          nodeCarry && nodeCarry.spentNodeKeys.length > 0
+            ? Array.from(new Set(nodeCarry.spentNodeKeys))
+            : undefined;
+        const dispatchSingle = async (
+          srcTimelines: NodeTimeline[][],
+          srcStarts: number[],
+          shardKeys?: string[],
+          omitTimelines?: boolean,
+          simBufOverride?: Float64Array,
+          skipListOverride?: string[],
+        ) => {
+          const simBuf = simBufOverride ?? packCandlesToFloat64(simM1);
+          return runWorkerTask<{
+            trades: BacktestTrade[];
+            nodeCount: number;
+            timelines?: NodeTimeline[];
+            warmupSpentNodeKeys?: string[];
+            mergeMs?: number;
+            tradeSimMs?: number;
+          }>(
+            {
+              type: 'finalize',
+              spec,
+              m1: simBuf,
+              segTimelines: srcTimelines,
+              segStartsMs: srcStarts,
+              onlyNodeKeys: shardKeys,
+              skipNodeKeys: skipListOverride !== undefined ? skipListOverride : skipList,
+              ...(omitTimelines ? { omitTimelines: true } : {}),
+              seedHtf,
+            },
+            [simBuf.buffer],
+            (msg, done) => {
+              if (msg.type === 'finalized') {
+                done({
+                  trades: msg.trades,
+                  nodeCount: msg.nodeCount,
+                  timelines: msg.timelines,
+                  warmupSpentNodeKeys: msg.warmupSpentNodeKeys,
+                  mergeMs: msg.mergeMs,
+                  tradeSimMs: msg.tradeSimMs,
+                });
+              }
+            },
+          );
+        };
+
+        if (onlyNodeKeys || workerCount < 2) {
+          return dispatchSingle(
+            allSegTimelines,
+            allSegStartsMs,
+            onlyNodeKeys ? Array.from(onlyNodeKeys) : undefined,
+          );
+        }
+
+        const mergeT0 = performance.now();
+        const merged = mergeSegmentTimelines(allSegTimelines, allSegStartsMs);
+        const mergeMs = Math.max(0, performance.now() - mergeT0);
+        const skipSet = skipList ? new Set(skipList) : null;
+        const candidateKeys: string[] = [];
+        for (const tl of merged) {
+          if (!skipSet?.has(tl.key)) candidateKeys.push(tl.key);
+        }
+
+        if (candidateKeys.length < MIN_PARALLEL_FINALIZE_NODES) {
+          const single = await dispatchSingle([merged], [spec.fromMs], undefined, true);
+          return { ...single, timelines: single.timelines ?? merged, mergeMs };
+        }
+
+        const shardCount = Math.min(4, workerCount);
+        const shards: string[][] = Array.from({ length: shardCount }, () => []);
+        for (let i = 0; i < candidateKeys.length; i++) {
+          shards[i % shardCount].push(candidateKeys[i]);
+        }
+        // Pack simM1 once and clone bytes for shards 0..shardCount-2; candidateKeys already
+        // filtered out skipSet, so send only the 1-item sentinel to preserve tradePass.ts:286.
+        const baseSimBuf = packCandlesToFloat64(simM1);
+        const shardSkip = skipList && skipList.length > 0 ? [SPENT_CARRY_SENTINEL] : undefined;
+        const shardResults = await Promise.all(
+          shards.map((keys, idx) =>
+            dispatchSingle(
+              [merged],
+              [spec.fromMs],
+              keys,
+              true,
+              idx === shardCount - 1 ? baseSimBuf : baseSimBuf.slice(),
+              shardSkip,
+            ),
+          ),
         );
+        const combinedTrades = shardResults
+          .flatMap((r) => r.trades)
+          .sort((a, b) => {
+            if (a.entryTimeMs !== b.entryTimeMs) return a.entryTimeMs - b.entryTimeMs;
+            return a.nodeKey < b.nodeKey ? -1 : a.nodeKey > b.nodeKey ? 1 : 0;
+          });
+        const unionWarmup = Array.from(
+          new Set(shardResults.flatMap((r) => r.warmupSpentNodeKeys ?? [])),
+        );
+        const tradeSimMs = shardResults.reduce((acc, r) => acc + (r.tradeSimMs ?? 0), 0);
+        return {
+          trades: combinedTrades,
+          nodeCount: merged.length,
+          timelines: merged,
+          warmupSpentNodeKeys: unionWarmup,
+          mergeMs,
+          tradeSimMs,
+        };
       },
     });
 
@@ -926,6 +1277,7 @@ export async function runBacktestInWorkers(params: {
       throw new Error('cancelled');
     }
 
+    const elapsedMs = Math.max(0, Date.now() - startedAt);
     return {
       spec,
       trades: fin.trades,
@@ -936,9 +1288,22 @@ export async function runBacktestInWorkers(params: {
         nodes: fin.nodeCount,
         trades: fin.trades.length,
         openTrades: fin.trades.filter((t) => t.isOpen).length,
-        elapsedMs: Math.max(0, Date.now() - startedAt),
+        elapsedMs,
         boundaryOpenTrades: fin.boundaryOpenTrades,
         boundaryStillOpenTrades: fin.boundaryStillOpenTrades,
+        telemetry: {
+          walkWallMs: +walkWallMs.toFixed(1),
+          ...(results.some(r => r.cache) ? { segmentCache: results.flatMap(r => r.cache ?? []) } : {}),
+          ...(warmupWalkMs === undefined ? {} : { warmupWalkMs }),
+          workerElapsedMs,
+          workerStepsRun,
+          workerSkewRatio: computeWorkerSkewRatio(workerElapsedMs),
+          mergeMs: +(fin.mergeMs ?? 0).toFixed(1),
+          tradeSimMs: +(fin.tradeSimMs ?? 0).toFixed(1),
+          openExtendMs: +(fin.openExtendMs ?? 0).toFixed(1),
+          barsPerSec: Math.round((totalStepsRun / Math.max(1, elapsedMs)) * 1000),
+          peakHeapMb: readPeakHeapMb(),
+        },
       },
     };
   } finally {

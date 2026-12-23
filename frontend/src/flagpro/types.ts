@@ -268,6 +268,10 @@ export interface IndependentPivotItem {
   isHigh: boolean;
   hasIP: boolean;
   fromBoxEdgeLock: boolean;
+  /** True only when this pivot is a genuine structural turning pivot (unabsorbed by a continuation box). */
+  isStructuralTurn?: boolean;
+  /** Timeframes on which this pivot was registered as a genuine structural turning pivot. */
+  structuralTurnTfs?: FlagProTimeframe[];
   /** True while the lock comes only from pending nodes (valid leg, both ends registered, no edge broken yet). */
   pending?: boolean;
   tfTags: string[]; // e.g. ['H4', 'H1']
@@ -380,7 +384,13 @@ export interface BoxNodePassport {
   swapGeneration: number; // 0 = direct node, 1 = Gen-1 Swap, 2 = Gen-2 Swap, ...
   parentBoxId: string | null;
   causalChainNodes: string[];
+  causalChainBoxIds?: string[];
   causalChainText: string;
+  /** Distinct Swap branches when a Swap node (or an ancestor) has multiple co-broken parents. */
+  swapChainBranches?: Array<{
+    text: string;
+    boxIds: string[];
+  }>;
 
   // 3. Multi-Timeframe Matryoshka Nesting Chain (HTF ⊃ LTF)
   fractalParents: FractalParentNode[];
@@ -399,6 +409,51 @@ export interface EdgeBreakLink {
   edgePrice: number;
   breakDir: 'up' | 'down';
   breakTimeMs: number;
+}
+
+/** Return to Pivot (RTP): 80%..<100% retrace back to an unbroken anchor pivot. */
+export interface RtpLinkItem {
+  id: string;
+  boxId: string;
+  boxTf: FlagProTimeframe;
+  pivotTf: FlagProTimeframe;
+  pivotTfTag: string;
+  isBullish: boolean;
+  anchorTimeMs: number;
+  anchorPrice: number;
+  peakPrice: number;
+  returnTimeMs: number;
+  returnPrice: number;
+  retracePct: number;
+}
+
+/** Engulf (`ENG` / `Pure ENG`): wick sweeps past a box edge and returns, consuming all orders in the box. */
+export interface EngulfEventItem {
+  id: string;
+  engulfedBoxId: string;
+  engulfedTf: FlagProTimeframe;
+  engulfedTfTag: string;
+  isBullish: boolean;
+  wickTimeMs: number;
+  wickPrice: number;
+  returnTimeMs: number;
+  isPureEngulf: boolean;
+  landedInBoxId?: string;
+  createdBoxId?: string;
+}
+
+/** One level in a nested Scale hierarchy (`Scale 1` = root, `Scale 2` = next populated lower TF, ...). */
+export interface ScaleLevelGroup {
+  scale: number;
+  tf: FlagProTimeframe;
+  tfTag: string;
+  boxIds: string[];
+}
+
+export interface BoxScaleHierarchy {
+  rootBoxId: string;
+  rootTf: FlagProTimeframe;
+  levels: ScaleLevelGroup[];
 }
 
 export interface FlagBoxItem {
@@ -449,6 +504,8 @@ export interface FlagBoxItem {
   isSwapBull: boolean;
   swapSourceRole: string;
   swapParentBoxId?: string;
+  /** All broken parent box IDs whose mitigation produced this Swap (primary + secondary co-broken parents). */
+  swapParentBoxIds?: string[];
   swapBreakTimeMs?: number;
 
   rsTags: string[]; // e.g. ['LS', 'Origin', 'RS', 'S-LS']
@@ -462,6 +519,19 @@ export interface FlagBoxItem {
   /** Higher-timeframe edge breaks this node is a DP / mouth of (filled by the DP / mouth detection) */
   dpLinks?: EdgeBreakLink[];
   mouthLinks?: EdgeBreakLink[];
+  /** Higher-timeframe parent TF tag & box ID of the Mouth node whose reaction created this node (`MouthRx`). */
+  reactedToMouthParentTfTag?: string;
+  reactedToMouthBoxId?: string;
+  /** Return to Pivot (RTP) structural link when this box forms on an 80%..<100% retrace to an unbroken pivot. */
+  rtpLink?: RtpLinkItem;
+  /** Engulf event that swept and fully consumed this box's orders (not a Swap). */
+  engulfedByEvent?: EngulfEventItem;
+  /** Engulf event from whose returning wick tip this box was created. */
+  createdFromEngulf?: EngulfEventItem;
+  /** Up to 2 live inner reaction box IDs discovered inside confirmed W1..M15 parent boxes. */
+  innerReactionBoxIds?: string[];
+  /** Human-readable nested scale chain summary (e.g. `Scale1:H1 ⊃ Scale2:M15 ⊃ Scale3:M5`). */
+  scaleLevelsSummary?: string;
   drawColor: string;
   drawWidth: number;
   drawStyle: FlagLineStyle;
@@ -773,6 +843,15 @@ export interface FlagProSettings {
   enableOriginLines: boolean;
   originLowColor: string;
   originHighColor: string;
+  /** Return to Pivot (RTP) detection & chart lines (Phase 2). */
+  enableRTP?: boolean;
+  /** Toggle only the canvas drawing of RTP dashed lines without disabling detection. */
+  showRtpLines?: boolean;
+  rtpMinRetracePct?: number;
+  /** Engulf (`ENG` / `Pure ENG`) detection & chart labels (Phase 2). */
+  enableEngulf?: boolean;
+  /** Toggle only the canvas drawing of ENG / Pure ENG labels without disabling detection. */
+  showEngulfLabels?: boolean;
 
   // 5. Phase 6: Trade Simulation, Stop Loss & Golden Kings
   enableTradeSimulation: boolean;
@@ -969,6 +1048,11 @@ export const DEFAULT_FLAGPRO_SETTINGS: FlagProSettings = {
   enableOriginLines: false,
   originLowColor: '#00e5ff',
   originHighColor: '#ff00ff',
+  enableRTP: true,
+  showRtpLines: true,
+  rtpMinRetracePct: 80,
+  enableEngulf: true,
+  showEngulfLabels: true,
 
   enableTradeSimulation: true,
   entryTimeframe: '1m',
@@ -1021,6 +1105,8 @@ export interface FlagProComputedSnapshot {
   /** Set only in `labels_only` pipeline mode: the unfiltered registry (`ipRegistry.getAll()`). */
   allIndepPivots?: IndependentPivotItem[];
   rsLines: RSOriginLineItem[];
+  rtpLines?: RtpLinkItem[];
+  engulfEvents?: EngulfEventItem[];
   /** Active trades passing both per-TF `visibleRoles` AND active chart filters */
   trades: SimulatedTradeSetup[];
   /**

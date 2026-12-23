@@ -133,7 +133,7 @@ export type ValidationWorkerInbound =
   | { type: 'pillar_mc'; jobId: number; payload: CheckupMcWire }
   | { type: 'pillar_regimes'; jobId: number; payload: CheckupRegimesWire }
   | { type: 'truth_task'; jobId: number; payload: TruthScanWorkerRequest }
-  | { type: 'monthly_screener'; jobId: number; payload: MonthlyScreenerWorkerRequest };
+  | { type: 'monthly_screener'; jobId: number; payload: MonthlyScreenerWorkerRequest; reuseDevPool?: boolean };
 
 export type ValidationWorkerOutbound =
   | { type: 'progress'; jobId: number; pct: number; detailFa: string; done?: number; total?: number }
@@ -384,6 +384,8 @@ export function executeTruthTaskCore(req: TruthScanWorkerRequest): TruthScanWork
   };
 }
 
+let lastMonthlyDevPool: SimulatedTradeSetup[] | undefined;
+
 export function handleValidationWorkerMessage(
   msg: ValidationWorkerInbound,
   emit: (out: ValidationWorkerOutbound) => void
@@ -506,8 +508,11 @@ export function handleValidationWorkerMessage(
       const result = executeTruthTaskCore(msg.payload);
       emit({ type: 'truth_done', jobId: msg.jobId, result });
     } else if (msg.type === 'monthly_screener') {
+      if (!msg.reuseDevPool) lastMonthlyDevPool = msg.payload.devPool;
+      if (!lastMonthlyDevPool) throw Error('Missing monthly development pool');
       const result = screenMonthlyZonesAndChains({
         ...msg.payload,
+        devPool: lastMonthlyDevPool,
         onProgress: (pct, detailFa) => {
           emit({ type: 'progress', jobId: msg.jobId, pct, detailFa });
         },

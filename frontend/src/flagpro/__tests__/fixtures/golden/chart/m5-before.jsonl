@@ -1,0 +1,3 @@
+{"node":"v24.16.0","cpu":"13th Gen Intel(R) Core(TM) i7-13700H","seed":431,"warmup":5,"engine":"9864031ccd06707013c3fc01ecdc6579b7370646"}
+{"tf":"5m","size":1500,"n":30,"first":438.8,"boxes":897,"visible":170,"trades":752,"bytes":8658680,"heapUsedMB":335,"median":{"load":0.17,"pipeline":305.61,"ledger":4.55,"combined":310.3,"json":69.43},"p95":{"load":0.25,"pipeline":450.14,"ledger":7.24,"combined":456.67,"json":85.52}}
+{"tf":"5m","size":6500,"n":30,"first":414.3,"boxes":920,"visible":190,"trades":752,"bytes":8803816,"heapUsedMB":167,"median":{"load":0.13,"pipeline":434.5,"ledger":4.49,"combined":439.52,"json":80.49},"p95":{"load":0.22,"pipeline":527.52,"ledger":5.88,"combined":532.21,"json":104.21}}

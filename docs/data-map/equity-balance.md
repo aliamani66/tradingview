@@ -74,3 +74,4 @@ Four independent worlds; they share names only.
 | `frontend/src/flagpro/engine/patternRisk.ts` | use | `RiskCapSpec` | Pattern Lab (finalBalance, peakBalance, equityDdCapBreached) |
 | `frontend/src/flagpro/dashboard/patternLab/PatternLabWorkspace.tsx` | use | `PatternLabWorkspace` | Pattern Lab (maxEquityDrawdown) |
 | `frontend/src/flagpro/dashboard/patternLab/headlessPatternLab.ts` | use | `runHeadlessPatternLabCli` | Apply CLI money and risk inputs and report frozen basket metrics. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | carry, use | `slimEquityCurve`, `computeRunOverview`, `EquityPoint`, `formatEquityDateTime`, `getEquityTimeSpan` | Strips trade references from `EquityPoint`, downsamples while keeping curve extremes, and returns `equityDateSpan`. |

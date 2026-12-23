@@ -7,6 +7,7 @@ import {
 } from '../types';
 import { formatEntryContextSummaryFa } from '../engine/entryContextEngine';
 import { buildJournalCsvRows } from '../dashboard/FlagProDashboardApp';
+import { filterJournalRows } from '../dashboard/journalExportUtils';
 import { EvaluatedMoneyTrade } from '../dashboard/analyticsEngine';
 
 const rawOverlaySources = import.meta.glob('../overlay/*.{ts,tsx}', {
@@ -164,8 +165,13 @@ describe('N-18: entryContext UI display & SL-rescaled summary', () => {
 
     expect(chartMountSrc).toContain('formatEntryContextSummaryFa');
     expect(monitoringTabsSrc).toContain('formatEntryContextSummaryFa');
-    expect(dashboardAppSrc).toContain('entryContext?.summaryFa');
-    expect(dashboardAppSrc).toContain('entryContext?.launchedFromHtfRole');
-    expect(dashboardAppSrc).toContain('entryContext?.opposingWallRole');
+    expect(dashboardAppSrc).toContain('filterJournalRows(sim.evaluatedTrades');
+    const setup = makeSetupWithContext(true);
+    for (const key of ['summaryFa', 'launchedFromHtfRole', 'opposingWallRole'] as const) {
+      const search = 'journal-match-' + key;
+      const row = {setup: {...setup, entryContext: {...setup.entryContext!, [key]: search}}} as EvaluatedMoneyTrade;
+      expect(filterJournalRows([row], {search})).toEqual([row]);
+      expect(filterJournalRows([row], {search: 'unmatched-phrase'})).toEqual([]);
+    }
   });
 });

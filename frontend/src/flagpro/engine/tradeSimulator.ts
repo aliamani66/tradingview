@@ -1,4 +1,5 @@
 import { computePortfolioSimulation } from '../dashboard/analyticsEngine';
+import { buildHtfFromM1 } from '../backtest/htfBuilder';
 import { Candle } from '../../types/chart';
 import {
   FLAGPRO_TF_SECONDS,
@@ -15,7 +16,7 @@ import {
   EvaluatedTradeExecution,
   evaluateTradeWithExitModel,
 } from './exitModelEvaluator';
-import { resolveTradeDirection } from './nodeIdentity';
+import { isLsOnlyNonTradableBox, resolveTradeDirection } from './nodeIdentity';
 import { computeEntryMarketContext, resolveRoomRForSlMode } from './entryContextEngine';
 import { findBarIndexMs } from './pivotTimeMapper';
 import {
@@ -220,7 +221,63 @@ export function admitPatternTrades(trades:SimulatedTradeSetup[],settings:FlagPro
   return sim.evaluatedTrades.map(t=>t.setup);
 }
 
+type ClosedExit = {
+  entryTimeMs: number;
+  entryPrice: number;
+  isBuy: boolean;
+  lastExit: number;
+  modes: SimulatedTradeSetup['slModes'];
+};
+
+export function createChartExitCache() {
+  return { scope: '', bars: [] as Candle[], closed: new Map<string, ClosedExit>(), hits: 0 };
+}
+type ChartExitCache = ReturnType<typeof createChartExitCache>;
+
+// Keep only outcomes from the immediately preceding evaluation. Never trust array identity:
+// KLineCharts replaces bars in place, and the server can correct an earlier spread.
+function startExitPass(cache: ChartExitCache, exec: Candle[], scope: string) {
+  const prev = cache.closed;
+  let prefix = 0;
+  if (scope === cache.scope) {
+    for (; prefix < exec.length && prefix < cache.bars.length; prefix++) {
+      const a = exec[prefix], b = cache.bars[prefix];
+      if (a.timestamp !== b.timestamp || a.high !== b.high || a.low !== b.low ||
+          a.open !== b.open || a.close !== b.close || a.spread !== b.spread) break;
+    }
+  }
+  cache.scope = scope;
+  cache.bars.length = prefix;
+  for (let i = prefix; i < exec.length; i++) cache.bars.push({...exec[i]});
+  cache.closed = new Map();
+  const through = prefix ? exec[prefix - 1].timestamp : -Infinity;
+  return (id: string) => {
+    const saved = prev.get(id);
+    return saved && saved.lastExit <= through ? saved : undefined;
+  };
+}
+
+function rememberClosed(cache: ChartExitCache, trade: SimulatedTradeSetup, prev?: ClosedExit) {
+  let lastExit = 0;
+  for (const mode of STOP_LOSS_MODES_ORDER) {
+    const m = trade.slModes[mode];
+    if (!m?.isClosed || !m.scaleOutClosed || !m.beOnlyClosed) return;
+    lastExit = Math.max(lastExit, m.exitTimeMs, m.scaleOutExitTimeMs!, m.beOnlyExitTimeMs!);
+  }
+  if (prev && trade.entryTimeMs === prev.entryTimeMs && trade.entryPrice === prev.entryPrice &&
+      trade.isBuy === prev.isBuy && STOP_LOSS_MODES_ORDER.every(k => prev.modes[k].slPrice === trade.slModes[k].slPrice)) {
+    cache.closed.set(trade.boxId, prev);
+    cache.hits++;
+    return;
+  }
+  cache.closed.set(trade.boxId, {
+    entryTimeMs: trade.entryTimeMs, entryPrice: trade.entryPrice, isBuy: trade.isBuy, lastExit,
+    modes: structuredClone(trade.slModes),
+  });
+}
+
 export function simulateFlagProTrades(params: {
+  exitCache?: ChartExitCache;
   boxes: FlagBoxItem[];
   promotedBoxes?: FlagBoxItem[];
   indepPivots: IndependentPivotItem[];
@@ -280,9 +337,19 @@ export function simulateFlagProTrades(params: {
     ? mtfCandles['5m'] ?? (chartIs5m ? chartCandles : undefined)
     : m1List;
   const requiredLockTfs = new Set(collectZoneLockRequiredTfs(settings.zoneLock));
+  const cache = params.exitCache;
+  const previous = cache && execList && startExitPass(cache, execList,
+    JSON.stringify([settings.entryTimeframe, pointSize, pipSize, digits, settings.estimatedSpreadPips]));
+  const prebuiltHtf: MtfCandleMap = {};
+  if (cache && m1List?.length) {
+    const needed = new Set<FlagBoxItem['tf']>(['15m','1h']);
+    for (const box of simBoxes) if (box.tf !== '1m') needed.add(box.tf);
+    for (const tf of needed) prebuiltHtf[tf] = buildHtfFromM1(m1List, tf, 'ny_close');
+  }
 
   for (let b = 0; b < simBoxes.length; b++) {
     const box = simBoxes[b];
+    if (isLsOnlyNonTradableBox(box, settings)) continue;
     if (isFiveMinEntry && box.tf === '1m') continue;
     const isPromoted = promotedIdSet.has(box.id);
     const hasMouth = Boolean(box.mouthLinks && box.mouthLinks.length > 0);
@@ -377,7 +444,11 @@ export function simulateFlagProTrades(params: {
     const exitSeries =
       execList && execList.length > 2 ? execList : refCandles;
 
+    // Mixed-resolution fills must be reconstructed from their fine candles every time.
+    const sameSeries = entrySeries === execList && exitSeries === execList;
+    const closed = sameSeries ? previous?.(box.id) : undefined;
     const tradeItem = simulateSingleNodeTrade({
+      closed,
       box,
       isBuy,
       originAnchorPrice: oInnerPivotPrice,
@@ -392,6 +463,7 @@ export function simulateFlagProTrades(params: {
     });
 
     if (!tradeItem) continue;
+    if (sameSeries && cache) rememberClosed(cache, tradeItem, closed);
 
     // Respect `historyDaysBack` (`limitStartTimeMs`) for historical backtest scope,
     // EXCEPT keep any trade whose entry triggered within the active window (even if the box itself formed weeks ago!)
@@ -404,6 +476,7 @@ export function simulateFlagProTrades(params: {
     }
 
     tradeItem.entryContext = computeEntryMarketContext({
+      prebuiltHtf,
       targetBox: box,
       isBuy,
       entryTimeMs: tradeItem.entryTimeMs,

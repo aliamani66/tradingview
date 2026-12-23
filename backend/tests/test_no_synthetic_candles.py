@@ -51,3 +51,51 @@ def test_still_resamples_upward_from_real_finer_bars():
         "SELECT COUNT(*) FROM ohlcv_candles WHERE symbol = 'XAUUSD' AND timeframe = '5m'"
     ).fetchone()[0]
     assert cnt_5m == 4
+
+
+def test_connected_mt5_live_tick_never_falls_back_to_mock_when_rates_or_tick_missing(monkeypatch):
+    import mt5_service as mt5_mod
+
+    class FakeMT5:
+        @staticmethod
+        def symbol_select(_sym, _enable):
+            return True
+
+        @staticmethod
+        def symbol_info_tick(_sym):
+            return None
+
+        @staticmethod
+        def copy_rates_from_pos(_sym, _tf, _pos, _count):
+            return None
+
+        @staticmethod
+        def symbol_info(_sym):
+            return None
+
+    svc = mt5_mod.MT5Service()
+    svc.connected = True
+
+    monkeypatch.setattr(mt5_mod, "MT5_IMPORTED", True)
+    monkeypatch.setattr(mt5_mod, "mt5", FakeMT5())
+    monkeypatch.setattr(mt5_mod, "get_mt5_timeframe", lambda _tf: 15)
+    monkeypatch.setattr(svc, "resolve_broker_symbol", lambda s: s)
+    monkeypatch.setattr(
+        svc,
+        "get_symbol_spec",
+        lambda s: {"symbol": s, "digits": 2, "point": 0.01},
+    )
+
+    payload = svc.get_live_tick_and_candle("XAUUSD", "15m")
+    assert payload is None
+
+
+def test_mock_live_tick_is_tagged_as_mock():
+    import mt5_service as mt5_mod
+
+    svc = mt5_mod.MT5Service()
+    svc.connected = False
+    payload = svc.get_live_tick_and_candle("XAUUSD", "15m")
+    assert payload is not None
+    assert payload.get("is_mock") is True
+

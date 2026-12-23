@@ -1195,6 +1195,7 @@ class MT5Service:
                             return dicts[:limit]
                     # Fallback: pull largest available batch from pos 0
                     return self.fetch_latest_candles(resolved_sym, norm_tf, count=limit)[:limit]
+                return []
 
         # Mock fallback starting 90 days ago
         start_sec = int(time.time()) - 90 * 86400
@@ -1431,6 +1432,7 @@ class MT5Service:
                         "server_time_ms": server_time_ms,
                         "candle": candle,
                     }
+                return None
 
         # Mock live tick simulation
         return self._generate_mock_live_tick(resolved_sym, norm_tf, tf_sec)
@@ -1603,6 +1605,7 @@ class MT5Service:
             "spread_points": spread_pts,
             "server_time_ms": now_ms,
             "candle": dict(state),
+            "is_mock": True,
         }
 
     # --- Live Broker Trading Execution Engine ---

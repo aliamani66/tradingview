@@ -40,7 +40,7 @@ Manual trading (independent): `riskRewardOverlay.ts` (risk money from account si
 | `frontend/src/flagpro/dashboard/reactionTable.ts` | use | `buildReactionTable` | Buckets setups into size classes by `riskPips` (<30/<80/<200/≥200) for the size feature. |
 | `frontend/src/flagpro/dashboard/monteCarloEngine.ts` | use, define | `runMonteCarloStressTest`, `maxRiskMoney`, `riskMoney` | Inspects `riskMoney` across closed trades when bounding single-trade loss capacity in zero-drawdown runs. |
 | `frontend/src/flagpro/dashboard/regimeValidationEngine.ts` | use | `analyzeMarketRegimePerformance`, `priorRiskPipsSorted`, `pendingRiskPips`, `riskPips` | Uses strictly pre-entry `riskPips` (entries strictly earlier than current `entryTimeMs`) to compute causal 33rd/67th volatility terciles. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | show, carry | `buildJournalCsvRows`, `riskPips` | Journal row and CSV export carry each trade's resolved risk in pips into the trade-journal columns. |
+| `frontend/src/flagpro/dashboard/journalExportUtils.ts` | show, carry | `buildJournalCsvRows`, `journalSortValue`, `riskPips` | Journal row, sort key, and CSV export carry each trade's resolved risk in pips. |
 | `frontend/src/flagpro/engine/patternEligibility.ts` | use | `resolveEligibleSlModesAtEntry`, `riskPips` | Excludes SL modes whose `riskPips` falls below `minStopPips` at entry time. |
 | `frontend/src/flagpro/engine/patternFeatures.ts` | define | `PatternOutcomeRef`, `riskMoney` | Declares separate outcome carrier holding `riskMoney` outside `PatternFacts`. |
 

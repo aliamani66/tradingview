@@ -33,3 +33,7 @@
 | `frontend/src/flagpro/dashboard/DashboardPatternLabTab.tsx` | show | `StoredRunSummary` | Lists saved backtests and shows which runs have sufficient research history. |
 | `frontend/src/flagpro/dashboard/patternLab/source.ts` | use | `buildLabSource`, `StoredRun`, `FlagProComputedSnapshot` | Validates completed `StoredRun` paired with its `FlagProComputedSnapshot` and computes allowed-span quality counts. |
 | `frontend/src/flagpro/dashboard/patternLab/runIssue.ts` | use | `runIssue` | Check backtest completion and research span. |
+| `frontend/src/flagpro/dashboard/setupPoolUtils.ts` | use | `resolveActiveSetupPool`, `FlagProComputedSnapshot` | Pure setup-pool helper extracted from `FlagProDashboardApp` for browser and sidecar sharing. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | define, compute, carry | `RunSnapshotCache`, `prepareRunContext`, `computeRunOverview`, `StoredRun`, `FlagProComputedSnapshot` | Node sidecar LRU cache of `StoredRun` snapshots and server-side overview computation. |
+| `frontend/src/flagpro/server/runResearchJobsServer.ts` | use | `ResearchJobManager`, `FlagProComputedSnapshot` | Runs validation, truth-scan, and monthly-screener worker jobs against cached run snapshots. |
+| `frontend/src/flagpro/server/backtestExecutionServer.ts` | carry | `createApiClient`, `StoredRunSummary` | Persists and resumes `StoredRunSummary` chunks via the existing `runChunkedBacktest` engine in the sidecar. |

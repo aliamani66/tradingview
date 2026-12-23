@@ -32,9 +32,11 @@ const SIDE_LABELS_FA: Record<ZoneFilterRule['side'], string> = {
 };
 
 const GROUPING_LABELS_FA: Array<{ id: NodeGroupingMode; label: string }> = [
-  { id: 'exact', label: 'باکس دقیق چارت' },
-  { id: 'role_family', label: 'نقش باکس' },
+  { id: 'pure_genus', label: 'جنس خالص گره' },
+  { id: 'scale_genus', label: 'جنس فراکتال (اسکیل)' },
+  { id: 'exact', label: 'با تایم‌فریم کامل' },
   { id: 'tf_role_family', label: 'تایم + نقش' },
+  { id: 'role_family', label: 'نقش باکس' },
 ];
 
 export interface ZoneLockRulesCardProps {
@@ -282,7 +284,7 @@ export const ZoneLockRulesCard: React.FC<ZoneLockRulesCardProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-1">
+            <div className="flex flex-wrap gap-1">
               {GROUPING_LABELS_FA.map((g) => (
                 <button
                   key={g.id}
@@ -290,7 +292,7 @@ export const ZoneLockRulesCard: React.FC<ZoneLockRulesCardProps> = ({
                   onClick={() =>
                     setDraft({ ...draft, grouping: g.id, selectedZoneKeys: [] })
                   }
-                  className={`py-0.5 rounded border text-[9px] font-semibold cursor-pointer ${
+                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold cursor-pointer ${
                     draft.grouping === g.id
                       ? 'bg-[#1e293b] border-[#38bdf8] text-[#38bdf8]'
                       : 'bg-[#131722] border-[#2a2e39] text-[#787b86]'

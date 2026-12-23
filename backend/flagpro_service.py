@@ -88,6 +88,14 @@ def init_flagpro_sqlite() -> None:
                     carry_gz BLOB NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS flagpro_backtest_pages (
+                    run_id TEXT NOT NULL,
+                    page_idx INTEGER NOT NULL,
+                    trades_count INTEGER NOT NULL,
+                    page_gz BLOB NOT NULL,
+                    PRIMARY KEY (run_id, page_idx)
+                );
+
                 CREATE TABLE IF NOT EXISTS flagpro_backtest_presets (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -103,6 +111,14 @@ def init_flagpro_sqlite() -> None:
 
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_flagpro_backtest_presets_name
                 ON flagpro_backtest_presets (LOWER(TRIM(name)));
+
+                CREATE TABLE IF NOT EXISTS flagpro_backtest_warmup_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    timelines_gz BLOB NOT NULL,
+                    node_count INTEGER NOT NULL,
+                    created_at_ms INTEGER NOT NULL,
+                    last_used_ms INTEGER NOT NULL
+                );
                 """
             )
             chunk_cols = conn.execute("PRAGMA table_info(flagpro_backtest_chunks)").fetchall()
@@ -239,6 +255,40 @@ _RUN_LIST_COLUMNS = (
     "status, completed_until_ms, chunk_days, chunks_done, chunks_total, updated_at_ms"
 )
 _VALID_RUN_STATUSES = {"running", "paused", "completed", "error"}
+TRADES_PAGE_SIZE = 5000
+_EMPTY_ARRAY_GZ = gzip.compress(b"[]")
+_page_build_lock = threading.Lock()
+
+
+def _encode_json_bytes(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _compress_json_bytes(value: Any, compresslevel: int = 1) -> bytes:
+    return gzip.compress(_encode_json_bytes(value), compresslevel=compresslevel)
+
+
+def _write_run_pages(
+    conn: sqlite3.Connection,
+    run_id: str,
+    trades: List[Dict[str, Any]],
+    compresslevel: int = 1,
+    page_size: Optional[int] = None,
+) -> int:
+    conn.execute("DELETE FROM flagpro_backtest_pages WHERE run_id = ?", (run_id,))
+    if not trades:
+        return 0
+    step = max(1, int(page_size if page_size is not None else TRADES_PAGE_SIZE))
+    page_idx = 0
+    for offset in range(0, len(trades), step):
+        chunk = trades[offset : offset + step]
+        conn.execute(
+            """INSERT INTO flagpro_backtest_pages (run_id, page_idx, trades_count, page_gz)
+               VALUES (?, ?, ?, ?)""",
+            (run_id, page_idx, len(chunk), _compress_json_bytes(chunk, compresslevel=compresslevel)),
+        )
+        page_idx += 1
+    return page_idx
 
 
 def _run_summary(row: sqlite3.Row) -> Dict[str, Any]:
@@ -289,17 +339,21 @@ def stitch_chunk_trades(chunks_trades: List[List[Dict[str, Any]]]) -> List[Dict[
     return merged
 
 
+_chunk_key_acc: Dict[str, tuple[int, set[str], int]] = {}
+
+
 def save_backtest_run(run: Dict[str, Any]) -> None:
     trades = run["trades"]
-    blob = gzip.compress(json.dumps(trades).encode("utf-8"))
     now_ms = int(time.time() * 1000)
     to_ms = int(run["to_ms"])
     slim_meta, _ = _split_carry_meta(run.get("meta"))
     with _db_lock:
+        _chunk_key_acc.pop(run["id"], None)
         conn = _get_conn()
         try:
             conn.execute("DELETE FROM flagpro_backtest_chunks WHERE run_id = ?", (run["id"],))
             conn.execute("DELETE FROM flagpro_backtest_carry WHERE run_id = ?", (run["id"],))
+            _write_run_pages(conn, run["id"], trades, compresslevel=3 if len(trades) > TRADES_PAGE_SIZE else 1)
             conn.execute(
                 """
                 INSERT OR REPLACE INTO flagpro_backtest_runs
@@ -311,7 +365,7 @@ def save_backtest_run(run: Dict[str, Any]) -> None:
                 (
                     run["id"], run["symbol"], int(run["from_ms"]), to_ms,
                     int(run["step_sec"]), float(run["spread_pips"]), run["htf_alignment"],
-                    len(trades), now_ms, json.dumps(slim_meta), blob,
+                    len(trades), now_ms, json.dumps(slim_meta), _EMPTY_ARRAY_GZ,
                     to_ms, now_ms,
                 ),
             )
@@ -332,10 +386,12 @@ def start_backtest_run(run: Dict[str, Any]) -> Dict[str, Any]:
     empty_blob = gzip.compress(b"[]")
 
     with _db_lock:
+        _chunk_key_acc.pop(run_id, None)
         conn = _get_conn()
         try:
             conn.execute("DELETE FROM flagpro_backtest_chunks WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM flagpro_backtest_carry WHERE run_id = ?", (run_id,))
+            conn.execute("DELETE FROM flagpro_backtest_pages WHERE run_id = ?", (run_id,))
             if carry_meta:
                 _upsert_carry(conn, run_id, carry_meta)
             conn.execute(
@@ -382,8 +438,9 @@ def save_backtest_chunk(run_id: str, chunk: Dict[str, Any]) -> Dict[str, Any]:
     c_from = int(chunk["from_ms"])
     c_to = int(chunk["to_ms"])
     now_ms = int(time.time() * 1000)
-    blob = gzip.compress(json.dumps(trades, separators=(",", ":")).encode("utf-8"), compresslevel=1)
-    keys_json = json.dumps(_chunk_keys(trades))
+    blob = _compress_json_bytes(trades, compresslevel=1)
+    chunk_keys = _chunk_keys(trades)
+    keys_json = json.dumps(chunk_keys)
     meta_patch = chunk.get("meta_patch")
     slim_patch, carry_patch = _split_carry_meta(meta_patch)
 
@@ -399,6 +456,11 @@ def save_backtest_chunk(run_id: str, chunk: Dict[str, Any]) -> Dict[str, Any]:
             if str(run_row["status"] or "") == "completed":
                 raise ValueError("run already finalized")
 
+            existing_chunk = conn.execute(
+                "SELECT 1 FROM flagpro_backtest_chunks WHERE run_id = ? AND chunk_idx = ?",
+                (run_id, chunk_idx),
+            ).fetchone()
+
             conn.execute(
                 """
                 INSERT OR REPLACE INTO flagpro_backtest_chunks
@@ -408,42 +470,65 @@ def save_backtest_chunk(run_id: str, chunk: Dict[str, Any]) -> Dict[str, Any]:
                 (run_id, chunk_idx, c_from, c_to, len(trades), now_ms, blob, keys_json),
             )
 
-            chunk_rows = conn.execute(
-                """
-                SELECT chunk_idx, to_ms, trade_keys_json
-                FROM flagpro_backtest_chunks
-                WHERE run_id = ?
-                ORDER BY chunk_idx ASC
-                """,
-                (run_id,),
-            ).fetchall()
+            cached = _chunk_key_acc.get(run_id)
+            if (
+                existing_chunk is None
+                and cached is not None
+                and cached[0] == chunk_idx
+                and int(run_row["chunks_done"] or 0) == chunk_idx
+            ):
+                chunks_done = chunk_idx + 1
+                completed_until_ms = max(int(run_row["completed_until_ms"] or 0), c_to)
+                seen, anonymous = cached[1], cached[2]
+                anonymous += chunk_keys.count("")
+                seen.update(chunk_keys)
+                seen.discard("")
+                _chunk_key_acc[run_id] = (chunks_done, seen, anonymous)
+                stitched_count = len(seen) + anonymous
+            else:
+                chunk_rows = conn.execute(
+                    """
+                    SELECT chunk_idx, to_ms, trade_keys_json
+                    FROM flagpro_backtest_chunks
+                    WHERE run_id = ?
+                    ORDER BY chunk_idx ASC
+                    """,
+                    (run_id,),
+                ).fetchall()
 
-            chunks_done = len(chunk_rows)
-            completed_until_ms = max(
-                int(run_row["completed_until_ms"] or 0),
-                max((int(r["to_ms"]) for r in chunk_rows), default=c_to),
-            )
-            # Only finalization/partial viewing needs full passports and exit tracks.
-            # Index old chunks once, inside the same transaction as the new checkpoint.
-            seen = set()
-            anonymous = 0
-            for row in chunk_rows:
-                if row["trade_keys_json"] is None:
-                    ref = (run_id, row["chunk_idx"])
-                    old = conn.execute(
-                        "SELECT trades_gz FROM flagpro_backtest_chunks WHERE run_id=? AND chunk_idx=?", ref
-                    ).fetchone()
-                    keys = _chunk_keys(json.loads(gzip.decompress(old["trades_gz"])))
-                    conn.execute(
-                        "UPDATE flagpro_backtest_chunks SET trade_keys_json=? WHERE run_id=? AND chunk_idx=?",
-                        (json.dumps(keys), *ref),
-                    )
+                chunks_done = len(chunk_rows)
+                completed_until_ms = max(
+                    int(run_row["completed_until_ms"] or 0),
+                    max((int(r["to_ms"]) for r in chunk_rows), default=c_to),
+                )
+                # Only finalization/partial viewing needs full passports and exit tracks.
+                # Index old chunks once, inside the same transaction as the new checkpoint.
+                seen = set()
+                anonymous = 0
+                contiguous = True
+                for pos, row in enumerate(chunk_rows):
+                    if int(row["chunk_idx"]) != pos:
+                        contiguous = False
+                    if row["trade_keys_json"] is None:
+                        ref = (run_id, row["chunk_idx"])
+                        old = conn.execute(
+                            "SELECT trades_gz FROM flagpro_backtest_chunks WHERE run_id=? AND chunk_idx=?", ref
+                        ).fetchone()
+                        keys = _chunk_keys(json.loads(gzip.decompress(old["trades_gz"])))
+                        conn.execute(
+                            "UPDATE flagpro_backtest_chunks SET trade_keys_json=? WHERE run_id=? AND chunk_idx=?",
+                            (json.dumps(keys), *ref),
+                        )
+                    else:
+                        keys = json.loads(row["trade_keys_json"])
+                    anonymous += keys.count("")
+                    seen.update(keys)
+                seen.discard("")
+                stitched_count = len(seen) + anonymous
+                if contiguous:
+                    _chunk_key_acc[run_id] = (chunks_done, seen, anonymous)
                 else:
-                    keys = json.loads(row["trade_keys_json"])
-                anonymous += keys.count("")
-                seen.update(keys)
-            seen.discard("")
-            stitched_count = len(seen) + anonymous
+                    _chunk_key_acc.pop(run_id, None)
 
             meta, old_carry = _split_carry_meta(json.loads(run_row["meta_json"]))
             if slim_patch:
@@ -572,7 +657,8 @@ def finalize_backtest_run(
                 stitched = stitch_chunk_trades(
                     [json.loads(gzip.decompress(r["trades_gz"]).decode("utf-8")) for r in chunk_rows]
                 )
-                final_blob = gzip.compress(json.dumps(stitched, separators=(",", ":")).encode("utf-8"), compresslevel=3)
+                _write_run_pages(conn, run_id, stitched, compresslevel=3)
+                final_blob = _EMPTY_ARRAY_GZ
                 trades_count = len(stitched)
                 chunks_done = len(chunk_rows)
                 max_chunk_to = max(int(r["to_ms"]) for r in chunk_rows)
@@ -637,6 +723,7 @@ def finalize_backtest_run(
             )
             conn.execute("DELETE FROM flagpro_backtest_chunks WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM flagpro_backtest_carry WHERE run_id = ?", (run_id,))
+            _chunk_key_acc.pop(run_id, None)
             conn.commit()
             return {
                 "finalized": True,
@@ -768,7 +855,140 @@ def _prune_node_carry_if_bloated(carry: Dict[str, Any], as_of_ms: int) -> tuple[
     return {**carry, "nodeCarry": updated_nc}, True
 
 
-def get_backtest_run(
+def ensure_backtest_run_pages(run_id: str) -> Optional[Dict[str, Any]]:
+    page_size = max(1, int(TRADES_PAGE_SIZE))
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            row = conn.execute(
+                "SELECT status, trades_count, trades_gz FROM flagpro_backtest_runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            status = str(row["status"] or "completed")
+            if status != "completed":
+                return {
+                    "run_id": run_id,
+                    "total_trades": int(row["trades_count"] or 0),
+                    "total_pages": 0,
+                    "page_size": page_size,
+                    "cached": False,
+                    "use_full_run": True,
+                }
+            agg = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(trades_count), 0) AS total FROM flagpro_backtest_pages WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            page_count = int(agg["cnt"] or 0)
+            if page_count > 0:
+                return {
+                    "run_id": run_id,
+                    "total_trades": int(agg["total"] or 0),
+                    "total_pages": page_count,
+                    "page_size": page_size,
+                    "cached": True,
+                    "use_full_run": False,
+                }
+            raw_blob = row["trades_gz"]
+            trades_count = int(row["trades_count"] or 0)
+            if trades_count == 0 or not raw_blob:
+                return {
+                    "run_id": run_id,
+                    "total_trades": 0,
+                    "total_pages": 0,
+                    "page_size": page_size,
+                    "cached": True,
+                    "use_full_run": False,
+                }
+        finally:
+            conn.close()
+
+    # Lazily index legacy single-blob completed runs outside `_db_lock` so other API calls stay responsive.
+    with _page_build_lock:
+        with _db_lock:
+            conn = _get_conn()
+            try:
+                agg = conn.execute(
+                    "SELECT COUNT(*) AS cnt, COALESCE(SUM(trades_count), 0) AS total FROM flagpro_backtest_pages WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
+                if int(agg["cnt"] or 0) > 0:
+                    return {
+                        "run_id": run_id,
+                        "total_trades": int(agg["total"] or 0),
+                        "total_pages": int(agg["cnt"] or 0),
+                        "page_size": page_size,
+                        "cached": True,
+                        "use_full_run": False,
+                    }
+            finally:
+                conn.close()
+
+        trades = json.loads(gzip.decompress(raw_blob).decode("utf-8"))
+        if not isinstance(trades, list) or not trades:
+            return {
+                "run_id": run_id,
+                "total_trades": 0,
+                "total_pages": 0,
+                "page_size": page_size,
+                "cached": True,
+                "use_full_run": False,
+            }
+        rows_to_insert = []
+        page_idx = 0
+        for offset in range(0, len(trades), page_size):
+            chunk = trades[offset : offset + page_size]
+            rows_to_insert.append(
+                (run_id, page_idx, len(chunk), _compress_json_bytes(chunk, compresslevel=1))
+            )
+            page_idx += 1
+
+        with _db_lock:
+            conn = _get_conn()
+            try:
+                exists = conn.execute(
+                    "SELECT status FROM flagpro_backtest_runs WHERE id = ?",
+                    (run_id,),
+                ).fetchone()
+                if exists is None:
+                    return None
+                conn.execute("DELETE FROM flagpro_backtest_pages WHERE run_id = ?", (run_id,))
+                conn.executemany(
+                    """
+                    INSERT INTO flagpro_backtest_pages (run_id, page_idx, trades_count, page_gz)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    rows_to_insert,
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        return {
+            "run_id": run_id,
+            "total_trades": len(trades),
+            "total_pages": page_idx,
+            "page_size": page_size,
+            "cached": False,
+            "use_full_run": False,
+        }
+
+
+def get_backtest_run_page_gz(run_id: str, page_idx: int) -> Optional[bytes]:
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            row = conn.execute(
+                "SELECT page_gz FROM flagpro_backtest_pages WHERE run_id = ? AND page_idx = ?",
+                (run_id, int(page_idx)),
+            ).fetchone()
+            return bytes(row["page_gz"]) if row is not None and row["page_gz"] is not None else None
+        finally:
+            conn.close()
+
+
+def get_backtest_run_raw(
     run_id: str,
     include_carry: bool = True,
     include_trades: bool = True,
@@ -782,6 +1002,19 @@ def get_backtest_run(
             ).fetchone()
             if row is None:
                 return None
+            page_rows = (
+                conn.execute(
+                    """
+                    SELECT page_gz
+                    FROM flagpro_backtest_pages
+                    WHERE run_id = ?
+                    ORDER BY page_idx ASC
+                    """,
+                    (run_id,),
+                ).fetchall()
+                if include_trades
+                else []
+            )
             chunk_rows = (
                 conn.execute(
                     """
@@ -792,7 +1025,7 @@ def get_backtest_run(
                     """,
                     (run_id,),
                 ).fetchall()
-                if include_trades
+                if include_trades and not page_rows
                 else []
             )
             carry = _load_carry(conn, run_id) if include_carry else {}
@@ -800,7 +1033,7 @@ def get_backtest_run(
                 as_of_ms = int(row["completed_until_ms"] or row["to_ms"] or 0)
                 carry, pruned_changed = _prune_node_carry_if_bloated(carry, as_of_ms)
                 if pruned_changed:
-                    blob = gzip.compress(json.dumps(carry).encode("utf-8"))
+                    blob = _compress_json_bytes(carry, compresslevel=1)
                     conn.execute(
                         "INSERT OR REPLACE INTO flagpro_backtest_carry (run_id, carry_gz) VALUES (?, ?)",
                         (run_id, blob),
@@ -813,22 +1046,52 @@ def get_backtest_run(
         d["meta"] = {**d["meta"], **carry}
     raw_blob = d.pop("trades_gz")
     if not include_trades:
-        d["trades"] = []
-    elif chunk_rows:
-        d["trades"] = stitch_chunk_trades(
+        return {"summary": d, "trades_json": b"[]"}
+    if page_rows:
+        return {"summary": d, "page_gz_list": [bytes(r["page_gz"]) for r in page_rows]}
+    if chunk_rows:
+        stitched = stitch_chunk_trades(
             [json.loads(gzip.decompress(r["trades_gz"]).decode("utf-8")) for r in chunk_rows]
         )
+        return {"summary": d, "trades_json": _encode_json_bytes(stitched)}
+    if raw_blob:
+        return {"summary": d, "trades_gz": bytes(raw_blob)}
+    return {"summary": d, "trades_json": b"[]"}
+
+
+def get_backtest_run(
+    run_id: str,
+    include_carry: bool = True,
+    include_trades: bool = True,
+) -> Optional[Dict[str, Any]]:
+    payload = get_backtest_run_raw(run_id, include_carry=include_carry, include_trades=include_trades)
+    if payload is None:
+        return None
+    d = payload["summary"]
+    if not include_trades:
+        d["trades"] = []
+    elif "page_gz_list" in payload:
+        merged: List[Dict[str, Any]] = []
+        for p_gz in payload["page_gz_list"]:
+            part = json.loads(gzip.decompress(p_gz).decode("utf-8"))
+            if isinstance(part, list):
+                merged.extend(part)
+        d["trades"] = merged
+    elif "trades_gz" in payload:
+        d["trades"] = json.loads(gzip.decompress(payload["trades_gz"]).decode("utf-8"))
     else:
-        d["trades"] = json.loads(gzip.decompress(raw_blob).decode("utf-8"))
+        d["trades"] = json.loads(payload["trades_json"].decode("utf-8"))
     return d
 
 
 def delete_backtest_run(run_id: str) -> bool:
     with _db_lock:
+        _chunk_key_acc.pop(run_id, None)
         conn = _get_conn()
         try:
             conn.execute("DELETE FROM flagpro_backtest_chunks WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM flagpro_backtest_carry WHERE run_id = ?", (run_id,))
+            conn.execute("DELETE FROM flagpro_backtest_pages WHERE run_id = ?", (run_id,))
             cur = conn.execute("DELETE FROM flagpro_backtest_runs WHERE id = ?", (run_id,))
             conn.commit()
             return cur.rowcount > 0
@@ -1311,3 +1574,79 @@ def change_pattern_lab_run(rid, action, payload):
                 raise ValueError()
             db.execute("UPDATE flagpro_pattern_lab_runs SET status=? WHERE id=?", (payload["status"], rid))
         return _lab_row(db, rid)
+
+
+WARMUP_CACHE_MAX_ENTRIES = 20
+
+
+def get_warmup_cache(cache_key: str) -> Optional[Dict[str, Any]]:
+    key = str(cache_key or "").strip()
+    if not key:
+        return None
+    init_flagpro_sqlite()
+    now_ms = int(time.time() * 1000)
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            row = conn.execute(
+                "SELECT cache_key, timelines_gz, node_count, created_at_ms FROM flagpro_backtest_warmup_cache WHERE cache_key = ?",
+                (key,),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                "UPDATE flagpro_backtest_warmup_cache SET last_used_ms = ? WHERE cache_key = ?",
+                (now_ms, key),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    timelines = json.loads(gzip.decompress(bytes(row["timelines_gz"])).decode("utf-8"))
+    return {
+        "cacheKey": str(row["cache_key"]),
+        "timelines": timelines,
+        "nodeCount": int(row["node_count"]),
+        "createdAtMs": int(row["created_at_ms"]),
+    }
+
+
+def save_warmup_cache(cache_key: str, timelines: List[Any]) -> Dict[str, Any]:
+    key = str(cache_key or "").strip()
+    if not key:
+        raise ValueError("cache_key is required")
+    if not isinstance(timelines, list):
+        raise ValueError("timelines must be a list")
+    init_flagpro_sqlite()
+    now_ms = int(time.time() * 1000)
+    raw = json.dumps(timelines, separators=(",", ":")).encode("utf-8")
+    compressed = gzip.compress(raw, compresslevel=6)
+    node_count = len(timelines)
+    with _db_lock:
+        conn = _get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO flagpro_backtest_warmup_cache (cache_key, timelines_gz, node_count, created_at_ms, last_used_ms)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    timelines_gz = excluded.timelines_gz,
+                    node_count = excluded.node_count,
+                    last_used_ms = excluded.last_used_ms
+                """,
+                (key, compressed, node_count, now_ms, now_ms),
+            )
+            conn.execute(
+                """
+                DELETE FROM flagpro_backtest_warmup_cache
+                WHERE cache_key NOT IN (
+                    SELECT cache_key FROM flagpro_backtest_warmup_cache
+                    ORDER BY last_used_ms DESC, created_at_ms DESC, rowid DESC
+                    LIMIT ?
+                )
+                """,
+                (WARMUP_CACHE_MAX_ENTRIES,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {"ok": True, "cacheKey": key, "nodeCount": node_count}

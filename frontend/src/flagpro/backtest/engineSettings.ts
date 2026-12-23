@@ -1,10 +1,13 @@
 export interface BacktestEngineSettings {
-  workerMode: 'auto' | 'manual';
+  workerMode: 'auto' | 'smart_auto' | 'manual';
   manualWorkers: number;
   chunkDays: number;
   interChunkCooldownMs: number;
   warnBeforeUnload: boolean;
   autoOpenOnComplete: boolean;
+  calibratedWorkers?: number;
+  calibratedBarsPerSec?: number;
+  calibratedAtMs?: number;
 }
 
 const STORAGE_KEY = 'flagpro_backtest_engine_settings_v1';
@@ -51,12 +54,13 @@ export function detectCpuAdvisor(coresOverride?: number): CpuAdvisorInfo {
   } else if (detectedCores <= 8) {
     recommendedWorkers = Math.max(2, detectedCores - 2);
   } else {
-    recommendedWorkers = Math.min(16, Math.max(6, detectedCores - 4));
+    // Benchmarked sweet spot on 16-24 thread CPUs: >10 V8 isolates saturate RAM bandwidth & GC
+    recommendedWorkers = Math.min(10, Math.max(6, Math.floor(detectedCores * 0.5)));
   }
 
   const reasonFa =
-    detectedCores > 20
-      ? `از ${detectedCores} هسته شناسایی‌شده، حداکثر ۱۶ کارگر هم‌زمان برای حداکثر سرعت و پایداری رم پیشنهاد می‌شود.`
+    detectedCores > 8
+      ? `از ${detectedCores} هسته شناسایی‌شده، ${recommendedWorkers} کارگر هم‌زمان (سقف بهینهٔ ۱۰) برای بیشترین سرعت و جلوگیری از اشباع رم و GC پیشنهاد می‌شود.`
       : `بر اساس ${detectedCores} هستهٔ پردازنده، ${recommendedWorkers} کارگر هم‌زمان تعادل سرعت و مصرف رم را حفظ می‌کند.`;
 
   return {
@@ -67,7 +71,7 @@ export function detectCpuAdvisor(coresOverride?: number): CpuAdvisorInfo {
   };
 }
 
-/** Resolves effective worker count from Auto/Manual settings, clamped to device CPU cores. */
+/** Resolves effective worker count from Auto/Smart Auto/Manual settings, clamped to device CPU cores. */
 export function resolveEffectiveWorkers(
   settings: BacktestEngineSettings,
   coresOverride?: number,
@@ -81,7 +85,38 @@ export function resolveEffectiveWorkers(
       advisor.recommendedWorkers,
     );
   }
+  if (
+    settings.workerMode === 'smart_auto' &&
+    typeof settings.calibratedWorkers === 'number' &&
+    settings.calibratedWorkers > 0
+  ) {
+    return clampInt(
+      settings.calibratedWorkers,
+      1,
+      advisor.maxAllowedWorkers,
+      advisor.recommendedWorkers,
+    );
+  }
   return advisor.recommendedWorkers;
+}
+
+/**
+ * Recommends a safe chunk size and zero cooldown (idle workers are reused) based on runtime.
+ * Browser caps stay below `estimateChunkLoad(...).riskLevel === 'heavy'`.
+ */
+export function recommendSmartChunkConfig(params: {
+  stepSec: 60 | 300;
+  workers: number;
+  runtime: 'browser' | 'node';
+}): { chunkDays: number; interChunkCooldownMs: number } {
+  const workers = Math.max(1, Math.round(params.workers || 1));
+  if (params.stepSec === 300) {
+    return { chunkDays: 60, interChunkCooldownMs: 0 };
+  }
+  if (params.runtime === 'node') {
+    return { chunkDays: workers <= 12 ? 42 : 30, interChunkCooldownMs: 0 };
+  }
+  return { chunkDays: workers <= 10 ? 28 : 21, interChunkCooldownMs: 0 };
 }
 
 export interface ChunkLoadEstimate {
@@ -130,8 +165,14 @@ export function estimateChunkLoad(p: {
 export function normalizeEngineSettings(raw: Partial<BacktestEngineSettings> | null | undefined): BacktestEngineSettings {
   const src = raw && typeof raw === 'object' ? raw : {};
   const maxCores = detectCpuAdvisor().maxAllowedWorkers;
-  return {
-    workerMode: src.workerMode === 'manual' ? 'manual' : 'auto',
+  const workerMode: BacktestEngineSettings['workerMode'] =
+    src.workerMode === 'manual'
+      ? 'manual'
+      : src.workerMode === 'smart_auto'
+      ? 'smart_auto'
+      : 'auto';
+  const out: BacktestEngineSettings = {
+    workerMode,
     manualWorkers: clampInt(
       src.manualWorkers,
       1,
@@ -154,6 +195,16 @@ export function normalizeEngineSettings(raw: Partial<BacktestEngineSettings> | n
         ? src.autoOpenOnComplete
         : DEFAULT_ENGINE_SETTINGS.autoOpenOnComplete,
   };
+  if (typeof src.calibratedWorkers === 'number' && Number.isFinite(src.calibratedWorkers) && src.calibratedWorkers >= 1) {
+    out.calibratedWorkers = clampInt(src.calibratedWorkers, 1, Math.max(1, maxCores), 1);
+  }
+  if (typeof src.calibratedBarsPerSec === 'number' && Number.isFinite(src.calibratedBarsPerSec) && src.calibratedBarsPerSec >= 0) {
+    out.calibratedBarsPerSec = Math.round(src.calibratedBarsPerSec);
+  }
+  if (typeof src.calibratedAtMs === 'number' && Number.isFinite(src.calibratedAtMs) && src.calibratedAtMs > 0) {
+    out.calibratedAtMs = Math.round(src.calibratedAtMs);
+  }
+  return out;
 }
 
 export function loadEngineSettings(): BacktestEngineSettings {

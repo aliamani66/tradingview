@@ -14,6 +14,7 @@ import {
   computeWeeklyStats,
   EvaluatedMoneyTrade,
   PeriodBreakdownRow,
+  WeeklyStats,
 } from './analyticsEngine';
 import { EXIT_MODEL_SHORT_LABELS } from './nodeTypeTable';
 import { formatWholeDollar } from './dashboardFormat';
@@ -44,6 +45,12 @@ export interface DashboardMonitoringTabsProps {
   onFocusTrade: (item: EvaluatedMoneyTrade) => void;
   onInspectTrade: (item: EvaluatedMoneyTrade, mode?: 'replay' | 'normal') => void;
   onShowAllJournalTrades?: (items: EvaluatedMoneyTrade[]) => void;
+  weeklyStatsOverride?: WeeklyStats | null;
+  journalTotalsOverride?: { count: number; sumR: number; netMoney: number } | null;
+  journalPage?: number;
+  journalTotalPages?: number;
+  journalPageSize?: number;
+  onJournalPageChange?: (nextPage: number) => void;
 }
 
 export function resolveTradeDisplayTitle(setup: SimulatedTradeSetup): string {
@@ -88,8 +95,15 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
   onFocusTrade,
   onInspectTrade,
   onShowAllJournalTrades,
+  weeklyStatsOverride,
+  journalTotalsOverride,
+  journalPage,
+  journalTotalPages,
+  journalPageSize = 100,
+  onJournalPageChange,
 }) => {
   const weeklyStats = useMemo(() => {
+    if (weeklyStatsOverride) return weeklyStatsOverride;
     const trades = weeklyTrades ?? [];
     let from = minTimeMs;
     let to = maxTimeMs;
@@ -104,7 +118,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
       to = hi;
     }
     return computeWeeklyStats(trades, from, to);
-  }, [weeklyTrades, minTimeMs, maxTimeMs]);
+  }, [weeklyStatsOverride, weeklyTrades, minTimeMs, maxTimeMs]);
 
   const bestWeekMoney = useMemo(() => {
     if (byWeek.length === 0) return 0;
@@ -112,6 +126,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
   }, [byWeek]);
 
   const journalTotals = useMemo(() => {
+    if (journalTotalsOverride) return journalTotalsOverride;
     let sumR = 0;
     let netMoney = 0;
     for (const row of filteredJournal) {
@@ -123,7 +138,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
       sumR: Number(sumR.toFixed(2)),
       netMoney: Number(netMoney.toFixed(2)),
     };
-  }, [filteredJournal]);
+  }, [journalTotalsOverride, filteredJournal]);
 
   if (activeTab === 'weekly') {
     return (
@@ -242,20 +257,20 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[14.5px] font-bold fp-accent flex items-center gap-2">
           <FileText className="w-4 h-4 shrink-0" />
-          <span>ژورنال جامع معاملات (<span className="fp-num">{filteredJournal.length}</span> ردیف)</span>
+          <span>ژورنال جامع معاملات (<span className="fp-num">{journalTotals.count}</span> ردیف)</span>
         </h2>
 
         <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
           {onShowAllJournalTrades && (
             <button
               type="button"
-              disabled={filteredJournal.length === 0}
+              disabled={journalTotals.count === 0}
               onClick={() => onShowAllJournalTrades(filteredJournal)}
               title="انتقال به تب چارت و نمایش هم‌زمان همه معاملات فیلترشدهٔ ژورنال در حالت عادی (بدون ریپلی)"
               className="fp-btn-profit px-2.5 py-1 rounded inline-flex items-center gap-1.5 font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Layers className="w-3.5 h-3.5 shrink-0" />
-              <span>نمایش همه روی چارت (<span className="fp-num">{filteredJournal.length}</span>)</span>
+              <span>نمایش همه روی چارت (<span className="fp-num">{journalTotals.count}</span>)</span>
             </button>
           )}
           <input
@@ -344,7 +359,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
             </tr>
           </thead>
           <tbody>
-            {sortByKey(filteredJournal, journalSort, (row, k) => {
+            {(journalTotalsOverride ? filteredJournal : sortByKey(filteredJournal, journalSort, (row, k) => {
               switch (k) {
                 case 'entryTimeMs': return row.setup.entryTimeMs;
                 case 'tfTag': return row.setup.tfTag;
@@ -357,7 +372,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
                 case 'netMoney': return row.netMoney;
                 default: return null;
               }
-            }).map((row, idx) => {
+            })).map((row, idx) => {
               const rawTp = row.rawHitTP ?? row.hitTP;
               const slModeMfe = row.appliedSlMode
                 ? row.setup.slModes?.[row.appliedSlMode]?.mfeR
@@ -368,7 +383,7 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
               return (
               <tr key={row.setup.id}>
                 <td dir="ltr" className="text-center fp-num fp-muted">
-                  {idx + 1}
+                  {(journalPage ?? 0) * journalPageSize + idx + 1}
                 </td>
                 <td dir="ltr" className="text-center fp-num fp-text-secondary">
                   {new Date(row.setup.entryTimeMs).toISOString().replace('T', ' ').slice(0, 16)}
@@ -567,6 +582,34 @@ export const DashboardMonitoringTabs: React.FC<DashboardMonitoringTabsProps> = (
           </tfoot>
         </table>
       </div>
+      {onJournalPageChange && (journalTotalPages ?? 0) > 1 && (
+        <div className="flex items-center justify-between gap-2 pt-1 text-[11.5px]">
+          <span className="fp-text-secondary">
+            صفحه <span className="fp-num font-bold fp-text">{(journalPage ?? 0) + 1}</span> از{' '}
+            <span className="fp-num font-bold fp-text">{journalTotalPages}</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={(journalPage ?? 0) <= 0}
+              onClick={() => onJournalPageChange(Math.max(0, (journalPage ?? 0) - 1))}
+              className="fp-btn-secondary px-2.5 py-1 rounded font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              صفحه قبل
+            </button>
+            <button
+              type="button"
+              disabled={(journalPage ?? 0) + 1 >= (journalTotalPages ?? 1)}
+              onClick={() =>
+                onJournalPageChange(Math.min((journalTotalPages ?? 1) - 1, (journalPage ?? 0) + 1))
+              }
+              className="fp-btn-secondary px-2.5 py-1 rounded font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              صفحه بعد
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

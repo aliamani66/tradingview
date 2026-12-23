@@ -31,7 +31,8 @@ Manual-trading backtest world (Python, independent): `backend/backtest_service.p
 | `frontend/src/flagpro/dashboard/DashboardMonitoringTabs.tsx` | show, use | `DashboardMonitoringTabs`, `effectiveR` | Journal column Result in R with sorting and win / loss colour. |
 | `frontend/src/flagpro/dashboard/dataSource.ts` | carry, compute | `normalizeStoredTrade`, `runToSnapshot`, `scaleOutAvgR` | Loads scaleOutAvgR from stored runs; snapshot stats come from `summarizeTradeStats`. |
 | `frontend/src/flagpro/dashboard/EquityCurveCanvas.tsx` | show | `EquityCurveCanvas`, `hoveredPoint` | Tooltip prints the R of the hovered equity point. |
-| `frontend/src/flagpro/dashboard/FlagProDashboardApp.tsx` | use | `FlagProDashboardApp`, `filteredJournal`, `journalOutcomeFilter` | Journal WIN / LOSS filter uses the sign of effectiveR. |
+| `frontend/src/flagpro/dashboard/journalExportUtils.ts` | use | `filterJournalRows`, `journalSortValue`, `effectiveR` | Shared journal WIN/LOSS filter and sort key using effective/resolved R. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | compute | `computeRunJournal`, `sumR`, `effectiveR` | Sums `sumR` across all filtered journal rows on the server. |
 | `frontend/src/flagpro/dashboard/mouthDpTable.ts` | use | `addTrade`, `classifyOutcome` | Classifies each trade with classifyOutcome (netMoney and effectiveR) for the bucket tables. |
 | `frontend/src/flagpro/dashboard/nodeTypeTable.ts` | compute, use | `buildNodeTypeTable`, `buildTimeframeSummary`, `exitSumR`, `avgR` | avgR = sumR / closed trades; exitSumR sums effectiveR of every exit model to find the best exit model per node type. |
 | `frontend/src/flagpro/dashboard/NodeTypeTableView.tsx` | show, use | `NodeTypeTableView`, `formatAvgR`, `avgR` | Shows and sorts the Average R column and the timeframe sumR. |

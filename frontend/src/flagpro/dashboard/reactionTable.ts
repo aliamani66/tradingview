@@ -1,3 +1,4 @@
+import { isLsOnlyRoles } from '../engine/nodeIdentity';
 import { SimulatedTradeSetup, StopLossMode } from '../types';
 
 /** Buckets with fewer samples than this get a marker, never removed (owner decision). */
@@ -175,6 +176,7 @@ export function buildReactionTable(
   let minTimeMs = Infinity;
   let maxTimeMs = -Infinity;
   for (const t of trades) {
+    if (t.identity && isLsOnlyRoles(t.identity.roles)) continue;
     const oc = t.slModes?.[slMode];
     if (!oc || !oc.isClosed) continue; // open trades never enter the denominator
     const time = Number.isFinite(t.entryTimeMs) ? t.entryTimeMs : t.exitTimeMs;

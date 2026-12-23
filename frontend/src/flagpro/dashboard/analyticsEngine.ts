@@ -172,7 +172,7 @@ class MinCloseEventHeap {
   }
 }
 
-const r2 = (v: number): number =>
+export const r2 = (v: number): number =>
   Math.round((v + (v >= 0 ? 1e-12 : -1e-12)) * 100) / 100;
 const r1 = (v: number): number =>
   Math.round((v + (v >= 0 ? 1e-12 : -1e-12)) * 10) / 10;
@@ -392,6 +392,39 @@ function setupExecutionKey(s: SimulatedTradeSetup): string {
   return s.id || `${s.tf}|${s.isBuy ? 1 : 0}|${s.entryTimeMs}|${s.entryPrice}`;
 }
 
+export function portfolioStartingBalance(cfg: DashboardMoneyConfig) {
+  return Math.max(10, cfg.startingBalance || DEFAULT_STARTING_BALANCE);
+}
+
+export function closedTradeMetrics(startBal: number, balance: number, wins: number, losses: number,
+  grossProfit: number, grossLoss: number) {
+  const closedCount = wins + losses;
+  const winRate =
+    closedCount > 0 ? Number(((wins / closedCount) * 100).toFixed(1)) : 0;
+  const netProfit = Number((balance - startBal).toFixed(2));
+  const netProfitPct = Number(((netProfit / startBal) * 100).toFixed(1));
+  const profitFactor =
+    grossLoss > 0
+      ? Number((grossProfit / grossLoss).toFixed(2))
+      : grossProfit > 0
+      ? 99.9
+      : 0;
+  return { winRate, netProfit, netProfitPct, profitFactor };
+}
+
+export function positiveMonthsPct(profitableMonths: number, activeMonths: number) {
+  return activeMonths > 0 ? Number(((profitableMonths / activeMonths) * 100).toFixed(1)) : null;
+}
+
+type OutcomeSink = (index: number, netMoney: number, outcome: ReturnType<typeof classifyOutcome>) => void;
+
+// Supply only closed trades in source order. The same execution path handles stops,
+// sizing, partial fills, swaps and commission, without allocating a curve or trade records.
+export function scanPortfolioOutcomes(pool: SimulatedTradeSetup[], cfg: DashboardMoneyConfig, sink: OutcomeSink) {
+  simulatePortfolio(pool, {...cfg, zoneFilter: null, usePerRuleModels: false},
+    {alreadySorted:true, kpisOnly:true}, sink);
+}
+
 export function computePortfolioSimulation(
   rawSetups: SimulatedTradeSetup[],
   cfg: DashboardMoneyConfig,
@@ -409,6 +442,15 @@ export function computePortfolioSimulation(
   rawMaxEquityDdMoney?: number;
   rawMaxEquityDdPct?: number;
 } {
+  return simulatePortfolio(rawSetups, cfg, opts);
+}
+
+function simulatePortfolio(
+  rawSetups: SimulatedTradeSetup[],
+  cfg: DashboardMoneyConfig,
+  opts?: Parameters<typeof computePortfolioSimulation>[2],
+  sink?: OutcomeSink,
+): ReturnType<typeof computePortfolioSimulation> {
   const lock=cfg.zoneFilter;
   const policy=lock?.rules?.find(r=>r.patternRisk)?.patternRisk;
   if (lock && policy && lock.rules) {
@@ -467,7 +509,7 @@ export function computePortfolioSimulation(
     sorted = filtered;
     specsByIdx = specs;
   }
-  const startBal = Math.max(10, cfg.startingBalance || DEFAULT_STARTING_BALANCE);
+  const startBal = portfolioStartingBalance(cfg);
   const lot = Math.max(DEFAULT_VOLUME_STEP, cfg.lotSize || DEFAULT_LOT_SIZE);
   const isRiskSizing = cfg.sizingMode === 'fixed_risk_usd';
   const targetRiskUsd = Math.max(1, cfg.riskPerTradeUsd ?? DEFAULT_RISK_PER_TRADE_USD);
@@ -608,8 +650,10 @@ export function computePortfolioSimulation(
       continue;
     }
 
-    flushClosedBefore(s.entryTimeMs);
-    liveOpen++;
+    if (!sink) {
+      flushClosedBefore(s.entryTimeMs);
+      liveOpen++;
+    }
     const effectiveSlPrice = modeRes ? modeRes.slPrice : s.slPrice;
     const resolved = resolveEffectiveRForExitModel(s, activeExitModel, resolvedMode);
 
@@ -658,6 +702,10 @@ export function computePortfolioSimulation(
           swapPerLotPerNight * tradeLot
         : 0;
     const netMoney = isTradeClosed ? r2(grossMoney - tradeComm - tradeSwap) : 0;
+    if (sink) {
+      if (isTradeClosed) sink(i, netMoney, classifyOutcome(netMoney, effR));
+      continue;
+    }
     const curMaeMoney = Math.max(0, r2(resolved.maeR * riskMoney));
 
     openMaeSum += curMaeMoney;
@@ -802,17 +850,8 @@ export function computePortfolioSimulation(
   maxEquityDdPct = r1(maxEquityDdPct);
 
   const totalTrades = sorted.length;
-  const closedCount = wins + losses;
-  const winRate =
-    closedCount > 0 ? Number(((wins / closedCount) * 100).toFixed(1)) : 0;
-  const netProfit = Number((balance - startBal).toFixed(2));
-  const netProfitPct = Number(((netProfit / startBal) * 100).toFixed(1));
-  const profitFactor =
-    grossLoss > 0
-      ? Number((grossProfit / grossLoss).toFixed(2))
-      : grossProfit > 0
-      ? 99.9
-      : 0;
+  const { winRate, netProfit, netProfitPct, profitFactor } =
+    closedTradeMetrics(startBal, balance, wins, losses, grossProfit, grossLoss);
 
   return {
     kpis: {
@@ -1320,10 +1359,7 @@ export function computeStagnationStats(
     activeMonths,
     profitableMonths,
     totalMonths: monthlyCells.length,
-    profitableMonthsPct:
-      activeMonths > 0
-        ? Number(((profitableMonths / activeMonths) * 100).toFixed(1))
-        : null,
+    profitableMonthsPct: positiveMonthsPct(profitableMonths, activeMonths),
     monthlyCells,
   };
 }

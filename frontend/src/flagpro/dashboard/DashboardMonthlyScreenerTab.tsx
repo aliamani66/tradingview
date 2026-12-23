@@ -15,6 +15,7 @@ import {
   runMonthlyScreenerWorkerTask,
   ValidationTaskCancelledError,
 } from './validationWorkerClient';
+import { runAnalyticsApi, type RunOverviewParams } from './runAnalyticsApi';
 import { ExitStrategyModel, SimulatedTradeSetup, StopLossMode, ZoneFilterRule } from '../types';
 import { upsertRuleSortedBySpecificity } from '../engine/subChainMotifEngine';
 import { SL_MODE_SHORT_LABELS_FA } from '../ui/zoneLockSummary';
@@ -69,6 +70,8 @@ export interface DashboardMonthlyScreenerTabProps {
     exitModel?: ExitStrategyModel
   ) => void;
   onExposure?: () => void;
+  remoteRunId?: string | null;
+  remoteCommonParams?: RunOverviewParams | null;
 }
 
 type ReportViewFilter = 'all' | MonthlyScreenerTrack;
@@ -176,19 +179,54 @@ function MonthlyStrip({ cells }: { cells: MonthlyCell[] }) {
   if (cells.length === 0) return <span className="text-[11px] fp-text-muted">—</span>;
   const visible = cells.length > 24 ? cells.slice(cells.length - 24) : cells;
   return (
-    <div className="flex flex-wrap gap-0.5 max-w-[200px]" aria-label="نوار ماه‌به‌ماه">
+    <div className="flex flex-wrap gap-1 max-w-[260px]" aria-label="نوار ماه‌به‌ماه">
       {visible.map((c) => {
-        const cls =
-          c.state === 'profit'
-            ? 'bg-emerald-500'
-            : c.state === 'loss_or_flat'
-            ? 'bg-rose-500'
-            : 'bg-slate-600/50';
+        let intensity = 'empty';
+        let cls = 'bg-slate-700/35 text-slate-400 border border-slate-600/40';
+        if (c.state === 'profit') {
+          if (c.trades >= 6) {
+            intensity = 'profit-high';
+            cls = 'bg-emerald-500 text-slate-950 border border-emerald-200 font-extrabold shadow-sm';
+          } else if (c.trades >= 3) {
+            intensity = 'profit-mid';
+            cls = 'bg-emerald-500/55 text-white border border-emerald-300/70 font-bold';
+          } else {
+            intensity = 'profit-low';
+            cls = 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 font-semibold';
+          }
+        } else if (c.state === 'loss_or_flat') {
+          if (c.trades >= 6) {
+            intensity = 'loss-high';
+            cls = 'bg-rose-500 text-white border border-rose-200 font-extrabold shadow-sm';
+          } else if (c.trades >= 3) {
+            intensity = 'loss-mid';
+            cls = 'bg-rose-500/55 text-white border border-rose-300/70 font-bold';
+          } else {
+            intensity = 'loss-low';
+            cls = 'bg-rose-500/20 text-rose-200 border border-rose-400/35 font-semibold';
+          }
+        }
+        const netText = c.trades === 0 ? 'بدون معامله' : formatWholeDollar(c.netMoney, { signed: true });
         const title =
           c.trades === 0
             ? `${c.monthKey}: بدون معامله`
-            : `${c.monthKey}: ${formatWholeDollar(c.netMoney, { signed: true })} (${c.trades} معامله)`;
-        return <span key={c.monthKey} title={title} className={`inline-block w-2.5 h-2.5 rounded-[2px] ${cls}`} />;
+            : `${c.monthKey}: ${netText} (${c.trades} معامله)`;
+        return (
+          <span
+            key={c.monthKey}
+            data-testid="ms-month-cell"
+            data-month={c.monthKey}
+            data-intensity={intensity}
+            title={title}
+            className={`min-w-[20px] h-[20px] px-1 rounded text-[10px] leading-none inline-flex items-center justify-center relative group select-none ${cls}`}
+          >
+            {c.trades === 0 ? '·' : c.trades}
+            <span className="pointer-events-none hidden group-hover:flex flex-col items-center z-30 absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 whitespace-nowrap rounded-md bg-[#0f131d] border border-[#363c4e] px-2 py-1 text-[10.5px] text-white shadow-xl">
+              <span className="font-semibold">{c.monthKey}</span>
+              <span>{c.trades === 0 ? 'بدون معامله' : `${c.trades} معامله · ${netText}`}</span>
+            </span>
+          </span>
+        );
       })}
     </div>
   );
@@ -335,7 +373,10 @@ function ScreenerReportTableCard({
                   className="py-2 px-2 cursor-pointer"
                   onClick={() => toggleSort('profitableMonthsPct')}
                 >
-                  ماه‌های مثبت{arrow('profitableMonthsPct')}
+                  <div>ماه‌های مثبت{arrow('profitableMonthsPct')}</div>
+                  <div className="text-[9.5px] font-normal fp-text-muted whitespace-nowrap">
+                    شدت رنگ: ۱-۲ کم‌رنگ · ۳-۵ متوسط · ۶+ پررنگ
+                  </div>
                 </th>
                 <th className="py-2 px-2">پیش‌نمایش</th>
               </tr>
@@ -462,6 +503,8 @@ export function DashboardMonthlyScreenerTab({
   onAddRulesToBasket,
   onPreviewTradesOnChart,
   onExposure,
+  remoteRunId = null,
+  remoteCommonParams = null,
 }: DashboardMonthlyScreenerTabProps) {
   const effectiveStorage: StorageLike | null = useMemo(() => {
     if (storage !== undefined) return storage;
@@ -520,7 +563,10 @@ export function DashboardMonthlyScreenerTab({
     };
   }, []);
 
-  const [config, setConfig] = useState<MonthlyScreenerConfig>(() => cachedResult?.config ?? autoConfig);
+  const [config, setConfig] = useState<MonthlyScreenerConfig>(() => ({
+    ...autoConfig,
+    ...cachedResult?.config,
+  }));
   const [hasUserEditedConfig, setHasUserEditedConfig] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [isUnlocking, setIsUnlocking] = useState(false);
@@ -556,6 +602,7 @@ export function DashboardMonthlyScreenerTab({
     setConfig((prev) =>
       prev.minProfitableMonthsPct === autoConfig.minProfitableMonthsPct &&
       prev.minActiveMonths === autoConfig.minActiveMonths &&
+      (prev.minTradesPerMonth ?? 1) === (autoConfig.minTradesPerMonth ?? 1) &&
       prev.minTrainTrades === autoConfig.minTrainTrades &&
       prev.grouping === autoConfig.grouping &&
       prev.includeChains === autoConfig.includeChains &&
@@ -649,25 +696,50 @@ export function DashboardMonthlyScreenerTab({
       },
     });
     try {
-      const nextRes = await runMonthlyScreenerWorkerTask(
-        {
-          devPool: split.devPool,
-          minTimeMs: effectiveMinMs,
-          cutoffMs: split.cutoffMs,
-          config,
-          moneyCfg,
-        },
-        {
-          onProgress: (pct, detailFa) => {
-            if (mountedRef.current) {
-              busy.updateBusy(busyId, { pct, detailFa });
-            }
-          },
-          registerCancel: (cancelFn) => {
-            cancelScanRef.current = cancelFn;
-          },
-        }
-      );
+      const nextRes =
+        remoteRunId && remoteCommonParams
+          ? (
+              await runAnalyticsApi.runAndPollResearchJob<{
+                kind: 'monthly_screener';
+                result: MonthlyScreenerResult;
+              }>(
+                remoteRunId,
+                {
+                  kind: 'monthly_screener',
+                  commonParams: { ...remoteCommonParams, moneyCfg, excludeH4Plus },
+                  monthlyScreener: { config, vaultMonths },
+                },
+                {
+                  onProgress: (pct, detailFa) => {
+                    if (mountedRef.current) {
+                      busy.updateBusy(busyId, { pct, detailFa });
+                    }
+                  },
+                  registerCancel: (cancelFn) => {
+                    cancelScanRef.current = cancelFn;
+                  },
+                }
+              )
+            ).result
+          : await runMonthlyScreenerWorkerTask(
+              {
+                devPool: split.devPool,
+                minTimeMs: effectiveMinMs,
+                cutoffMs: split.cutoffMs,
+                config,
+                moneyCfg,
+              },
+              {
+                onProgress: (pct, detailFa) => {
+                  if (mountedRef.current) {
+                    busy.updateBusy(busyId, { pct, detailFa });
+                  }
+                },
+                registerCancel: (cancelFn) => {
+                  cancelScanRef.current = cancelFn;
+                },
+              }
+            );
       if (!mountedRef.current) return;
       setResultSafe(nextRes);
       setSelectedIdsSafe([]);
@@ -675,7 +747,10 @@ export function DashboardMonthlyScreenerTab({
         setModifiedAfterRevealSafe(true);
       }
     } catch (err) {
-      if (!(err instanceof ValidationTaskCancelledError) && mountedRef.current) {
+      const cancelled =
+        err instanceof ValidationTaskCancelledError ||
+        (err instanceof Error && err.message === 'JOB_CANCELLED');
+      if (!cancelled && mountedRef.current) {
         setScanError(err instanceof Error ? err.message : 'خطای نامشخص در اسکن ماه‌به‌ماه');
       }
     } finally {
@@ -735,15 +810,22 @@ export function DashboardMonthlyScreenerTab({
       setExposureBump((n) => n + 1);
       onExposure?.();
 
-      const report = evaluateMonthlyScreenerVault({
-        selectedRows,
-        vaultPool: split.vaultPool,
-        cutoffMs: split.cutoffMs,
-        maxTimeMs: effectiveMaxMs || split.cutoffMs,
-        moneyCfg,
-        devTradesCount: split.devPool.length,
-        purgedBoundaryCount: split.purgedBoundaryCount,
-      });
+      const report =
+        remoteRunId && remoteCommonParams
+          ? await runAnalyticsApi.evaluateMonthlyScreenerVaultRemote(remoteRunId, {
+              commonParams: { ...remoteCommonParams, moneyCfg, excludeH4Plus },
+              selectedRows,
+              vaultMonths,
+            })
+          : evaluateMonthlyScreenerVault({
+              selectedRows,
+              vaultPool: split.vaultPool,
+              cutoffMs: split.cutoffMs,
+              maxTimeMs: effectiveMaxMs || split.cutoffMs,
+              moneyCfg,
+              devTradesCount: split.devPool.length,
+              purgedBoundaryCount: split.purgedBoundaryCount,
+            });
       if (!mountedRef.current) return;
       setVaultReportSafe(report);
       setVaultRevealedSafe(true);
@@ -932,6 +1014,22 @@ export function DashboardMonthlyScreenerTab({
                   updateConfig((c) => ({
                     ...c,
                     minActiveMonths: Math.max(1, Number(e.target.value) || 1),
+                  }))
+                }
+                className="w-14 px-1.5 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-white"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <span className="fp-text-muted">حداقل معامله در ماه</span>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={config.minTradesPerMonth ?? 1}
+                onChange={(e) =>
+                  updateConfig((c) => ({
+                    ...c,
+                    minTradesPerMonth: Math.max(1, Number(e.target.value) || 1),
                   }))
                 }
                 className="w-14 px-1.5 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-white"
@@ -1257,7 +1355,7 @@ export function DashboardMonthlyScreenerTab({
                       : 'bg-slate-600/20 text-slate-300 border border-slate-500/30'
                   }`}
                 >
-                  {b.ym}: {b.dollarsText}
+                  {b.ym}: {b.dollarsText} ({b.count})
                 </span>
               ))}
             </div>
@@ -1293,7 +1391,14 @@ export function DashboardMonthlyScreenerTab({
                         <td className="py-1.5 px-2">
                           {Number.isFinite(pr.profitFactor) ? pr.profitFactor.toFixed(2) : '∞'}
                         </td>
-                        <td className="py-1.5 px-2 whitespace-nowrap">{pr.monthlyText}</td>
+                        <td className="py-1.5 px-2">
+                          <div className="whitespace-nowrap">{pr.monthlyText}</div>
+                          {pr.monthlyCells && pr.monthlyCells.length > 0 && (
+                            <div className="mt-1">
+                              <MonthlyStrip cells={pr.monthlyCells} />
+                            </div>
+                          )}
+                        </td>
                         <td
                           className={`py-1.5 px-2 font-bold whitespace-nowrap ${
                             pr.netMoney >= 0 ? 'fp-profit' : 'fp-loss'

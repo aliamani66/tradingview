@@ -7,7 +7,8 @@ import { Candle, LiveTick, ReplayState, SymbolInfo, Timeframe } from '../../type
 import { backtestApi } from '../backtest/backtestApi';
 import { EXIT_MODEL_SHORT_LABELS } from '../dashboard/nodeTypeTable';
 import { loadMtfCandleBundle } from '../engine/mtfDataManager';
-import { emptyFlagProSnapshot, runFlagProPipeline } from '../engine/pipeline';
+import { emptyFlagProSnapshot } from '../engine/pipeline';
+import { ChartWorkerClient } from './chartWorkerClient';
 import {
   applyTradeLedger,
   createTradeLedger,
@@ -21,7 +22,7 @@ import {
   sendChartPong,
   subscribeFlagProSync,
 } from '../sync/flagProSyncBus';
-import { FlagBoxItem, SimulatedTradeSetup } from '../types';
+import { FlagBoxItem, FlagProSettings, SimulatedTradeSetup } from '../types';
 import { SL_MODE_SHORT_LABELS_FA } from '../ui/zoneLockSummary';
 import {
   ensureFlagProIndicatorRegistered,
@@ -51,6 +52,21 @@ type ClearFocusCallback = (() => void) & { __paneId?: string };
 
 const TICK_THROTTLE_MS = 950;
 
+// Only fields read directly by the renderer. A ledger-neutral setting can still affect detection.
+const canvasOnly = new Set<keyof FlagProSettings>([
+  'boxFillOpacity', 'showMiddleLine', 'showBoxLabels', 'showStructureLabels',
+  'showTradeShading', 'autoDrawTrades', 'zigZagBullColor', 'zigZagBearColor',
+  'showIndepPivotMarkers', 'showIndepPivotLabels', 'indepMarkerStyle',
+  'indepMarkerColorMode', 'showRtpLines', 'showEngulfLabels',
+]);
+
+function needsRecompute(a: FlagProSettings, b: FlagProSettings) {
+  for (const key of Object.keys({...a, ...b}) as (keyof FlagProSettings)[]) {
+    if (a[key] !== b[key] && !canvasOnly.has(key)) return true;
+  }
+  return false;
+}
+
 export function useFlagProChartMount(params: UseFlagProChartMountParams) {
   const {
     paneId,
@@ -71,6 +87,10 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
 
   const renderNonceRef = useRef<number>(1);
   const tradeLedgerRef = useRef<TradeLedger>(createTradeLedger());
+  const clientRef = useRef<ChartWorkerClient | null>(null);
+  const scopeRef = useRef('');
+  const replayCursorRef = useRef(0);
+  const replayTail = useRef(Promise.resolve());
   const mountedOnChartInstanceRef = useRef<Chart | null>(null);
 
   // Latest inputs & throttling refs for ultra-smooth zero-lag live tick updates
@@ -122,19 +142,31 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      runGenerationRef.current++;
+      clientRef.current?.close();
+      clientRef.current = null;
+      replayTail.current = Promise.resolve();
+      lastStructSigRef.current = '';
+      useFlagProStore.getState().setPaneComputing(paneId, false);
       if (throttleTimerRef.current !== null) {
         window.clearTimeout(throttleTimerRef.current);
         throttleTimerRef.current = null;
       }
     };
-  }, []);
+  }, [paneId]);
 
   const executePipelineRef = useRef<(showSpinner: boolean) => void>(() => {});
 
   executePipelineRef.current = (showSpinner: boolean) => {
     const inp = latestInputsRef.current;
+    const gen = ++runGenerationRef.current;
     const chart = chartRef.current;
-    if (!chart) return;
+    if (!chart) {
+      clientRef.current?.close();
+      clientRef.current = null;
+      useFlagProStore.getState().setPaneComputing(inp.paneId, false);
+      return;
+    }
 
     ensureFlagProIndicatorRegistered();
 
@@ -158,6 +190,9 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         ? inp.candles
         : ((chart.getDataList?.() as unknown as Candle[]) || []);
 
+    const activeReplayTimeMs =
+      inp.replay?.isActive && !inp.replay.isSelectingCut && inp.replay.replayTimeMs > 0
+        ? inp.replay.replayTimeMs : undefined;
     const effectiveCandles =
       inp.replay?.isActive &&
       !inp.replay.isSelectingCut &&
@@ -170,7 +205,21 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
             inp.replay.subCandles,
             inp.replay.stepTimeframe
           ).visible
-        : rawSeries;
+        : rawSeries.slice();
+
+    // Queued forward steps belong to the same chart. Rewind and navigation invalidate
+    // pending replies, even if a later request happens to return to the same symbol.
+    const scope = JSON.stringify([inp.paneId, inp.symbol, inp.timeframe, inp.digits, inp.pointSize,
+      !!inp.replay?.isActive, !!inp.replay?.isSelectingCut]);
+    const cursor = activeReplayTimeMs ?? 0;
+    if (scope !== scopeRef.current || cursor < replayCursorRef.current ||
+        !inp.settings.enabled || effectiveCandles.length < 5) {
+      clientRef.current?.close();
+      clientRef.current = null;
+      replayTail.current = Promise.resolve();
+    }
+    scopeRef.current = scope;
+    replayCursorRef.current = cursor;
 
     const focusedId = useFlagProStore.getState().focusedBoxId;
     const curInspectedTrade = useFlagProStore.getState().inspectedTrade;
@@ -189,11 +238,10 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
           inp.replay?.isActive && !inp.replay.isSelectingCut && inp.replay.replayTimeMs > 0
             ? inp.replay.replayTimeMs
             : undefined,
+        isolatedChainBoxIds: useFlagProStore.getState().isolatedCausalChain?.boxIds ?? null,
       });
       useFlagProStore.getState().setPaneSnapshot(inp.paneId, empty);
-      if (showSpinner) {
-        useFlagProStore.getState().setPaneComputing(inp.paneId, false);
-      }
+      useFlagProStore.getState().setPaneComputing(inp.paneId, false);
       renderNonceRef.current += 1;
       try {
         chart.overrideIndicator(
@@ -208,7 +256,6 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
       return;
     }
 
-    const gen = ++runGenerationRef.current;
     if (showSpinner) {
       useFlagProStore.getState().setPaneComputing(inp.paneId, true);
     }
@@ -219,123 +266,128 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     lastBarHighRef.current = lastBar.high;
     lastBarLowRef.current = lastBar.low;
 
-    loadMtfCandleBundle({
-      symbol: inp.symbol,
-      chartTf: inp.timeframe,
-      chartCandles: effectiveCandles,
-      settings: inp.settings,
-      liveTick: inp.liveTick,
-      replay: inp.replay,
-      pointSize: inp.pointSize,
-    })
-      .then(({ mtfCandles, historicalSegments }) => {
-        if (!isMountedRef.current || gen !== runGenerationRef.current) return;
+    const client = clientRef.current ??= new ChartWorkerClient();
+    const run = async () => {
+      if (clientRef.current !== client) return;
+      const { mtfCandles, historicalSegments } = await loadMtfCandleBundle({
+        symbol: inp.symbol,
+        chartTf: inp.timeframe,
+        chartCandles: effectiveCandles,
+        settings: inp.settings,
+        liveTick: inp.liveTick,
+        replay: inp.replay,
+        pointSize: inp.pointSize,
+      });
+      if (clientRef.current !== client || (!cursor && gen !== runGenerationRef.current)) return;
+      const computed = await client.run({
+        symbol: inp.symbol,
+        chartTf: inp.timeframe,
+        chartCandles: effectiveCandles,
+        mtfCandles,
+        historicalSegments,
+        settings: inp.settings,
+        pointSize: inp.pointSize,
+        digits: inp.digits,
+        focusedBoxId: useFlagProStore.getState().focusedBoxId,
+        replayTimeMs: activeReplayTimeMs,
+      });
+      if (!computed || clientRef.current !== client || !isMountedRef.current) return;
+      const latestInp = latestInputsRef.current;
+      const curFocusId = useFlagProStore.getState().focusedBoxId;
+      if (needsRecompute(inp.settings, latestInp.settings)) return;
+      computed.activeSettings = latestInp.settings;
 
-        const latestInp = latestInputsRef.current;
-        const curFocusId = useFlagProStore.getState().focusedBoxId;
-        const activeReplayTimeMs =
-          latestInp.replay?.isActive &&
-          !latestInp.replay.isSelectingCut &&
-          latestInp.replay.replayTimeMs > 0
-            ? latestInp.replay.replayTimeMs
-            : undefined;
-        const computed = runFlagProPipeline({
-          symbol: latestInp.symbol,
-          chartTf: latestInp.timeframe,
-          chartCandles: effectiveCandles,
-          mtfCandles,
-          historicalSegments,
-          settings: latestInp.settings,
-          pointSize: latestInp.pointSize,
-          digits: latestInp.digits,
-          focusedBoxId: curFocusId,
-          replayTimeMs: activeReplayTimeMs,
-        });
+      // Entered trades are kept across recomputations. While the replay cut point is being picked
+      // the chart shows candles after the replay clock, so nothing is recorded then.
+      const isPickingCut = Boolean(latestInp.replay?.isActive && latestInp.replay.isSelectingCut);
+      const execCandles =
+        latestInp.settings.entryTimeframe === '5m'
+          ? mtfCandles['5m'] ?? (latestInp.timeframe === '5m' ? effectiveCandles : undefined)
+          : mtfCandles['1m'];
+      const snap = isPickingCut
+        ? computed
+        : applyTradeLedger({
+            ledger: tradeLedgerRef.current,
+            snapshot: computed,
+            nowMs: computed.maxTimeMs,
+            scopeKey: tradeLedgerScopeKey(
+              latestInp.symbol,
+              latestInp.timeframe,
+              latestInp.settings,
+              Boolean(latestInp.replay?.isActive)
+            ),
+            exitCandles: execCandles && execCandles.length > 2 ? execCandles : effectiveCandles,
+            settings: latestInp.settings,
+            pointSize: computed.pointSize,
+            pipSize: computed.pipSize,
+          });
 
-        // Entered trades are kept across recomputations. While the replay cut point is being picked
-        // the chart shows candles after the replay clock, so nothing is recorded then.
-        const isPickingCut = Boolean(latestInp.replay?.isActive && latestInp.replay.isSelectingCut);
-        const execCandles =
-          latestInp.settings.entryTimeframe === '5m'
-            ? mtfCandles['5m'] ?? (latestInp.timeframe === '5m' ? effectiveCandles : undefined)
-            : mtfCandles['1m'];
-        const snap = isPickingCut
-          ? computed
-          : applyTradeLedger({
-              ledger: tradeLedgerRef.current,
-              snapshot: computed,
-              nowMs: computed.maxTimeMs,
-              scopeKey: tradeLedgerScopeKey(
-                latestInp.symbol,
-                latestInp.timeframe,
-                latestInp.settings,
-                Boolean(latestInp.replay?.isActive)
-              ),
-              exitCandles: execCandles && execCandles.length > 2 ? execCandles : effectiveCandles,
-              settings: latestInp.settings,
-              pointSize: computed.pointSize,
-              pipSize: computed.pipSize,
-            });
+      // Keep all accepted decisions in the per-pane ledger. Do not let an older frame
+      // replace the current one while the latest render is in flight.
+      if (gen !== runGenerationRef.current) return;
+      setFlagProPaneRenderPayload(latestInp.paneId, {
+        snapshot: snap,
+        settings: latestInp.settings,
+        focusedBoxId: curFocusId,
+        digits: latestInp.digits,
+        inspectedTrade: useFlagProStore.getState().inspectedTrade,
+        inspectedTrades: useFlagProStore.getState().inspectedTrades,
+        replayTimeMs: activeReplayTimeMs,
+        isolatedChainBoxIds: useFlagProStore.getState().isolatedCausalChain?.boxIds ?? null,
+      });
+      const store = useFlagProStore.getState();
+      store.setPaneSnapshot(latestInp.paneId, snap);
 
-        setFlagProPaneRenderPayload(latestInp.paneId, {
-          snapshot: snap,
-          settings: latestInp.settings,
-          focusedBoxId: curFocusId,
-          digits: latestInp.digits,
-          inspectedTrade: useFlagProStore.getState().inspectedTrade,
-          inspectedTrades: useFlagProStore.getState().inspectedTrades,
-          replayTimeMs: activeReplayTimeMs,
-        });
-        const store = useFlagProStore.getState();
-        store.setPaneSnapshot(latestInp.paneId, snap);
-        if (showSpinner) {
-          store.setPaneComputing(latestInp.paneId, false);
-        }
+      if (latestInp.paneId === 'pane-1') {
+        publishFlagProSnapshot(snap);
+      }
 
-        if (latestInp.paneId === 'pane-1') {
-          publishFlagProSnapshot(snap);
-        }
-
-        const activeChart = chartRef.current;
-        if (activeChart) {
-          if (mountedOnChartInstanceRef.current !== activeChart) {
-            try {
-              activeChart.createIndicator(
-                {
-                  name: FLAGPRO_INDICATOR_NAME,
-                  calcParams: [latestInp.paneId, renderNonceRef.current],
-                  styles: { tooltip: { showRule: 'none' } } as any,
-                },
-                true,
-                { id: 'candle_pane' }
-              );
-              mountedOnChartInstanceRef.current = activeChart;
-            } catch {}
-          }
-          renderNonceRef.current += 1;
+      const activeChart = chartRef.current;
+      if (activeChart) {
+        if (mountedOnChartInstanceRef.current !== activeChart) {
           try {
-            activeChart.overrideIndicator(
+            activeChart.createIndicator(
               {
                 name: FLAGPRO_INDICATOR_NAME,
                 calcParams: [latestInp.paneId, renderNonceRef.current],
                 styles: { tooltip: { showRule: 'none' } } as any,
               },
-              'candle_pane'
+              true,
+              { id: 'candle_pane' }
             );
+            mountedOnChartInstanceRef.current = activeChart;
           } catch {}
         }
-      })
-      .catch(() => {
-        if (showSpinner && isMountedRef.current) {
+        renderNonceRef.current += 1;
+        try {
+          activeChart.overrideIndicator(
+            {
+              name: FLAGPRO_INDICATOR_NAME,
+              calcParams: [latestInp.paneId, renderNonceRef.current],
+              styles: { tooltip: { showRule: 'none' } } as any,
+            },
+            'candle_pane'
+          );
+        } catch {}
+      }
+    };
+    const task = (cursor ? replayTail.current.then(run) : run())
+      .catch(() => { /* Keep the last complete snapshot on a failed refresh. */ })
+      .finally(() => {
+        // A tick can supersede an initial request while inheriting its loading indicator.
+        if (isMountedRef.current && gen === runGenerationRef.current &&
+            useFlagProStore.getState().isComputingByPane[inp.paneId]) {
           useFlagProStore.getState().setPaneComputing(inp.paneId, false);
         }
       });
+    if (cursor) replayTail.current = task;
   };
 
   // 1. Structural vs Intra-Bar Tick Effect (instant on settings/symbol/tf/new bar; 950ms throttle on tick jitter!)
   const firstCandleTs = candles[0]?.timestamp ?? 0;
   const lastCandle = candles[candles.length - 1];
   const lastCandleTs = lastCandle?.timestamp ?? 0;
+  const prevSettingsRef = useRef(settings);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -347,9 +399,16 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
       settings === useFlagProStore.getState().settings ? '' : 's'
     }`;
 
-    const structChanged = structSig !== lastStructSigRef.current;
+    const previous = prevSettingsRef.current;
+    prevSettingsRef.current = settings;
+    const invalidate = settings !== previous && needsRecompute(previous, settings);
+    if (invalidate) {
+      clientRef.current?.close();
+      clientRef.current = null;
+      replayTail.current = Promise.resolve();
+    }
+    const structChanged = structSig !== lastStructSigRef.current || invalidate;
 
-    // Also run immediately whenever settings object reference itself changed
     if (structChanged) {
       lastStructSigRef.current = structSig;
       if (throttleTimerRef.current !== null) {
@@ -360,7 +419,30 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
       return;
     }
 
-    // Otherwise ONLY intra-bar price tick / OHLC jitter occurred!
+    if (!settings.enabled) return;
+    if (settings !== previous) {
+      const state = useFlagProStore.getState();
+      const old = state.snapshotsByPane[paneId];
+      if (old && old.symbol === symbol && old.chartTf === timeframe &&
+          !needsRecompute(old.activeSettings, settings)) {
+        const snapshot = {...old, activeSettings: settings};
+        state.setPaneSnapshot(paneId, snapshot);
+        setFlagProPaneRenderPayload(paneId, {
+          snapshot, settings, digits, focusedBoxId: state.focusedBoxId,
+          inspectedTrade: state.inspectedTrade, inspectedTrades: state.inspectedTrades,
+          replayTimeMs: replay?.isActive && !replay.isSelectingCut ? replay.replayTimeMs : undefined,
+          isolatedChainBoxIds: state.isolatedCausalChain?.boxIds ?? null,
+        });
+        if (paneId === 'pane-1') publishFlagProSnapshot(snapshot);
+        try {
+          chart.overrideIndicator({
+            name: FLAGPRO_INDICATOR_NAME, calcParams: [paneId, ++renderNonceRef.current],
+          }, 'candle_pane');
+        } catch { /* The chart may have been disposed while settings changed. */ }
+      }
+    }
+
+    // A settings update and a price tick can arrive in the same render.
     const tickPrice = liveTick?.bid ?? lastCandle?.close ?? 0;
     const barHigh = lastCandle?.high ?? tickPrice;
     const barLow = lastCandle?.low ?? tickPrice;
@@ -405,33 +487,23 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     chartRef,
   ]);
 
-  // Also force immediate run when `settings` changes even if `structSig` didn't capture nested toggle
-  const prevSettingsRef = useRef(settings);
-  useEffect(() => {
-    if (prevSettingsRef.current !== settings) {
-      prevSettingsRef.current = settings;
-      if (throttleTimerRef.current !== null) {
-        window.clearTimeout(throttleTimerRef.current);
-        throttleTimerRef.current = null;
-      }
-      executePipelineRef.current(true);
-    }
-  }, [settings]);
-
-  // 1b. Instant `< 1ms` Focus / InspectedTrade Redraw (ZERO pipeline recomputation!)
+  // 1b. Instant `< 1ms` Focus / IsolatedChain / InspectedTrade Redraw (ZERO pipeline recomputation!)
   useEffect(() => {
     let prevFocus = useFlagProStore.getState().focusedBoxId;
+    let prevIsolatedChain = useFlagProStore.getState().isolatedCausalChain;
     let prevInspected = useFlagProStore.getState().inspectedTrade;
     let prevInspectedTrades = useFlagProStore.getState().inspectedTrades;
     const unsub = useFlagProStore.subscribe((st) => {
       if (
         st.focusedBoxId === prevFocus &&
+        st.isolatedCausalChain === prevIsolatedChain &&
         st.inspectedTrade === prevInspected &&
         st.inspectedTrades === prevInspectedTrades
       ) {
         return;
       }
       prevFocus = st.focusedBoxId;
+      prevIsolatedChain = st.isolatedCausalChain;
       prevInspected = st.inspectedTrade;
       prevInspectedTrades = st.inspectedTrades;
 
@@ -449,6 +521,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         inspectedTrade: st.inspectedTrade,
         inspectedTrades: st.inspectedTrades,
         replayTimeMs: activeReplayTs,
+        isolatedChainBoxIds: st.isolatedCausalChain?.boxIds ?? null,
       });
 
       const chart = chartRef.current;
@@ -641,6 +714,9 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         useFlagProStore.getState().toggleBoxesVisible();
       } else if (e.key === 'Escape') {
         const fp = useFlagProStore.getState();
+        if (fp.isolatedCausalChain) {
+          fp.clearIsolatedCausalChain();
+        }
         if (fp.focusedBoxId) {
           fp.setFocusedBoxId(null);
         }
@@ -849,7 +925,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
             .showToast('success', `${sorted.length} معاملهٔ ژورنال روی چارت (حالت عادی) نمایش داده شد.`);
         })();
       }
-    });
+    }, false);
     return () => {
       unsub();
       window.removeEventListener('focus', onWindowFocus);
@@ -904,6 +980,9 @@ export const FlagProChartHud: React.FC<{
     (s) => s.hoveredBoxByPane[resolvedPaneId] ?? null
   );
   const storeFocusedBoxId = useFlagProStore((s) => s.focusedBoxId);
+  const isolatedCausalChain = useFlagProStore((s) => s.isolatedCausalChain);
+  const toggleIsolatedCausalChain = useFlagProStore((s) => s.toggleIsolatedCausalChain);
+  const clearIsolatedCausalChain = useFlagProStore((s) => s.clearIsolatedCausalChain);
   const inspectedTrade = useFlagProStore((s) => s.inspectedTrade);
   const inspectedTrades = useFlagProStore((s) => s.inspectedTrades);
   const inspectedMode = useFlagProStore((s) => s.inspectedMode);
@@ -1132,12 +1211,89 @@ export const FlagProChartHud: React.FC<{
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#9598a1]">
-                <span>
-                  علّی:{' '}
-                  <bdi dir="ltr" className="font-mono text-[#00e5ff]">
-                    {focusedPassport.causalChainText}
-                  </bdi>
-                </span>
+                {focusedBox &&
+                focusedPassport.swapChainBranches &&
+                focusedPassport.swapChainBranches.length > 1 ? (
+                  <div className="flex flex-col gap-0.5 w-full">
+                    {focusedPassport.swapChainBranches.map((br, idx) => {
+                      const isBranchIsolated = Boolean(
+                        isolatedCausalChain &&
+                          isolatedCausalChain.boxIds.length === br.boxIds.length &&
+                          isolatedCausalChain.boxIds.every((id, i) => id === br.boxIds[i])
+                      );
+                      return (
+                        <span key={idx} className="inline-flex flex-wrap items-center gap-1.5">
+                          <span>
+                            علّی (شاخه {idx + 1}):{' '}
+                            <bdi dir="ltr" className="font-mono text-[#00e5ff]">
+                              {br.text}
+                            </bdi>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isBranchIsolated) {
+                                clearIsolatedCausalChain();
+                              } else {
+                                toggleIsolatedCausalChain(focusedBox.id, br.boxIds);
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-semibold transition-colors cursor-pointer ${
+                              isBranchIsolated
+                                ? 'bg-[#00e5ff]/20 border-[#00e5ff] text-[#00e5ff]'
+                                : 'bg-[#1e222d] border-[#2a2e39] text-[#d1d4dc] hover:border-[#00e5ff]/70 hover:text-white'
+                            }`}
+                          >
+                            <Eye className="w-3 h-3 shrink-0" />
+                            <span>
+                              {isBranchIsolated ? 'نمایش همه (خروج از زنجیره)' : 'نمایش زنجیره'}
+                            </span>
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                    <span>
+                      علّی:{' '}
+                      <bdi dir="ltr" className="font-mono text-[#00e5ff]">
+                        {focusedPassport.causalChainText}
+                      </bdi>
+                    </span>
+                    {focusedBox && (() => {
+                      const chainIds =
+                        focusedPassport.causalChainBoxIds && focusedPassport.causalChainBoxIds.length > 0
+                          ? focusedPassport.causalChainBoxIds
+                          : [focusedBox.id];
+                      const isIsolated = Boolean(
+                        isolatedCausalChain &&
+                          (isolatedCausalChain.rootBoxId === focusedBox.id ||
+                            isolatedCausalChain.boxIds.includes(focusedBox.id))
+                      );
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isIsolated) {
+                              clearIsolatedCausalChain();
+                            } else {
+                              toggleIsolatedCausalChain(focusedBox.id, chainIds);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-semibold transition-colors cursor-pointer ${
+                            isIsolated
+                              ? 'bg-[#00e5ff]/20 border-[#00e5ff] text-[#00e5ff]'
+                              : 'bg-[#1e222d] border-[#2a2e39] text-[#d1d4dc] hover:border-[#00e5ff]/70 hover:text-white'
+                          }`}
+                        >
+                          <Eye className="w-3 h-3 shrink-0" />
+                          <span>{isIsolated ? 'نمایش همه (خروج از زنجیره)' : 'نمایش زنجیره'}</span>
+                        </button>
+                      );
+                    })()}
+                  </span>
+                )}
                 <span>
                   تودرتو:{' '}
                   <bdi

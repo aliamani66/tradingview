@@ -37,10 +37,10 @@ export function resolveExactPivotOnCandles(
   isHigh: boolean,
   targetCandles: Candle[],
   pointSize = 0.00001
-): { barIndex: number; timestampMs: number; exactPrice: number } {
+): { barIndex: number; timestampMs: number; exactPrice: number; matchedWithinEps?: boolean } {
   const n = targetCandles.length;
   if (n === 0) {
-    return { barIndex: -1, timestampMs: srcBarTimeMs, exactPrice: pivotPrice };
+    return { barIndex: -1, timestampMs: srcBarTimeMs, exactPrice: pivotPrice, matchedWithinEps: false };
   }
 
   const srcTfMs = getTimeframeSeconds(srcTf) * 1000;
@@ -51,14 +51,14 @@ export function resolveExactPivotOnCandles(
   const endIdx = findBarIndexMs(targetCandles, Math.max(srcBarTimeMs, srcEndMs - 1));
 
   if (startIdx < 0) {
-    return { barIndex: 0, timestampMs: srcBarTimeMs, exactPrice: pivotPrice };
+    return { barIndex: 0, timestampMs: srcBarTimeMs, exactPrice: pivotPrice, matchedWithinEps: false };
   }
 
   const safeEnd = endIdx >= startIdx ? Math.min(endIdx, n - 1) : n - 1;
 
   // Ensure the target candles actually overlap this HTF window
   if (targetCandles[safeEnd].timestamp < srcBarTimeMs - srcTfMs) {
-    return { barIndex: safeEnd, timestampMs: srcBarTimeMs, exactPrice: pivotPrice };
+    return { barIndex: safeEnd, timestampMs: srcBarTimeMs, exactPrice: pivotPrice, matchedWithinEps: false };
   }
 
   let bestIdx = startIdx;
@@ -82,6 +82,7 @@ export function resolveExactPivotOnCandles(
   return {
     barIndex: bestIdx,
     timestampMs: resolvedCandle.timestamp,
+    matchedWithinEps: bestDiff <= eps,
     // When targetCandles cover the HTF bar open yet miss sub-bars around its extreme, keep the HTF pivot price.
     exactPrice:
       bestDiff > eps &&

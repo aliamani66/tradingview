@@ -130,6 +130,15 @@ export interface ZigZagFractalCache {
   timestamps: Float64Array;
   /** Bitmask per bar `p`: 1 = isH, 2 = isL, 3 = both, 0 = neither */
   flags: Uint8Array;
+  /** Raw state before extreme locking and developing-leg output. */
+  rawPivots?: ZigZagPivot[];
+  rawLength?: number;
+  rawScanEnd?: number;
+  rawConfigSig?: string;
+  rawLastBarClosed?: boolean;
+  sourceCandles?: Candle[];
+  rawTail?: [number, number, number, number, number];
+  rawInputs?: Float64Array;
 }
 
 export function createZigZagFractalCache(): ZigZagFractalCache {
@@ -138,7 +147,36 @@ export function createZigZagFractalCache(): ZigZagFractalCache {
     scanEnd: 0,
     timestamps: new Float64Array(0),
     flags: new Uint8Array(0),
+    rawPivots: undefined,
+    rawLength: undefined,
+    rawScanEnd: undefined,
+    rawConfigSig: undefined,
+    rawLastBarClosed: undefined,
+    sourceCandles: undefined,
+    rawTail: undefined,
+    rawInputs: undefined,
   };
+}
+
+function cloneRawPivots(src: ZigZagPivot[]): ZigZagPivot[] {
+  const out = new Array<ZigZagPivot>(src.length);
+  for (let i = 0; i < src.length; i++) {
+    const p = src[i];
+    out[i] = {
+      barIndex: p.barIndex,
+      timestampMs: p.timestampMs,
+      price: p.price,
+      isHigh: p.isHigh,
+      label: p.label,
+      confirmed: p.confirmed,
+    };
+  }
+  return out;
+}
+
+function isSlidingCapEnabled(): boolean {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  return env?.FLAGPRO_SLIDING_CAP === '1';
 }
 
 export function computeTradingViewZigZag(
@@ -153,7 +191,141 @@ export function computeTradingViewZigZag(
   const backstep = Math.max(1, cfg.backstep);
   if (n < halfDepth * 2 + 3) return [];
 
-  const pivots: ZigZagPivot[] = [];
+  // A forming last candle cannot be part of the right side of a fractal.
+  const scanEnd = n - (lastBarClosed ? 0 : 1);
+  const pMax = scanEnd - 1 - halfDepth;
+  const slidingCap = isSlidingCapEnabled();
+
+  const cacheSig = [
+    cfg.depth,
+    cfg.backstep,
+    cfg.deviationPoints,
+    cfg.deviationPct,
+    cfg.includeDevelopingLeg ? 1 : 0,
+    pointSize,
+  ].join('|');
+  const previousRawLength = fractalCache?.rawLength ?? 0;
+  const previousRawScanEnd = fractalCache?.rawScanEnd ?? 0;
+  const previousRawPMax = previousRawScanEnd - 1 - halfDepth;
+  const previousTail = fractalCache?.rawTail;
+  const currentPreviousTail =
+    previousRawLength > 0 && previousRawLength <= n
+      ? candles[previousRawLength - 1]
+      : undefined;
+
+  let detectedShift = 0;
+  let sharedClosed = 0;
+  let inputMutationDetected = false;
+  let rawCanAppend = false;
+  const cachedRawInputs = fractalCache?.rawInputs;
+
+  if (slidingCap && fractalCache) {
+    if (cachedRawInputs && previousRawScanEnd > 0) {
+      const c0Ts = candles[0].timestamp;
+      let shift = -1;
+      const maxProbe = Math.min(8, previousRawScanEnd - 1);
+      for (let s = 0; s <= maxProbe; s++) {
+        if (cachedRawInputs[s * 5] === c0Ts) {
+          shift = s;
+          break;
+        }
+      }
+      if (shift < 0) {
+        inputMutationDetected = true;
+      } else {
+        detectedShift = shift;
+        sharedClosed = Math.min(scanEnd, previousRawScanEnd - shift);
+        if (sharedClosed <= halfDepth * 2 || cachedRawInputs.length < previousRawScanEnd * 5) {
+          inputMutationDetected = true;
+        } else {
+          for (let i = 0; i < sharedClosed; i++) {
+            const c = candles[i];
+            const j = (i + shift) * 5;
+            if (
+              cachedRawInputs[j] !== c.timestamp ||
+              cachedRawInputs[j + 1] !== c.open ||
+              cachedRawInputs[j + 2] !== c.high ||
+              cachedRawInputs[j + 3] !== c.low ||
+              cachedRawInputs[j + 4] !== c.close
+            ) {
+              inputMutationDetected = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (
+      !inputMutationDetected &&
+      fractalCache.rawPivots &&
+      fractalCache.rawConfigSig === cacheSig &&
+      fractalCache.halfDepth === halfDepth &&
+      previousRawPMax >= halfDepth &&
+      scanEnd >= previousRawScanEnd - detectedShift
+    ) {
+      let droppedFractal = false;
+      if (detectedShift > 0) {
+        for (let d = halfDepth; d < halfDepth + detectedShift; d++) {
+          if (fractalCache.flags[d] !== 0) {
+            droppedFractal = true;
+            break;
+          }
+        }
+      }
+      if (
+        !droppedFractal &&
+        (detectedShift === 0 ||
+          fractalCache.rawPivots.length === 0 ||
+          fractalCache.rawPivots[0].barIndex >= detectedShift)
+      ) {
+        rawCanAppend = true;
+        if (detectedShift > 0) {
+          const rp = fractalCache.rawPivots;
+          for (let i = 0; i < rp.length; i++) rp[i].barIndex -= detectedShift;
+        }
+      }
+    }
+  } else {
+    rawCanAppend = Boolean(
+      fractalCache?.rawPivots &&
+        fractalCache.sourceCandles === candles &&
+        n > previousRawLength &&
+        fractalCache.rawConfigSig === cacheSig &&
+        fractalCache.rawLastBarClosed === lastBarClosed &&
+        previousRawScanEnd > 0 &&
+        previousTail &&
+        currentPreviousTail &&
+        previousTail[0] === currentPreviousTail.timestamp &&
+        previousTail[1] === currentPreviousTail.open &&
+        previousTail[2] === currentPreviousTail.high &&
+        previousTail[3] === currentPreviousTail.low &&
+        previousTail[4] === currentPreviousTail.close
+    );
+    if (cachedRawInputs && previousRawLength > 0) {
+      if (n < previousRawLength || cachedRawInputs.length < previousRawLength * 5) {
+        inputMutationDetected = true;
+      } else {
+        for (let i = 0; i < previousRawLength; i++) {
+          const c = candles[i];
+          const j = i * 5;
+          if (
+            cachedRawInputs[j] !== c.timestamp ||
+            cachedRawInputs[j + 1] !== c.open ||
+            cachedRawInputs[j + 2] !== c.high ||
+            cachedRawInputs[j + 3] !== c.low ||
+            cachedRawInputs[j + 4] !== c.close
+          ) {
+            inputMutationDetected = true;
+            break;
+          }
+        }
+      }
+    }
+    if (inputMutationDetected) rawCanAppend = false;
+  }
+  let pivots: ZigZagPivot[] = rawCanAppend
+    ? fractalCache!.rawPivots!
+    : [];
 
   const pushOrUpdatePivot = (barIdx: number, price: number, isHigh: boolean) => {
     const ts = candles[barIdx].timestamp;
@@ -214,13 +386,10 @@ export function computeTradingViewZigZag(
     });
   };
 
-  // A forming last candle cannot be part of the right side of a fractal.
-  const scanEnd = n - (lastBarClosed ? 0 : 1);
-  const pMax = scanEnd - 1 - halfDepth;
-
   if (fractalCache && pMax >= halfDepth) {
     let reusedUntilP = halfDepth - 1;
     if (
+      !inputMutationDetected &&
       fractalCache.halfDepth === halfDepth &&
       fractalCache.scanEnd >= halfDepth * 2 + 1 &&
       fractalCache.timestamps.length >= fractalCache.scanEnd
@@ -255,6 +424,7 @@ export function computeTradingViewZigZag(
       }
     }
 
+    let tsReallocated = false;
     if (fractalCache.flags.length < n) {
       const nextFlags = new Uint8Array(Math.max(n, 5120));
       if (reusedUntilP >= halfDepth) {
@@ -262,6 +432,7 @@ export function computeTradingViewZigZag(
       }
       fractalCache.flags = nextFlags;
       fractalCache.timestamps = new Float64Array(Math.max(n, 5120));
+      tsReallocated = true;
     }
 
     const flags = fractalCache.flags;
@@ -279,11 +450,19 @@ export function computeTradingViewZigZag(
     }
 
     const tsBuf = fractalCache.timestamps;
-    for (let i = 0; i < scanEnd; i++) tsBuf[i] = candles[i].timestamp;
+    if (slidingCap && !tsReallocated && !inputMutationDetected && sharedClosed > 0 && tsBuf.length >= Math.max(scanEnd, previousRawScanEnd)) {
+      if (detectedShift > 0) tsBuf.copyWithin(0, detectedShift, detectedShift + sharedClosed);
+      for (let i = sharedClosed; i < scanEnd; i++) tsBuf[i] = candles[i].timestamp;
+    } else {
+      for (let i = 0; i < scanEnd; i++) tsBuf[i] = candles[i].timestamp;
+    }
     fractalCache.halfDepth = halfDepth;
     fractalCache.scanEnd = scanEnd;
 
-    for (let p = halfDepth; p <= pMax; p++) {
+    const startP = rawCanAppend && previousRawPMax >= halfDepth
+      ? Math.max(halfDepth, previousRawPMax - detectedShift + 1)
+      : halfDepth;
+    for (let p = startP; p <= pMax; p++) {
       const f = flags[p];
       if (f === 0) continue;
       if (f === 1) {
@@ -330,9 +509,64 @@ export function computeTradingViewZigZag(
     }
   }
 
-  lockAbsoluteExtremes(candles, pivots);
-  appendDevelopingLegIfEnabled(candles, pivots, cfg.includeDevelopingLeg);
-  return assignStructureLabels(pivots);
+  if (fractalCache) {
+    fractalCache.rawPivots = pivots;
+    fractalCache.rawLength = n;
+    fractalCache.rawScanEnd = scanEnd;
+    fractalCache.rawConfigSig = cacheSig;
+    fractalCache.rawLastBarClosed = lastBarClosed;
+    fractalCache.sourceCandles = candles;
+    const tail = candles[n - 1];
+    fractalCache.rawTail = [
+      tail.timestamp,
+      tail.open,
+      tail.high,
+      tail.low,
+      tail.close,
+    ];
+    let rawInputs = fractalCache.rawInputs;
+    const writeEnd = slidingCap ? scanEnd : n;
+    if (!rawInputs || rawInputs.length < writeEnd * 5) {
+      rawInputs = new Float64Array(Math.max(writeEnd * 5, 5120 * 5));
+      for (let i = 0; i < writeEnd; i++) {
+        const c = candles[i];
+        const j = i * 5;
+        rawInputs[j] = c.timestamp;
+        rawInputs[j + 1] = c.open;
+        rawInputs[j + 2] = c.high;
+        rawInputs[j + 3] = c.low;
+        rawInputs[j + 4] = c.close;
+      }
+    } else if (slidingCap && !inputMutationDetected && sharedClosed > 0) {
+      if (detectedShift > 0) {
+        rawInputs.copyWithin(0, detectedShift * 5, (detectedShift + sharedClosed) * 5);
+      }
+      for (let i = sharedClosed; i < writeEnd; i++) {
+        const c = candles[i];
+        const j = i * 5;
+        rawInputs[j] = c.timestamp;
+        rawInputs[j + 1] = c.open;
+        rawInputs[j + 2] = c.high;
+        rawInputs[j + 3] = c.low;
+        rawInputs[j + 4] = c.close;
+      }
+    } else {
+      for (let i = 0; i < writeEnd; i++) {
+        const c = candles[i];
+        const j = i * 5;
+        rawInputs[j] = c.timestamp;
+        rawInputs[j + 1] = c.open;
+        rawInputs[j + 2] = c.high;
+        rawInputs[j + 3] = c.low;
+        rawInputs[j + 4] = c.close;
+      }
+    }
+    fractalCache.rawInputs = rawInputs;
+  }
+  const outputPivots = fractalCache ? cloneRawPivots(pivots) : pivots;
+  lockAbsoluteExtremes(candles, outputPivots);
+  appendDevelopingLegIfEnabled(candles, outputPivots, cfg.includeDevelopingLeg);
+  return assignStructureLabels(outputPivots);
 }
 
 /**
@@ -345,7 +579,8 @@ export function computeFlagProSwings(
   candles: Candle[],
   cfg: ZigZagEngineConfig,
   pointSize = 0.0001,
-  lastBarClosed = false
+  lastBarClosed = false,
+  fractalCache?: ZigZagFractalCache
 ): ZigZagPivot[] {
   const n = candles.length;
   const sBars = Math.max(1, Math.round(cfg.swingBars || 6));
@@ -353,7 +588,8 @@ export function computeFlagProSwings(
 
   const startBar = sBars;
   // A forming last candle cannot be part of the right side of a fractal.
-  const endBar = n - sBars - 1 - (lastBarClosed ? 0 : 1);
+  const scanEnd = n - (lastBarClosed ? 0 : 1);
+  const endBar = scanEnd - sBars - 1;
 
   interface RawPivot {
     bar: number;
@@ -362,44 +598,171 @@ export function computeFlagProSwings(
     isHigh: boolean;
   }
 
-  // Step 1: Detect candidate fractal extremes
+  // Step 1: Detect candidate fractal extremes (reusing cached flags when FLAGPRO_SLIDING_CAP=1)
   const rawList: RawPivot[] = [];
-  for (let i = startBar; i <= endBar; i++) {
-    let isH = true;
-    let isL = true;
-
-    for (let k = 1; k <= sBars; k++) {
-      if (candles[i - k].high > candles[i].high || candles[i + k].high > candles[i].high) {
-        isH = false;
+  if (fractalCache && isSlidingCapEnabled() && endBar >= startBar) {
+    const prevScanEnd = fractalCache.rawScanEnd ?? 0;
+    const cachedRawInputs = fractalCache.rawInputs;
+    let detectedShift = 0;
+    let sharedClosed = 0;
+    let mutated = true;
+    if (
+      cachedRawInputs &&
+      fractalCache.halfDepth === sBars &&
+      prevScanEnd >= sBars * 2 + 1 &&
+      cachedRawInputs.length >= prevScanEnd * 5
+    ) {
+      const c0Ts = candles[0].timestamp;
+      let shift = -1;
+      const maxProbe = Math.min(8, prevScanEnd - 1);
+      for (let s = 0; s <= maxProbe; s++) {
+        if (cachedRawInputs[s * 5] === c0Ts) {
+          shift = s;
+          break;
+        }
       }
-      if (candles[i - k].low < candles[i].low || candles[i + k].low < candles[i].low) {
-        isL = false;
+      if (shift >= 0) {
+        sharedClosed = Math.min(scanEnd, prevScanEnd - shift);
+        if (sharedClosed > sBars * 2) {
+          mutated = false;
+          for (let i = 0; i < sharedClosed; i++) {
+            const c = candles[i];
+            const j = (i + shift) * 5;
+            if (
+              cachedRawInputs[j] !== c.timestamp ||
+              cachedRawInputs[j + 1] !== c.open ||
+              cachedRawInputs[j + 2] !== c.high ||
+              cachedRawInputs[j + 3] !== c.low ||
+              cachedRawInputs[j + 4] !== c.close
+            ) {
+              mutated = true;
+              break;
+            }
+          }
+          detectedShift = shift;
+        }
       }
-      if (!isH && !isL) break;
     }
+    let reusedUntil = startBar - 1;
+    if (!mutated) {
+      const validOldMax = sharedClosed - 1 - sBars;
+      if (detectedShift > 0 && validOldMax >= startBar) {
+        fractalCache.flags.copyWithin(startBar, startBar + detectedShift, validOldMax + 1 + detectedShift);
+      }
+      reusedUntil = validOldMax;
+    }
+    if (fractalCache.flags.length < n) {
+      const nextFlags = new Uint8Array(Math.max(n, 5120));
+      if (reusedUntil >= startBar) nextFlags.set(fractalCache.flags.subarray(0, reusedUntil + 1));
+      fractalCache.flags = nextFlags;
+    }
+    const flags = fractalCache.flags;
+    for (let i = Math.max(startBar, reusedUntil + 1); i <= endBar; i++) {
+      let isH = true;
+      let isL = true;
+      const ih = candles[i].high;
+      const il = candles[i].low;
+      for (let k = 1; k <= sBars; k++) {
+        if (isH && (candles[i - k].high > ih || candles[i + k].high > ih)) isH = false;
+        if (isL && (candles[i - k].low < il || candles[i + k].low < il)) isL = false;
+        if (!isH && !isL) break;
+      }
+      flags[i] = (isH ? 1 : 0) | (isL ? 2 : 0);
+    }
+    let rawInputs = fractalCache.rawInputs;
+    if (!rawInputs || rawInputs.length < scanEnd * 5) {
+      rawInputs = new Float64Array(Math.max(scanEnd * 5, 5120 * 5));
+      for (let i = 0; i < scanEnd; i++) {
+        const c = candles[i];
+        const j = i * 5;
+        rawInputs[j] = c.timestamp;
+        rawInputs[j + 1] = c.open;
+        rawInputs[j + 2] = c.high;
+        rawInputs[j + 3] = c.low;
+        rawInputs[j + 4] = c.close;
+      }
+    } else if (!mutated && sharedClosed > 0) {
+      if (detectedShift > 0) rawInputs.copyWithin(0, detectedShift * 5, (detectedShift + sharedClosed) * 5);
+      for (let i = sharedClosed; i < scanEnd; i++) {
+        const c = candles[i];
+        const j = i * 5;
+        rawInputs[j] = c.timestamp;
+        rawInputs[j + 1] = c.open;
+        rawInputs[j + 2] = c.high;
+        rawInputs[j + 3] = c.low;
+        rawInputs[j + 4] = c.close;
+      }
+    } else {
+      for (let i = 0; i < scanEnd; i++) {
+        const c = candles[i];
+        const j = i * 5;
+        rawInputs[j] = c.timestamp;
+        rawInputs[j + 1] = c.open;
+        rawInputs[j + 2] = c.high;
+        rawInputs[j + 3] = c.low;
+        rawInputs[j + 4] = c.close;
+      }
+    }
+    fractalCache.halfDepth = sBars;
+    fractalCache.rawScanEnd = scanEnd;
+    fractalCache.rawInputs = rawInputs;
+    fractalCache.rawPivots = undefined;
+    fractalCache.scanEnd = 0;
+    for (let i = startBar; i <= endBar; i++) {
+      const f = flags[i];
+      if (f === 0) continue;
+      if (f === 1) {
+        rawList.push({ bar: i, timestampMs: candles[i].timestamp, price: candles[i].high, isHigh: true });
+      } else if (f === 2) {
+        rawList.push({ bar: i, timestampMs: candles[i].timestamp, price: candles[i].low, isHigh: false });
+      } else {
+        const bull = candles[i].close >= candles[i].open;
+        rawList.push({
+          bar: i,
+          timestampMs: candles[i].timestamp,
+          price: bull ? candles[i].high : candles[i].low,
+          isHigh: bull,
+        });
+      }
+    }
+  } else {
+    for (let i = startBar; i <= endBar; i++) {
+      let isH = true;
+      let isL = true;
 
-    if (isH && !isL) {
-      rawList.push({
-        bar: i,
-        timestampMs: candles[i].timestamp,
-        price: candles[i].high,
-        isHigh: true,
-      });
-    } else if (isL && !isH) {
-      rawList.push({
-        bar: i,
-        timestampMs: candles[i].timestamp,
-        price: candles[i].low,
-        isHigh: false,
-      });
-    } else if (isH && isL) {
-      const bull = candles[i].close >= candles[i].open;
-      rawList.push({
-        bar: i,
-        timestampMs: candles[i].timestamp,
-        price: bull ? candles[i].high : candles[i].low,
-        isHigh: bull,
-      });
+      for (let k = 1; k <= sBars; k++) {
+        if (candles[i - k].high > candles[i].high || candles[i + k].high > candles[i].high) {
+          isH = false;
+        }
+        if (candles[i - k].low < candles[i].low || candles[i + k].low < candles[i].low) {
+          isL = false;
+        }
+        if (!isH && !isL) break;
+      }
+
+      if (isH && !isL) {
+        rawList.push({
+          bar: i,
+          timestampMs: candles[i].timestamp,
+          price: candles[i].high,
+          isHigh: true,
+        });
+      } else if (isL && !isH) {
+        rawList.push({
+          bar: i,
+          timestampMs: candles[i].timestamp,
+          price: candles[i].low,
+          isHigh: false,
+        });
+      } else if (isH && isL) {
+        const bull = candles[i].close >= candles[i].open;
+        rawList.push({
+          bar: i,
+          timestampMs: candles[i].timestamp,
+          price: bull ? candles[i].high : candles[i].low,
+          isHigh: bull,
+        });
+      }
     }
   }
 
@@ -549,7 +912,7 @@ export function buildAlternatingPivots(
   if (!candles || candles.length < 5) return [];
   const lastBarClosed = opts.lastBarClosed ?? false;
   if (cfg.mode === 'flagpro_swing') {
-    return computeFlagProSwings(candles, cfg, pointSize, lastBarClosed);
+    return computeFlagProSwings(candles, cfg, pointSize, lastBarClosed, opts.fractalCache);
   }
   return computeTradingViewZigZag(candles, cfg, pointSize, lastBarClosed, opts.fractalCache);
 }

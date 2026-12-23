@@ -1,4 +1,4 @@
-﻿# zone-lock â€” Ù‚ÙÙ„ Ù†Ø§Ø­ÛŒÙ‡
+# zone-lock â€” Ù‚ÙÙ„ Ù†Ø§Ø­ÛŒÙ‡
 
 - Meaning: The zone lock (`ZoneLockSettings`) is a saved trade filter for the live chart: allowed timeframes, UTC entry hours, side, selected zone keys, grouping mode, plus `exitModel`, `appliedAtMs` and `sourceLabel` that are only stored and shown. When set, the chart lists only trades that match it. The separate top-level setting `zoneLockApplyMode` (M-06) decides what applying, changing or removing the lock does to trades that already entered: `'reset'` (default, Â«Ù¾Ø§Ú© Ú©Ø±Ø¯Ù† Ù‚Ø¨Ù„ÛŒâ€ŒÙ‡Ø§Â») clears them and the current lock decides every listed trade; `'keep'` (Â«Ù†Ú¯Ù‡ Ø¯Ø§Ø´ØªÙ† Ù‚Ø¨Ù„ÛŒâ€ŒÙ‡Ø§Â») keeps them, and the lock in force when a trade was first recorded decides it, so the lock applies to new trades only.
 - Detect: `zone_?lock`
@@ -41,7 +41,9 @@
 | `frontend/src/flagpro/ui/ZoneLockRulesCard.tsx` | show, use | `ZoneLockRulesCard`, `ZoneLockSettings`, `ZoneLockApplyMode`, `extractZoneLockRules`, `moveZoneLockRule` | Renders interactive per-rule ZoneLock creation, editing (SL/Exit included), reordering (first-match-wins priority), and removal. |
 | `frontend/src/flagpro/ui/zoneLockSummary.ts` | show, use | `describeZoneLockFa`, `buildZoneLockSummaryModel`, `moveZoneLockRule`, `ZONE_LOCK_APPLY_MODE_LABELS_FA` | Turns a lock and its ordered rules into Persian summaries and provides rule upsert/remove/reorder helpers. |
 | `frontend/src/flagpro/dashboard/DashboardMonthlyScreenerTab.tsx` | show, carry | `DashboardMonthlyScreenerTab`, `zoneLockSummary`, `SL_MODE_SHORT_LABELS_FA` | Displays short Persian SL labels from `zoneLockSummary` and emits prioritized `ZoneFilterRule[]` for live ZoneLock execution. |
+| `frontend/src/flagpro/server/runAnalyticsServerCore.ts` | use | `prepareRunContext`, `tradeMatchesZoneFilter` | Applies zone/basket filter rules identically to stored runs on the Node analytics sidecar. |
 
 ## Inconsistencies
 
 None currently tracked in this topic; live chart and dashboard use the same first-match-wins rule matching, per-rule SL mode, and exit model evaluation via `resolveTradeExecutionSpec` and `evaluateTradeWithExitModel`.
+| `frontend/src/flagpro/server/runResearchJobsServer.ts` | use | `ResearchJobManager`, `tradeMatchesZoneFilter` | Computes `matchedTradeIds` for server-side contextual discovery setups. |

@@ -6,6 +6,12 @@ import {
   resolveEffectiveRForExitModel,
 } from '../engine/exitModelEvaluator';
 import {
+  formatPureGenusFromExactKey,
+  formatPureGenusKey,
+  formatScaleGenusFromExactKey,
+  formatScaleGenusKey,
+} from '../engine/nodeIdentity';
+import {
   EvaluatedMoneyTrade,
   computePortfolioSimulation,
   DashboardMoneyConfig,
@@ -150,7 +156,12 @@ export function splitTimeMs(fromMs: number, toMs: number, firstShare = 0.7): num
   return fromMs + (toMs - fromMs) * firstShare;
 }
 
-export type NodeGroupingMode = 'exact' | 'role_family' | 'tf_role_family';
+export type NodeGroupingMode =
+  | 'exact'
+  | 'pure_genus'
+  | 'scale_genus'
+  | 'role_family'
+  | 'tf_role_family';
 
 export interface TimeframeSummaryRow {
   tfTag: string;
@@ -192,7 +203,10 @@ export function roleFamilyOf(setup: SimulatedTradeSetup): string {
 }
 
 // Hot path (validation/zone-lock matching runs it millions of times): setups are immutable, so cache per object.
-const groupKeyCache = new WeakMap<SimulatedTradeSetup, { fam: string; tfFam: string }>();
+const groupKeyCache = new WeakMap<
+  SimulatedTradeSetup,
+  { fam: string; tfFam: string; pureGenus: string; scaleGenus: string }
+>();
 
 export function nodeGroupKeyOf(
   setup: SimulatedTradeSetup,
@@ -201,10 +215,19 @@ export function nodeGroupKeyOf(
   if (mode === 'exact') return nodeTypeKeyOf(setup);
   let c = groupKeyCache.get(setup);
   if (!c) {
+    const exact = nodeTypeKeyOf(setup);
     const fam = roleFamilyOf(setup);
-    c = { fam, tfFam: `${setup.tfTag} · ${fam}` };
+    const pureGenus = setup.identity
+      ? formatPureGenusKey(setup.identity)
+      : formatPureGenusFromExactKey(exact);
+    const scaleGenus = setup.identity
+      ? formatScaleGenusKey(setup.identity)
+      : formatScaleGenusFromExactKey(exact);
+    c = { fam, tfFam: `${setup.tfTag} · ${fam}`, pureGenus, scaleGenus };
     groupKeyCache.set(setup, c);
   }
+  if (mode === 'pure_genus') return c.pureGenus;
+  if (mode === 'scale_genus') return c.scaleGenus;
   return mode === 'role_family' ? c.fam : c.tfFam;
 }
 

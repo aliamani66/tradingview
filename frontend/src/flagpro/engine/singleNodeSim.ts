@@ -224,6 +224,171 @@ function simulateSlTrack(p: {
   return result;
 }
 
+function isFastTradePassEnabled(): boolean {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  return env?.FLAGPRO_FAST_TRADEPASS === '1';
+}
+
+function stepSingleTrackOnBar(
+  st: TrackState,
+  policy: TrackTrailPolicy,
+  bar: Candle,
+  sp: number,
+  isBuy: boolean,
+  entryPrice: number,
+  safeRisk: number,
+  tps: number[],
+): void {
+  const hitStop = isBuy
+    ? bar.low <= st.trailingSl
+    : bar.high + sp >= st.trailingSl;
+
+  if (hitStop) {
+    st.closed = true;
+    st.stoppedOut = true;
+    st.exitTimeMs = bar.timestamp;
+    st.exitPrice = isBuy
+      ? Math.min(st.trailingSl, bar.open)
+      : Math.max(st.trailingSl, bar.open + sp);
+    const exitAdverseR = Math.max(
+      0,
+      (isBuy ? entryPrice - st.exitPrice : st.exitPrice - entryPrice) / safeRisk
+    );
+    const stopMaeR =
+      st.hitTP === 0 || policy === 'fixed' ? Math.max(1, exitAdverseR) : exitAdverseR;
+    if (stopMaeR > st.maeR) {
+      st.maeR = stopMaeR;
+      st.maeTimeMs = bar.timestamp;
+    }
+    return;
+  }
+
+  if (st.hitTP === 0 || policy === 'fixed') {
+    const adv = isBuy
+      ? Math.max(0, Math.min(1, (entryPrice - bar.low) / safeRisk))
+      : Math.max(0, Math.min(1, (bar.high + sp - entryPrice) / safeRisk));
+    if (adv > st.maeR) {
+      st.maeR = adv;
+      st.maeTimeMs = bar.timestamp;
+    }
+  }
+
+  const slBeforeTps = st.trailingSl;
+  const fav = isBuy
+    ? Math.max(0, (bar.high - entryPrice) / safeRisk)
+    : Math.max(0, (entryPrice - (bar.low + sp)) / safeRisk);
+  if (fav > st.mfeR) {
+    st.mfeR = fav;
+    st.mfeTimeMs = bar.timestamp;
+  }
+
+  for (let t = st.hitTP; t < TP_COUNT; t++) {
+    const reached = isBuy ? bar.high >= tps[t] : bar.low + sp <= tps[t];
+    if (!reached) continue;
+    st.hitTP = t + 1;
+    st.tpTimes[t] = bar.timestamp;
+    st.maeBeforeTp[t] = Number(st.maeR.toFixed(3));
+    if (policy === 'be_only') {
+      if (st.hitTP >= 1) st.trailingSl = entryPrice;
+    } else if (policy === 'scale_out') {
+      if (st.hitTP === 1) st.trailingSl = entryPrice;
+      else if (st.hitTP >= 2 && st.hitTP <= TP_COUNT - 1) st.trailingSl = tps[st.hitTP - 2];
+    }
+  }
+
+  if (st.hitTP < TP_COUNT && st.trailingSl !== slBeforeTps) {
+    const hitMovedStop = isBuy
+      ? bar.low <= st.trailingSl
+      : bar.high + sp >= st.trailingSl;
+    if (hitMovedStop) {
+      st.closed = true;
+      st.stoppedOut = true;
+      st.exitTimeMs = bar.timestamp;
+      st.exitPrice = isBuy
+        ? Math.min(st.trailingSl, bar.open)
+        : Math.max(st.trailingSl, bar.open + sp);
+      return;
+    }
+  }
+
+  if (st.hitTP === TP_COUNT) {
+    st.closed = true;
+    st.exitTimeMs = bar.timestamp;
+    st.exitPrice = tps[TP_COUNT - 1];
+  }
+}
+
+/** Single-pass evaluation of all 3 trail policies (`fixed`, `scale_out`, `be_only`), computing `sp` once per bar. */
+function simulateThreeTracksSinglePass(p: {
+  isBuy: boolean;
+  entryPrice: number;
+  slPrice: number;
+  safeRisk: number;
+  tps: number[];
+  exitSeries: Candle[];
+  exitStartIdx: number;
+  pointSize: number;
+  fallbackSpread: number;
+  hasSpreadOverride: boolean;
+  fixedOverrideSpread: number;
+  spreadMultiplier?: (barTimestampMs: number) => number;
+  initialAdverseR: number;
+  initialAdverseTimeMs: number;
+}): { fixed: TrackState; scale: TrackState; beOnly: TrackState } {
+  const {
+    isBuy,
+    entryPrice,
+    slPrice,
+    safeRisk,
+    tps,
+    exitSeries,
+    exitStartIdx,
+    pointSize,
+    fallbackSpread,
+    hasSpreadOverride,
+    fixedOverrideSpread,
+    spreadMultiplier,
+    initialAdverseR,
+    initialAdverseTimeMs,
+  } = p;
+  const defaultExitPrice = exitSeries[exitSeries.length - 1]?.close ?? entryPrice;
+  const initMaeTime = initialAdverseR > 0 ? initialAdverseTimeMs : 0;
+  const mkState = (): TrackState => ({
+    hitTP: 0,
+    trailingSl: slPrice,
+    closed: false,
+    stoppedOut: false,
+    exitTimeMs: 0,
+    exitPrice: defaultExitPrice,
+    maeR: initialAdverseR,
+    maeTimeMs: initMaeTime,
+    mfeR: 0,
+    mfeTimeMs: 0,
+    tpTimes: new Array(TP_COUNT).fill(0),
+    maeBeforeTp: new Array(TP_COUNT).fill(0),
+  });
+  const fixed = mkState();
+  const scale = mkState();
+  const beOnly = mkState();
+
+  for (let m = exitStartIdx; m < exitSeries.length; m++) {
+    const bar = exitSeries[m];
+    const sp = isBuy
+      ? 0
+      : hasSpreadOverride
+      ? fixedOverrideSpread * (spreadMultiplier?.(bar.timestamp) ?? 1)
+      : bar.spread && bar.spread > 0
+      ? bar.spread * pointSize
+      : fallbackSpread;
+
+    if (!fixed.closed) stepSingleTrackOnBar(fixed, 'fixed', bar, sp, isBuy, entryPrice, safeRisk, tps);
+    if (!scale.closed) stepSingleTrackOnBar(scale, 'scale_out', bar, sp, isBuy, entryPrice, safeRisk, tps);
+    if (!beOnly.closed) stepSingleTrackOnBar(beOnly, 'be_only', bar, sp, isBuy, entryPrice, safeRisk, tps);
+    if (fixed.closed && scale.closed && beOnly.closed) break;
+  }
+  return { fixed, scale, beOnly };
+}
+
 export function simulateSingleModeLifecycle(params: {
   state?: ModeState;
   mode: StopLossMode;
@@ -302,9 +467,19 @@ export function simulateSingleModeLifecycle(params: {
     spreadMultiplier,
   };
 
-  const fixed = simulateSlTrack({ ...trackOpts, policy: 'fixed' });
-  const scale = simulateSlTrack({ ...trackOpts, policy: 'scale_out' });
-  const beOnly = simulateSlTrack({ ...trackOpts, policy: 'be_only' });
+  let fixed: TrackState;
+  let scale: TrackState;
+  let beOnly: TrackState;
+  if (!params.state && isFastTradePassEnabled()) {
+    const fused = simulateThreeTracksSinglePass(trackOpts);
+    fixed = fused.fixed;
+    scale = fused.scale;
+    beOnly = fused.beOnly;
+  } else {
+    fixed = simulateSlTrack({ ...trackOpts, policy: 'fixed' });
+    scale = simulateSlTrack({ ...trackOpts, policy: 'scale_out' });
+    beOnly = simulateSlTrack({ ...trackOpts, policy: 'be_only' });
+  }
 
   const scaleOutAvgR = computeScaleOutAvgR(scale.hitTP, scale.closed);
   // A gap through the stop fills at the bar open, so a stopped trade can realize worse than -1R.
@@ -356,6 +531,8 @@ export function simulateSingleModeLifecycle(params: {
 }
 
 export interface SingleNodeSimParams {
+  /** Chart only. The caller has verified the entire execution prefix through all exits. */
+  closed?: { entryTimeMs: number; entryPrice: number; isBuy: boolean; modes: SimulatedTradeSetup['slModes'] };
   box: FlagBoxItem;
   isBuy: boolean;
   originAnchorPrice: number; // 0 when none
@@ -653,6 +830,16 @@ export function simulateSingleNodeTrade(p: SingleNodeSimParams): SimulatedTradeS
           });
     const mRisk = Math.max(pointSize * 2, Math.abs(entryPrice - mSl));
     const mRiskPips = mRisk / safePip;
+    // Entry, context and ATR are always evaluated afresh. Reuse only identical resolved stops.
+    const saved = p.closed;
+    if (saved && saved.entryTimeMs === entryTimeMs && saved.entryPrice === entryPrice &&
+        saved.isBuy === isBuy && saved.modes[mode].slPrice === mSl) {
+      const prior = saved.modes[mode];
+      const times = prior.tpTimes!.slice();
+      slModesMap[mode] = {...prior, tpTimes: times, maeBeforeTp: prior.maeBeforeTp!.slice()};
+      if (mode === settings.slMode) activeTpTimes = times;
+      continue;
+    }
     const entryBarHitSl = isBuy
       ? fillBar.low <= mSl
       : fillBar.high + entryBarSpread >= mSl;

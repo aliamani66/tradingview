@@ -20,13 +20,25 @@ import {
   utcHourOf,
 } from '../dashboard/nodeTypeTable';
 import { EXIT_STRATEGY_MODELS, FIXED_EXIT_CONFIGS } from './exitModelEvaluator';
+import {
+  formatPureGenusFromExactKey,
+  formatPureGenusKey,
+  formatScaleGenusFromExactKey,
+  formatScaleGenusKey,
+} from './nodeIdentity';
 import { resolveRoomRForSlMode } from './entryContextEngine';
 import { matchesSubChainMotif } from './subChainMotifEngine';
 import { toPatternFacts } from './patternFeatures';
 import { assertValidPatternRule, matchesPattern, type PatternRuleV1 } from './patternRule';
 
 const SIDES = ['ALL', 'BUY', 'SELL'];
-const GROUPINGS: NodeGroupingMode[] = ['exact', 'role_family', 'tf_role_family'];
+const GROUPINGS: NodeGroupingMode[] = [
+  'exact',
+  'pure_genus',
+  'scale_genus',
+  'role_family',
+  'tf_role_family',
+];
 const VALID_EXIT_MODELS = new Set<string>([
   ...EXIT_STRATEGY_MODELS.map((m) => m.model),
   ...Object.keys(FIXED_EXIT_CONFIGS),
@@ -73,7 +85,9 @@ function singleRuleMatchesTrade(
   if (filter.selectedZoneKeys.length > 0) {
     if (
       !filter.selectedZoneKeys.includes(nodeTypeKeyOf(setup)) &&
-      !filter.selectedZoneKeys.includes(nodeGroupKeyOf(setup, filter.grouping))
+      !filter.selectedZoneKeys.includes(nodeGroupKeyOf(setup, filter.grouping)) &&
+      !filter.selectedZoneKeys.includes(nodeGroupKeyOf(setup, 'pure_genus')) &&
+      !filter.selectedZoneKeys.includes(nodeGroupKeyOf(setup, 'scale_genus'))
     ) {
       return false;
     }
@@ -128,15 +142,27 @@ function singleRuleMatchesBox(
   if (filter.selectedZoneKeys.length > 0) {
     const exactKey = box.nodeTypeKey || `${box.tfTag} | ${box.conciseRoleTag}`;
     const fam = roleFamilyFromParts(box.identity?.roles, exactKey);
+    const pureGenus = box.identity
+      ? formatPureGenusKey(box.identity)
+      : formatPureGenusFromExactKey(exactKey);
+    const scaleGenus = box.identity
+      ? formatScaleGenusKey(box.identity)
+      : formatScaleGenusFromExactKey(exactKey);
     const grpKey =
       filter.grouping === 'exact'
         ? exactKey
+        : filter.grouping === 'pure_genus'
+        ? pureGenus
+        : filter.grouping === 'scale_genus'
+        ? scaleGenus
         : filter.grouping === 'role_family'
         ? fam
         : `${box.tfTag} · ${fam}`;
     if (
       !filter.selectedZoneKeys.includes(exactKey) &&
-      !filter.selectedZoneKeys.includes(grpKey)
+      !filter.selectedZoneKeys.includes(grpKey) &&
+      !filter.selectedZoneKeys.includes(pureGenus) &&
+      !filter.selectedZoneKeys.includes(scaleGenus)
     ) {
       return false;
     }
@@ -161,6 +187,8 @@ interface CompiledRuleIndex {
   wildcardIndices: number[];
   hasRoleFamily: boolean;
   hasTfRoleFamily: boolean;
+  hasPureGenus: boolean;
+  hasScaleGenus: boolean;
 }
 
 const compiledRuleIndexCache = new WeakMap<readonly ZoneFilterRule[], CompiledRuleIndex>();
@@ -183,11 +211,15 @@ function getCompiledRuleIndex(rules: readonly ZoneFilterRule[]): CompiledRuleInd
   const wildcardIndices: number[] = [];
   let hasRoleFamily = false;
   let hasTfRoleFamily = false;
+  let hasPureGenus = false;
+  let hasScaleGenus = false;
 
   for (let i = 0; i < rules.length; i++) {
     const r = rules[i];
     if (r.grouping === 'role_family') hasRoleFamily = true;
     else if (r.grouping === 'tf_role_family') hasTfRoleFamily = true;
+    else if (r.grouping === 'pure_genus') hasPureGenus = true;
+    else if (r.grouping === 'scale_genus') hasScaleGenus = true;
 
     entries[i] = {
       rule: r,
@@ -218,6 +250,8 @@ function getCompiledRuleIndex(rules: readonly ZoneFilterRule[]): CompiledRuleInd
     wildcardIndices,
     hasRoleFamily,
     hasTfRoleFamily,
+    hasPureGenus,
+    hasScaleGenus,
   };
   compiledRuleIndexCache.set(rules, compiled);
   return compiled;
@@ -233,7 +267,9 @@ function compiledEntryMatchesTrade(
   if (!zoneKeyAlreadyVerified && entry.zoneKeySet) {
     if (
       !entry.zoneKeySet.has(nodeTypeKeyOf(setup)) &&
-      !entry.zoneKeySet.has(nodeGroupKeyOf(setup, filter.grouping))
+      !entry.zoneKeySet.has(nodeGroupKeyOf(setup, filter.grouping)) &&
+      !entry.zoneKeySet.has(nodeGroupKeyOf(setup, 'pure_genus')) &&
+      !entry.zoneKeySet.has(nodeGroupKeyOf(setup, 'scale_genus'))
     ) {
       return false;
     }
@@ -308,10 +344,12 @@ export function findMatchingZoneLockRule(
     const bTfRoleFam = idx.hasTfRoleFamily
       ? idx.byKey.get(nodeGroupKeyOf(setup, 'tf_role_family'))
       : undefined;
+    const bPureGenus = idx.byKey.get(nodeGroupKeyOf(setup, 'pure_genus'));
+    const bScaleGenus = idx.byKey.get(nodeGroupKeyOf(setup, 'scale_genus'));
     const bWild = idx.wildcardIndices.length > 0 ? idx.wildcardIndices : undefined;
 
     // Fast common case: only exact-key rules exist and match at most one bucket
-    if (!bRoleFam && !bTfRoleFam && !bWild) {
+    if (!bRoleFam && !bTfRoleFam && !bPureGenus && !bScaleGenus && !bWild) {
       if (!bExact) return null;
       for (let k = 0; k < bExact.length; k++) {
         const entry = idx.entries[bExact[k]];
@@ -322,32 +360,39 @@ export function findMatchingZoneLockRule(
       return null;
     }
 
-    // Merge up to 4 sorted index lists in strictly ascending rule order (First-Match-Wins)
+    // Merge up to 6 sorted index lists in strictly ascending rule order (First-Match-Wins)
     let p0 = 0;
     let p1 = 0;
     let p2 = 0;
     let p3 = 0;
+    let p4 = 0;
+    let p5 = 0;
     const l0 = bExact ? bExact.length : 0;
     const l1 = bRoleFam ? bRoleFam.length : 0;
     const l2 = bTfRoleFam ? bTfRoleFam.length : 0;
     const l3 = bWild ? bWild.length : 0;
+    const l4 = bPureGenus ? bPureGenus.length : 0;
+    const l5 = bScaleGenus ? bScaleGenus.length : 0;
     let lastTested = -1;
 
-    while (p0 < l0 || p1 < l1 || p2 < l2 || p3 < l3) {
+    while (p0 < l0 || p1 < l1 || p2 < l2 || p3 < l3 || p4 < l4 || p5 < l5) {
       const v0 = p0 < l0 ? bExact![p0] : 0x7fffffff;
       const v1 = p1 < l1 ? bRoleFam![p1] : 0x7fffffff;
       const v2 = p2 < l2 ? bTfRoleFam![p2] : 0x7fffffff;
       const v3 = p3 < l3 ? bWild![p3] : 0x7fffffff;
-      const minIdx = Math.min(v0, v1, v2, v3);
+      const v4 = p4 < l4 ? bPureGenus![p4] : 0x7fffffff;
+      const v5 = p5 < l5 ? bScaleGenus![p5] : 0x7fffffff;
+      const minIdx = Math.min(v0, v1, v2, v3, v4, v5);
       if (v0 === minIdx) p0++;
       if (v1 === minIdx) p1++;
       if (v2 === minIdx) p2++;
       if (v3 === minIdx) p3++;
+      if (v4 === minIdx) p4++;
+      if (v5 === minIdx) p5++;
       if (minIdx === lastTested) continue;
       lastTested = minIdx;
 
       const entry = idx.entries[minIdx];
-      // Note: if matched via bRoleFam/bTfRoleFam, verify entry.rule.grouping actually matches that key
       if (compiledEntryMatchesTrade(setup, entry, effectiveSlMode, false)) {
         return entry.rule;
       }

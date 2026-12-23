@@ -463,7 +463,8 @@ export function formatEngineSummaryLabel(
   coresOverride?: number,
 ): string {
   const workers = resolveEffectiveWorkers(settings, coresOverride);
-  return `${workers} کارگر · ذخیره هر ${settings.chunkDays} روز`;
+  const modeTag = settings.workerMode === 'smart_auto' ? ' هوشمند' : '';
+  return `${workers} کارگر${modeTag} · ذخیره هر ${settings.chunkDays} روز`;
 }
 
 export function resetEngineSettingsToRecommended(): BacktestEngineSettings {
