@@ -117,7 +117,7 @@ describe('P2-12: ENG and Pure ENG detection with 2 owner exceptions and Swap bou
     expect(formatNodeName(buildNodeIdentity(newM5Box, settings))).toContain('PureENG(H1)');
   });
 
-  it('keeps isPureEngulf=true when H1 ▲ wick lands inside a micro M5 ▲ box (Exception 1)', () => {
+  it('sets isPureEngulf=false (ENG, not Pure ENG) when H1 ▲ wick lands inside a pre-existing M5 ▲ or M1 ▲ box', () => {
     const settings = { ...DEFAULT_FLAGPRO_SETTINGS, enableEngulf: true };
     const h1Box = makeBox({
       id: 'h1_bull',
@@ -129,7 +129,7 @@ describe('P2-12: ENG and Pure ENG detection with 2 owner exceptions and Swap bou
       isMitigated: true,
       mitigationTimeMs: 10_000_000,
     });
-    const microM5 = makeBox({
+    const preExistingM5 = makeBox({
       id: 'm5_below',
       tf: '5m',
       tfTag: 'M5',
@@ -137,6 +137,7 @@ describe('P2-12: ENG and Pure ENG detection with 2 owner exceptions and Swap bou
       top: 2007,
       bottom: 2003,
       t1Ms: 5_000_000,
+      confirmationTimeMs: 5_600_000,
       isMitigated: false,
     });
     const candles = makeEngulfReturnCandles({
@@ -145,8 +146,8 @@ describe('P2-12: ENG and Pure ENG detection with 2 owner exceptions and Swap bou
       returnHigh: 2022,
     });
 
-    const events = detectEngulfEventsAndTagBoxes({
-      boxes: [h1Box, microM5],
+    const eventsM5 = detectEngulfEventsAndTagBoxes({
+      boxes: [h1Box, preExistingM5],
       mtfCandles: { '1m': candles },
       chartCandles: candles,
       settings,
@@ -154,8 +155,33 @@ describe('P2-12: ENG and Pure ENG detection with 2 owner exceptions and Swap bou
       latestTimeMs: 10_300_000,
     });
 
-    expect(events).toHaveLength(1);
-    expect(events[0].isPureEngulf).toBe(true);
+    expect(eventsM5).toHaveLength(1);
+    expect(eventsM5[0].isPureEngulf).toBe(false);
+    expect(eventsM5[0].landedInBoxId).toBe('m5_below');
+
+    const preExistingM1 = makeBox({
+      id: 'm1_below',
+      tf: '1m',
+      tfTag: 'M1',
+      isBullish: true,
+      top: 2006,
+      bottom: 2004,
+      t1Ms: 7_000_000,
+      confirmationTimeMs: 7_120_000,
+      isMitigated: false,
+    });
+    const eventsM1 = detectEngulfEventsAndTagBoxes({
+      boxes: [h1Box, preExistingM1],
+      mtfCandles: { '1m': candles },
+      chartCandles: candles,
+      settings,
+      pipSize: 0.1,
+      latestTimeMs: 10_300_000,
+    });
+
+    expect(eventsM1).toHaveLength(1);
+    expect(eventsM1[0].isPureEngulf).toBe(false);
+    expect(eventsM1[0].landedInBoxId).toBe('m1_below');
   });
 
   it('marks Pure ENG for an M5 ▲ box that was already enclosed inside parent H1 ▲ (Exception 2)', () => {

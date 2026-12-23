@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chart } from 'klinecharts';
 import { X, Crosshair, Crown, ChevronLeft, ChevronRight, Eye } from 'lucide-react';
 import { sliceCandlesAtReplayTime } from '../../services/replayEngine';
@@ -7,6 +7,7 @@ import { Candle, LiveTick, ReplayState, SymbolInfo, Timeframe } from '../../type
 import { backtestApi } from '../backtest/backtestApi';
 import { EXIT_MODEL_SHORT_LABELS } from '../dashboard/nodeTypeTable';
 import { loadMtfCandleBundle } from '../engine/mtfDataManager';
+import { resolveExplanationNodes, type ExplanationOverlay } from '../engine/nodeExplanation';
 import { emptyFlagProSnapshot } from '../engine/pipeline';
 import { ChartWorkerClient } from './chartWorkerClient';
 import {
@@ -85,6 +86,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
   // Subscribe ONLY to settings so ChartContainer NEVER re-renders on hover, focus, or snapshot churn!
   const settings = useFlagProStore((s) => s.settings);
 
+  const explanationRef = useRef<ExplanationOverlay | null>(null);
   const renderNonceRef = useRef<number>(1);
   const tradeLedgerRef = useRef<TradeLedger>(createTradeLedger());
   const clientRef = useRef<ChartWorkerClient | null>(null);
@@ -431,6 +433,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
           snapshot, settings, digits, focusedBoxId: state.focusedBoxId,
           inspectedTrade: state.inspectedTrade, inspectedTrades: state.inspectedTrades,
           replayTimeMs: replay?.isActive && !replay.isSelectingCut ? replay.replayTimeMs : undefined,
+          explanation: explanationRef.current,
           isolatedChainBoxIds: state.isolatedCausalChain?.boxIds ?? null,
         });
         if (paneId === 'pane-1') publishFlagProSnapshot(snapshot);
@@ -487,75 +490,74 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     chartRef,
   ]);
 
-  // 1b. Instant `< 1ms` Focus / IsolatedChain / InspectedTrade Redraw (ZERO pipeline recomputation!)
-  useEffect(() => {
-    let prevFocus = useFlagProStore.getState().focusedBoxId;
-    let prevIsolatedChain = useFlagProStore.getState().isolatedCausalChain;
-    let prevInspected = useFlagProStore.getState().inspectedTrade;
-    let prevInspectedTrades = useFlagProStore.getState().inspectedTrades;
-    const unsub = useFlagProStore.subscribe((st) => {
-      if (
-        st.focusedBoxId === prevFocus &&
-        st.isolatedCausalChain === prevIsolatedChain &&
-        st.inspectedTrade === prevInspected &&
-        st.inspectedTrades === prevInspectedTrades
-      ) {
-        return;
-      }
-      prevFocus = st.focusedBoxId;
-      prevIsolatedChain = st.isolatedCausalChain;
-      prevInspected = st.inspectedTrade;
-      prevInspectedTrades = st.inspectedTrades;
+  // Redraw just the canvas for inspection, focus, isolation and explanation changes.
+  const redrawOverlay = useCallback(() => {
+    const st = useFlagProStore.getState();
+    const inp = latestInputsRef.current;
+    const snap = st.snapshotsByPane[inp.paneId] ?? null;
+    const activeReplayTs =
+      inp.replay?.isActive && !inp.replay.isSelectingCut && inp.replay.replayTimeMs > 0
+        ? inp.replay.replayTimeMs
+        : undefined;
+    setFlagProPaneRenderPayload(inp.paneId, {
+      snapshot: snap,
+      settings: st.settings,
+      focusedBoxId: st.focusedBoxId,
+      digits: inp.digits,
+      inspectedTrade: st.inspectedTrade,
+      inspectedTrades: st.inspectedTrades,
+      replayTimeMs: activeReplayTs,
+      explanation: explanationRef.current,
+      isolatedChainBoxIds: st.isolatedCausalChain?.boxIds ?? null,
+    });
 
-      const inp = latestInputsRef.current;
-      const snap = st.snapshotsByPane[inp.paneId] ?? null;
-      const activeReplayTs =
-        inp.replay?.isActive && !inp.replay.isSelectingCut && inp.replay.replayTimeMs > 0
-          ? inp.replay.replayTimeMs
-          : undefined;
-      setFlagProPaneRenderPayload(inp.paneId, {
-        snapshot: snap,
-        settings: st.settings,
-        focusedBoxId: st.focusedBoxId,
-        digits: inp.digits,
-        inspectedTrade: st.inspectedTrade,
-        inspectedTrades: st.inspectedTrades,
-        replayTimeMs: activeReplayTs,
-        isolatedChainBoxIds: st.isolatedCausalChain?.boxIds ?? null,
-      });
-
-      const chart = chartRef.current;
-      const hasInspectOverlay = Boolean(st.inspectedTrade) || st.inspectedTrades.length > 0;
-      if (chart) {
-        if (hasInspectOverlay && mountedOnChartInstanceRef.current !== chart) {
-          try {
-            chart.createIndicator(
-              {
-                name: FLAGPRO_INDICATOR_NAME,
-                calcParams: [inp.paneId, renderNonceRef.current],
-                styles: { tooltip: { showRule: 'none' } } as any,
-              },
-              true,
-              { id: 'candle_pane' }
-            );
-            mountedOnChartInstanceRef.current = chart;
-          } catch {}
-        }
-        renderNonceRef.current += 1;
+    const chart = chartRef.current;
+    const hasInspectOverlay = Boolean(st.inspectedTrade) || st.inspectedTrades.length > 0;
+    if (chart) {
+      if (hasInspectOverlay && mountedOnChartInstanceRef.current !== chart) {
         try {
-          chart.overrideIndicator(
+          chart.createIndicator(
             {
               name: FLAGPRO_INDICATOR_NAME,
               calcParams: [inp.paneId, renderNonceRef.current],
               styles: { tooltip: { showRule: 'none' } } as any,
             },
-            'candle_pane'
+            true,
+            { id: 'candle_pane' }
           );
+          mountedOnChartInstanceRef.current = chart;
         } catch {}
       }
-    });
-    return unsub;
-  }, [paneId, chartRef]);
+      renderNonceRef.current += 1;
+      try {
+        chart.overrideIndicator(
+          {
+            name: FLAGPRO_INDICATOR_NAME,
+            calcParams: [inp.paneId, renderNonceRef.current],
+            styles: { tooltip: { showRule: 'none' } } as any,
+          },
+          'candle_pane'
+        );
+      } catch {}
+    }
+  }, [chartRef]);
+
+  const onExplanationChange = useCallback((value: ExplanationOverlay | null) => {
+    if (value === explanationRef.current) return;
+    explanationRef.current = value;
+    redrawOverlay();
+  }, [redrawOverlay]);
+
+  const onNavigate = useCallback((timeMs: number) => {
+    chartRef.current?.scrollToTimestamp(timeMs, 220);
+  }, [chartRef]);
+
+  useEffect(() => useFlagProStore.subscribe((st, prev) => {
+    if (st.focusedBoxId !== prev.focusedBoxId ||
+        st.isolatedCausalChain !== prev.isolatedCausalChain ||
+        st.inspectedTrade !== prev.inspectedTrade ||
+        st.inspectedTrades !== prev.inspectedTrades) redrawOverlay();
+  }), [redrawOverlay]);
 
   // Clear replay-inspected trade automatically when Bar Replay exits (normal mode stays active)
   const wasReplayActiveRef = useRef<boolean>(Boolean(replay?.isActive));
@@ -596,7 +598,7 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
       const ev = pendingEvent;
       if (!ev) return;
 
-      if (activeTool) {
+      if (activeTool || explanationRef.current || downPos) {
         if (useFlagProStore.getState().hoveredBoxByPane[paneId]) {
           useFlagProStore.getState().setPaneHoveredBox(paneId, null);
         }
@@ -615,8 +617,9 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
         return;
       }
 
-      const nextX = Math.min(rect.width - 340, Math.max(8, px + 14));
-      const nextY = Math.min(rect.height - 250, Math.max(8, py + 14));
+      // Offset the hover card away from the cursor so it never blocks clicking/selecting chart boxes.
+      const nextX = px + 356 <= rect.width ? px + 18 : Math.max(4, px - 346);
+      const nextY = Math.max(4, Math.min(rect.height - 254, py + 14));
 
       if (
         prev &&
@@ -647,12 +650,13 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
       }
     };
 
-    const onMouseLeave = () => {
+    const onMouseLeave = (event: MouseEvent) => {
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
       pendingEvent = null;
+      if ((event.relatedTarget as Element | null)?.closest?.('[data-flagpro-hover]')) return;
       if (useFlagProStore.getState().hoveredBoxByPane[paneId]) {
         useFlagProStore.getState().setPaneHoveredBox(paneId, null);
       }
@@ -944,6 +948,8 @@ export function useFlagProChartMount(params: UseFlagProChartMountParams) {
     hoveredBox: null as HoveredFlagBoxState | null,
     focusedBoxId: null as string | null,
     clearFocus,
+    onExplanationChange,
+    onNavigate,
     digits,
     paneId,
   };
@@ -963,6 +969,8 @@ export const FlagProChartHud: React.FC<{
   focusedBoxId?: string | null;
   focusedBox?: FlagBoxItem | null;
   onClearFocus: ClearFocusCallback;
+  onExplanationChange?: (overlay: ExplanationOverlay | null) => void;
+  onNavigate?: (timeMs: number) => void;
   digits: number;
   paneId?: string;
 }> = ({
@@ -970,6 +978,8 @@ export const FlagProChartHud: React.FC<{
   focusedBoxId: propFocusedBoxId,
   focusedBox: propFocusedBox,
   onClearFocus,
+  onExplanationChange,
+  onNavigate,
   digits,
   paneId: propPaneId,
 }) => {
@@ -1051,6 +1061,53 @@ export const FlagProChartHud: React.FC<{
   });
   const passport = hoveredBox?.box.passport;
   const focusedPassport = focusedBox?.passport;
+  const [details, setDetails] = useState<{
+    rootId: string; focusId: string | null; selectedIndex: number;
+  } | null>(null);
+  const snapshot = useFlagProStore(s =>
+    (focusedPassport || passport || details) ? s.snapshotsByPane[resolvedPaneId] : undefined
+  );
+  const focusRows = useMemo(() => resolveExplanationNodes(focusedBox, snapshot), [focusedBox, snapshot]);
+  const hoverRows = useMemo(() => resolveExplanationNodes(hoveredBox?.box, snapshot), [hoveredBox?.box, snapshot]);
+  // Keep the panel alive after leaving the hover card. Refresh from the current
+  // pane so a replay rewind can never keep an old pivot or ancestor on screen.
+  const rootId = details?.focusId === focusedBoxId ? details?.rootId : null;
+  const rows = useMemo(() => {
+    if (!rootId) return [];
+    if (focusedBox?.id === rootId) return focusRows;
+    const box = snapshot?.boxes.find(b => b.id === rootId);
+    if (box) return resolveExplanationNodes(box, snapshot);
+    return !snapshot && hoveredBox?.box.id === rootId ? hoverRows : [];
+  }, [rootId, focusedBox, focusRows, snapshot, hoveredBox?.box.id, hoverRows]);
+  const open = rows.length > 0;
+  const selectedIndex = details?.selectedIndex ?? -1;
+  useEffect(() => {
+    if (details && !open) setDetails(null);
+    onExplanationChange?.(open ? { nodes: rows, selectedIndex } : null);
+  }, [details, open, rows, selectedIndex, onExplanationChange]);
+  useEffect(() => () => onExplanationChange?.(null), [onExplanationChange]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      setDetails(null);
+    };
+    window.addEventListener('keydown', close, true);
+    return () => window.removeEventListener('keydown', close, true);
+  }, [open]);
+  const explanationButton = (id: string) => (
+    <button
+      type="button" aria-label="اجزای توضیح" aria-expanded={rootId === id && open}
+      className="ms-2 inline-flex items-center gap-1 rounded border border-cyan-400/40 bg-cyan-400/10 px-1.5 py-0.5 text-cyan-200 hover:bg-cyan-400/20"
+      onClick={() => {
+        useFlagProStore.getState().setPaneHoveredBox(resolvedPaneId, null);
+        setDetails(rootId === id ? null : { rootId: id, focusId: focusedBoxId, selectedIndex: -1 });
+      }}
+    >
+      <Eye className="h-3 w-3" /> اجزای توضیح
+    </button>
+  );
   const showInspectBanner =
     resolvedPaneId === 'pane-1' && (inspectedTrades.length > 0 || Boolean(inspectedTrade));
   const currentInspectTrade =
@@ -1183,6 +1240,7 @@ export const FlagProChartHud: React.FC<{
             <div className="text-[10.5px] leading-relaxed border-t border-[#2a2e39] pt-1 space-y-0.5">
               <div className="text-white font-medium">
                 {focusedPassport.descriptionFa}
+                {focusedBox && focusRows.length > 0 && explanationButton(focusedBox.id)}
               </div>
               {focusedPassport.reactedByIps && focusedPassport.reactedByIps.length > 0 && (
                 <div className="text-[#ff9800] font-semibold text-[10px]">
@@ -1320,7 +1378,36 @@ export const FlagProChartHud: React.FC<{
         </div>
       )}
 
-      {hoveredBox && (() => {
+      {open && details && (
+        <div dir="rtl" role="dialog" aria-label="اجزای توضیح گره"
+          className="absolute bottom-8 right-3 z-[31] w-[320px] max-w-[94%] max-h-[55%] overflow-y-auto rounded-lg border border-cyan-400/50 bg-[#131722]/95 text-[11px] text-slate-100 shadow-xl">
+          <div className="sticky top-0 flex items-center justify-between gap-2 border-b border-[#363a45] bg-[#131722] px-3 py-2">
+            <span className="font-bold text-cyan-200">اجزای توضیح · <bdi>{rows[0].title}</bdi></span>
+            <button type="button" aria-label="بستن اجزای توضیح" onClick={() => setDetails(null)}
+              className="rounded p-1 hover:bg-slate-700"><X className="h-4 w-4" /></button>
+          </div>
+          {rows.map((row, i) => (
+            <button type="button" key={i} data-box-id={row.box.id} aria-pressed={i === selectedIndex}
+              className={`flex w-full items-start gap-2 border-b border-[#2a2e39] px-3 py-2 text-right hover:bg-slate-700/60 ${i === selectedIndex ? 'bg-cyan-900/50' : ''}`}
+              onClick={() => {
+                setDetails({ ...details, selectedIndex: i });
+                onNavigate?.(row.timeMs);
+              }}>
+              <span className={`min-w-5 rounded text-center font-mono font-bold text-slate-950 ${i === selectedIndex ? 'bg-white' : 'bg-cyan-300'}`}>{i + 1}</span>
+              <span className="space-y-0.5">
+                <bdi className="block font-semibold">{row.title}{row.price != null && ` @ ${row.price.toFixed(digits)}`}</bdi>
+                <span className="block text-slate-300">
+                  <bdi>{row.tfTag}</bdi> · {row.isBullish ? 'صعودی' : 'نزولی'} · <bdi>{row.role}</bdi>
+                  {row.generation > 0 && ` · سواپ نسل ${row.generation}`}
+                </span>
+                <span className="block text-cyan-200">{row.reason}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {!open && hoveredBox && (() => {
         const hoverReactions = passport?.reactions ?? hoveredBox.box.reactions ?? [];
         const hoverReactionCount =
           passport?.reactionCount ??
@@ -1337,7 +1424,9 @@ export const FlagProChartHud: React.FC<{
         <div
           dir="rtl"
           style={{ left: hoveredBox.x, top: hoveredBox.y }}
-          className="absolute z-[29] pointer-events-none w-[328px] rounded-md bg-[#131722]/95 border border-[#363a45] p-2.5 shadow-2xl text-[11px] text-[#d1d4dc] space-y-1.5"
+          data-flagpro-hover={resolvedPaneId}
+          onMouseLeave={() => useFlagProStore.getState().setPaneHoveredBox(resolvedPaneId, null)}
+          className={`absolute z-[29] ${hoverRows.length ? 'pointer-events-auto' : 'pointer-events-none'} w-[328px] max-h-[min(250px,100%)] overflow-y-auto rounded-md bg-[#131722]/95 border border-[#363a45] p-2.5 shadow-2xl text-[11px] text-[#d1d4dc] space-y-1.5`}
         >
           {/* Layer 1: Concise Node Title + Fresh/Tested/Mitigated Badge */}
           <div className="flex items-center justify-between border-b border-[#2a2e39] pb-1">
@@ -1374,6 +1463,7 @@ export const FlagProChartHud: React.FC<{
           {passport && (
             <div className="rounded bg-[#1e222d]/90 border border-[#2a2e39] px-2 py-1 text-[10.5px] leading-relaxed text-white">
               {passport.descriptionFa}
+              {hoverRows.length > 0 && explanationButton(hoveredBox.box.id)}
             </div>
           )}
 

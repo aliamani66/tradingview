@@ -20,10 +20,11 @@ function lowerBoundTs(candles: readonly Candle[], ts: number): number {
 }
 
 /**
- * Detects `ENG` and `Pure ENG` events on mitigated boxes that did NOT become a `Swap`,
- * strictly obeying No Look-Ahead (`<= latestTimeMs`) and the two owner exceptions for Pure ENG:
- *  1) Ignore micro TFs (`1m`, `5m`, `15m`) as landing boxes.
- *  2) Ignore an enclosing parent box that already overlapped/contained the engulfed box.
+ * Detects `ENG` and `Pure ENG` events on mitigated M5+ boxes that did NOT become a `Swap`,
+ * strictly obeying No Look-Ahead (`<= latestTimeMs`):
+ *  - Any pre-existing live same-direction box (`1m` through `1W`) containing the wick tip
+ *    makes it a standard `ENG` (not `Pure ENG`).
+ *  - Exception: ignore an enclosing higher-TF parent box that already overlapped/contained the engulfed box.
  */
 export function detectEngulfEventsAndTagBoxes(params: {
   boxes: FlagBoxItem[];
@@ -108,21 +109,20 @@ export function detectEngulfEventsAndTagBoxes(params: {
 
     if (!(wickTimeMs > 0 && returnTimeMs > 0)) continue;
 
-    // Determine Pure ENG vs landed-in-HTF-box ENG with the 2 mandatory owner exceptions
+    // Determine Pure ENG vs landed-in-box ENG (any pre-existing live same-direction box from M1 to W1 counts)
     const boxSec = FLAGPRO_TF_SECONDS[box.tf];
     let landedInBoxId: string | undefined;
 
     for (let j = 0; j < boxes.length; j++) {
       const cand = boxes[j];
       if (cand.id === box.id) continue;
-      // Exception 1: ignore micro timeframes (M1, M5, M15)
-      if (cand.tf === '1m' || cand.tf === '5m' || cand.tf === '15m') continue;
       if (resolveTradeDirection(cand, settings) !== isBull) continue;
-      if (cand.t1Ms > wickTimeMs) continue;
+      if (cand.t1Ms >= wickTimeMs) continue;
+      if (cand.confirmationTimeMs > 0 && cand.confirmationTimeMs > wickTimeMs) continue;
       if (cand.isMitigated && (cand.mitigationTimeMs ?? 0) < wickTimeMs) continue;
       if (!(wickPrice >= cand.bottom && wickPrice <= cand.top)) continue;
 
-      // Exception 2: ignore an enclosing parent box that already overlapped/contained `box`
+      // Exception: ignore an enclosing higher-TF parent box that already overlapped/contained `box`
       if (
         FLAGPRO_TF_SECONDS[cand.tf] > boxSec &&
         cand.bottom <= box.top &&

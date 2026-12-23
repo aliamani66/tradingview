@@ -1201,14 +1201,16 @@ describe('P2-07: boxExtension Pass 2 integration with swapMatcher and walkCache 
       // Post-break pullback M15 ▼ [3636..3653] broke Blue bottom, pulled back, and dropped -> IS Swap of Blue!
       expect(postBreakBear.isSwap).toBe(true);
       expect(postBreakBear.swapParentBoxId).toBe('blue_h1_bull');
-      expect(blue.passport?.causalChainBoxIds).toEqual(['blue_h1_bull', 'post_break_m15_bear']);
+      expect(postBreakBear.passport?.causalChainBoxIds).toEqual(['blue_h1_bull', 'post_break_m15_bear']);
+      // Ancestors + self only: Blue does not pull future descendant postBreakBear into its causal chain
+      expect(blue.passport?.causalChainBoxIds).toEqual(['blue_h1_bull']);
 
       // Yellow H1 ▲ straddles Orange top (3700) -> Swap1 of Orange ONLY (Blue is NOT in Yellow's chain!)
       expect(yellow.isSwap).toBe(true);
       expect(yellow.swapParentBoxId).toBe('orange_h1_bear');
       expect(yellow.passport?.swapGeneration).toBe(1);
       expect(yellow.passport?.causalChainBoxIds).toEqual(['orange_h1_bear', 'yellow_h1_bull']);
-      expect(orange.passport?.causalChainBoxIds).toEqual(['orange_h1_bear', 'yellow_h1_bull']);
+      expect(orange.passport?.causalChainBoxIds).toEqual(['orange_h1_bear']);
     }
   });
 
@@ -1400,15 +1402,12 @@ describe('P2-07: boxExtension Pass 2 integration with swapMatcher and walkCache 
         'm5_bull_swap3',
         'm1_bear_swap4',
       ];
-      expect(m1Rs.passport?.causalChainBoxIds).toEqual(expectedFullChain);
-      expect(m15Bear.passport?.causalChainBoxIds).toEqual(expectedFullChain);
-      expect(m5Bull.passport?.causalChainBoxIds).toEqual(expectedFullChain);
+      // Ancestors + self only: each node sees the exact prefix that led up to it
+      expect(m1Rs.passport?.causalChainBoxIds).toEqual(expectedFullChain.slice(0, 2));
+      expect(m15Bear.passport?.causalChainBoxIds).toEqual(expectedFullChain.slice(0, 3));
+      expect(m5Bull.passport?.causalChainBoxIds).toEqual(expectedFullChain.slice(0, 4));
       expect(m1BearTail.passport?.causalChainBoxIds).toEqual(expectedFullChain);
-      expect(m5Decoy.passport?.causalChainBoxIds).toEqual([
-        'm5_inner_flag_decoy',
-        'm5_bull_swap3',
-        'm1_bear_swap4',
-      ]);
+      expect(m5Decoy.passport?.causalChainBoxIds).toEqual(['m5_inner_flag_decoy']);
     }
   });
 
@@ -1520,10 +1519,7 @@ describe('P2-07: boxExtension Pass 2 integration with swapMatcher and walkCache 
         'm1_bear_rs_swap4',
         'm5_bull_flag_enclosing',
       ]);
-      expect(m1Parent.passport?.causalChainBoxIds).toEqual([
-        'm1_bear_rs_swap4',
-        'm5_bull_flag_enclosing',
-      ]);
+      expect(m1Parent.passport?.causalChainBoxIds).toEqual(['m1_bear_rs_swap4']);
     }
   });
 
@@ -1643,25 +1639,460 @@ describe('P2-07: boxExtension Pass 2 integration with swapMatcher and walkCache 
         digits: 2,
       });
 
-      const [m15Bull, m5Bull, m1Bear] = boxes;
+      const [m15Bull, m5Bull, m1Bear, m5Next] = boxes;
       // Primary parent remains major M15 ▲ so naming/dashboard stay clean
       expect(m1Bear.swapParentBoxId).toBe('m15_bull_parent');
       // Both broken parents are preserved in swapParentBoxIds
       expect(m1Bear.swapParentBoxIds).toEqual(
         expect.arrayContaining(['m15_bull_parent', 'm5_bull_parent'])
       );
-      // Both M15 ▲ and M5 ▲ continue cleanly through M1 ▼ -> M5 ▲ Next!
-      expect(m15Bull.passport?.causalChainBoxIds).toEqual([
+      // Leaf M5 Next resolves the unified chain picking the higher-TF tie-breaker (M15 ▲ -> M1 ▼ -> M5 ▲)
+      expect(m5Next.passport?.causalChainBoxIds).toEqual([
         'm15_bull_parent',
         'm1_bear_shared_swap',
         'm5_bull_next_swap',
       ]);
-      expect(m5Bull.passport?.causalChainBoxIds).toEqual([
-        'm5_bull_parent',
-        'm1_bear_shared_swap',
-        'm5_bull_next_swap',
-      ]);
+      expect(m15Bull.passport?.causalChainBoxIds).toEqual(['m15_bull_parent']);
+      expect(m5Bull.passport?.causalChainBoxIds).toEqual(['m5_bull_parent']);
     }
+  });
+
+  it('allows downward H1 ▲ -> M1 ▼ Swap directly on broken edge when no H1/M15/M5 breaker exists, while preferring M5 ▼ if present', () => {
+    const MIN = 60_000;
+    const H1 = 3_600_000;
+    const t0 = 150_000_000;
+    const srcH1Bull = makeBox({
+      id: 'h1_bull_src',
+      tf: '1h',
+      tfTag: 'H1',
+      isBullish: true,
+      top: 3607.0,
+      bottom: 3593.5,
+      t1Ms: t0,
+      t2Ms: t0 + H1,
+      bottomPivotTimeMs: t0,
+      topPivotTimeMs: t0 + H1,
+      formationTimeMs: t0 + H1,
+      confirmationTimeMs: t0 + 2 * H1,
+    });
+    const m1BearOnEdge = makeBox({
+      id: 'm1_bear_on_h1_edge',
+      tf: '1m',
+      tfTag: 'M1',
+      isBullish: false,
+      top: 3594.0,
+      bottom: 3591.66,
+      t1Ms: t0 + 4 * H1,
+      t2Ms: t0 + 4 * H1 + 3 * MIN,
+      bottomPivotTimeMs: t0 + 4 * H1,
+      topPivotTimeMs: t0 + 4 * H1 + 3 * MIN,
+      formationTimeMs: t0 + 4 * H1 + 3 * MIN,
+      confirmationTimeMs: t0 + 4 * H1 + 4 * MIN,
+    });
+    const m5BearOnEdge = makeBox({
+      id: 'm5_bear_on_h1_edge',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: false,
+      top: 3594.5,
+      bottom: 3591.5,
+      t1Ms: t0 + 4 * H1,
+      t2Ms: t0 + 4 * H1 + 5 * MIN,
+      bottomPivotTimeMs: t0 + 4 * H1,
+      topPivotTimeMs: t0 + 4 * H1 + 5 * MIN,
+      formationTimeMs: t0 + 4 * H1 + 5 * MIN,
+      confirmationTimeMs: t0 + 4 * H1 + 10 * MIN,
+    });
+
+    // Only M1 ▼ on the broken H1 edge -> M1 ▼ wins!
+    expect(
+      findBestSwapCandidateIndex({
+        boxes: [srcH1Bull, m1BearOnEdge],
+        srcIdx: 0,
+        srcIsBull: true,
+        startSearchMs: srcH1Bull.confirmationTimeMs,
+        breakTimeMs: t0 + 4 * H1,
+        breakPrice: 3593.5,
+        pipSize: 0.1,
+      })
+    ).toBe(1);
+
+    // When M5 ▼ is also on the broken H1 edge -> M5 ▼ still beats M1 ▼!
+    expect(
+      findBestSwapCandidateIndex({
+        boxes: [srcH1Bull, m1BearOnEdge, m5BearOnEdge],
+        srcIdx: 0,
+        srcIsBull: true,
+        startSearchMs: srcH1Bull.confirmationTimeMs,
+        breakTimeMs: t0 + 4 * H1,
+        breakPrice: 3593.5,
+        pipSize: 0.1,
+      })
+    ).toBe(2);
+  });
+
+  it('prefers earlier edge-straddle M1 ▲ over a later higher non-enclosing M5 ▲ (order-independent)', () => {
+    const MIN = 60_000;
+    const t0 = 1_700_000_000_000;
+    const srcM15Bear = makeBox({
+      id: 'src_m15_bear',
+      tf: '15m',
+      tfTag: 'M15',
+      isBullish: false,
+      top: 3594.8,
+      bottom: 3586.0,
+      t1Ms: t0,
+      t2Ms: t0 + 15 * MIN,
+      topPivotTimeMs: t0,
+      bottomPivotTimeMs: t0 + 15 * MIN,
+      formationTimeMs: t0 + 15 * MIN,
+      confirmationTimeMs: t0 + 30 * MIN,
+    });
+    const breakTimeMs = t0 + 120 * MIN;
+    const m1Early = makeBox({
+      id: 'm1_early_on_edge',
+      tf: '1m',
+      tfTag: 'M1',
+      isBullish: true,
+      top: 3595.4,
+      bottom: 3591.5,
+      t1Ms: breakTimeMs,
+      t2Ms: breakTimeMs + 4 * MIN,
+      topPivotTimeMs: breakTimeMs + 1 * MIN,
+      bottomPivotTimeMs: breakTimeMs + 4 * MIN,
+      formationTimeMs: breakTimeMs + 4 * MIN,
+      confirmationTimeMs: breakTimeMs + 10 * MIN,
+    });
+    const m5LaterNonEnclosing = makeBox({
+      id: 'm5_later_higher',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: true,
+      top: 3598.5,
+      bottom: 3592.3, // strictly above m1Early.bottom (3591.5) -> does NOT enclose m1Early
+      t1Ms: breakTimeMs + 10 * MIN,
+      t2Ms: breakTimeMs + 22 * MIN,
+      topPivotTimeMs: breakTimeMs + 13 * MIN,
+      bottomPivotTimeMs: breakTimeMs + 20 * MIN,
+      formationTimeMs: breakTimeMs + 20 * MIN,
+      confirmationTimeMs: breakTimeMs + 25 * MIN,
+    });
+
+    // Regardless of candidate order, m1Early (on the broken edge & formed before m5Later started) wins!
+    expect(
+      findBestSwapCandidateIndex({
+        boxes: [srcM15Bear, m1Early, m5LaterNonEnclosing],
+        srcIdx: 0,
+        srcIsBull: false,
+        startSearchMs: srcM15Bear.confirmationTimeMs,
+        breakTimeMs,
+        breakPrice: 3594.8,
+        pipSize: 0.1,
+      })
+    ).toBe(1);
+    expect(
+      findBestSwapCandidateIndex({
+        boxes: [srcM15Bear, m5LaterNonEnclosing, m1Early],
+        srcIdx: 0,
+        srcIsBull: false,
+        startSearchMs: srcM15Bear.confirmationTimeMs,
+        breakTimeMs,
+        breakPrice: 3594.8,
+        pipSize: 0.1,
+      })
+    ).toBe(2);
+
+    // If M5 DOES enclose m1Early (bottom <= m1Early.bottom && top >= m1Early.top), M5 wins as before
+    const m5Enclosing = makeBox({
+      ...m5LaterNonEnclosing,
+      id: 'm5_enclosing',
+      bottom: 3591.0,
+    });
+    expect(
+      findBestSwapCandidateIndex({
+        boxes: [srcM15Bear, m1Early, m5Enclosing],
+        srcIdx: 0,
+        srcIsBull: false,
+        startSearchMs: srcM15Bear.confirmationTimeMs,
+        breakTimeMs,
+        breakPrice: 3594.8,
+        pipSize: 0.1,
+      })
+    ).toBe(2);
+  });
+
+  it('rejects a late M5 box formed long after an H1 break (on a subsequent leg)', () => {
+    const H = 3_600_000;
+    const M = 60_000;
+    const t0 = 1_700_000_000_000;
+    const srcH1Bear = makeBox({
+      id: 'h1_bear_src',
+      tf: '1h',
+      tfTag: 'H1',
+      isBullish: false,
+      top: 3605,
+      bottom: 3588,
+      t1Ms: t0,
+      topPivotTimeMs: t0,
+      bottomPivotTimeMs: t0 + H,
+      formationTimeMs: t0 + H,
+      confirmationTimeMs: t0 + 2 * H,
+    });
+    const breakTimeMs = t0 + 3 * H;
+    // M5 bullish box formed 90 minutes AFTER the H1 break (on a later swing/leg)
+    const lateM5Bull = makeBox({
+      id: 'm5_late_bull',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: true,
+      top: 3614,
+      bottom: 3606,
+      t1Ms: breakTimeMs + 90 * M,
+      bottomPivotTimeMs: breakTimeMs + 90 * M,
+      topPivotTimeMs: breakTimeMs + 95 * M,
+      formationTimeMs: breakTimeMs + 95 * M,
+      confirmationTimeMs: breakTimeMs + 100 * M,
+    });
+    expect(
+      findBestSwapCandidateIndex({
+        boxes: [srcH1Bear, lateM5Bull],
+        srcIdx: 0,
+        srcIsBull: false,
+        startSearchMs: srcH1Bear.confirmationTimeMs,
+        breakTimeMs,
+        breakPrice: 3605,
+        pipSize: 0.1,
+      })
+    ).toBe(-1);
+  });
+
+  it('does NOT rewire an inner child Swap to a promoted outer major box that the child never broke', () => {
+    const M = 60_000;
+    const t0 = 1_700_000_000_000;
+    // Bar 5 breaks priorBearRoot upward (2012); bar 15 breaks innerM5Bull downward (2006) while staying strictly INSIDE outerH1Bull [2000..2020]
+    const candles: Candle[] = Array.from({ length: 30 }, (_, i) => {
+      const timestamp = t0 + i * M;
+      let open = 2010;
+      let high = 2011;
+      let low = 2009;
+      let close = 2010;
+      if (i === 5) {
+        open = 2009; high = 2016; low = 2008.5; close = 2015;
+      } else if (i === 15) {
+        open = 2012; high = 2013; low = 2005; close = 2006;
+      }
+      return { timestamp, open, high, low, close, volume: 20 };
+    });
+
+    const priorBearRoot = makeBox({
+      id: 'prior_bear_root',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: false,
+      top: 2012,
+      bottom: 2007,
+      t1Ms: t0,
+      t2Ms: t0 + 2 * M,
+      topPivotTimeMs: t0,
+      bottomPivotTimeMs: t0 + 2 * M,
+      formationTimeMs: t0 + 2 * M,
+      confirmationTimeMs: t0 + 3 * M,
+    });
+    const innerM5Bull = makeBox({
+      id: 'inner_m5_bull',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: true,
+      top: 2015,
+      bottom: 2008,
+      t1Ms: t0 + 4 * M,
+      t2Ms: t0 + 6 * M,
+      bottomPivotTimeMs: t0 + 4 * M,
+      topPivotTimeMs: t0 + 6 * M,
+      formationTimeMs: t0 + 6 * M,
+      confirmationTimeMs: t0 + 7 * M,
+    });
+    const outerH1Bull = makeBox({
+      id: 'outer_h1_bull',
+      tf: '1h',
+      tfTag: 'H1',
+      isBullish: true,
+      top: 2020,
+      bottom: 2000,
+      t1Ms: t0 + 4 * M,
+      t2Ms: t0 + 8 * M,
+      bottomPivotTimeMs: t0 + 4 * M,
+      topPivotTimeMs: t0 + 8 * M,
+      formationTimeMs: t0 + 8 * M,
+      confirmationTimeMs: t0 + 9 * M,
+    });
+    // M15 ▼ completely inside outerH1Bull [2000..2020]: breaks innerM5Bull bottom (2008) at bar 15, NEVER breaks outerH1Bull bottom (2000)
+    const innerM15Bear = makeBox({
+      id: 'inner_m15_bear',
+      tf: '15m',
+      tfTag: 'M15',
+      isBullish: false,
+      top: 2013,
+      bottom: 2005,
+      t1Ms: t0 + 14 * M,
+      t2Ms: t0 + 16 * M,
+      topPivotTimeMs: t0 + 14 * M,
+      bottomPivotTimeMs: t0 + 16 * M,
+      formationTimeMs: t0 + 16 * M,
+      confirmationTimeMs: t0 + 17 * M,
+    });
+
+    const boxes = [priorBearRoot, innerM5Bull, outerH1Bull, innerM15Bear];
+    applyForwardExtensionAndSwaps({
+      boxes,
+      chartCandles: candles,
+      chartTf: '1m',
+      mtfCandles: { '1m': candles, '5m': candles, '15m': candles, '1h': candles },
+      settings: { ...DEFAULT_FLAGPRO_SETTINGS, enableSwap: true },
+      pipSize: 0.1,
+    });
+
+    // outerH1Bull received the promoted Swap from innerM5Bull
+    expect(outerH1Bull.isSwap).toBe(true);
+    expect(outerH1Bull.swapParentBoxId).toBe('prior_bear_root');
+    // innerM15Bear broke innerM5Bull, NOT outerH1Bull -> must NEVER be rewired to outerH1Bull!
+    expect(innerM15Bear.isSwap).toBe(true);
+    expect(innerM15Bear.swapParentBoxId).toBe('inner_m5_bull');
+    expect(innerM15Bear.swapParentBoxIds ?? []).not.toContain('outer_h1_bull');
+  });
+
+  it('prefers a same-TF enclosing ABC box over a tiny earlier M1 box that it engulfed on the same break', () => {
+    const M = 60_000;
+    const t0 = 1_700_000_000_000;
+    const srcM5Bear = makeBox({
+      id: 'm5_bear_src',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: false,
+      top: 3601,
+      bottom: 3598,
+      t1Ms: t0,
+      t2Ms: t0 + 5 * M,
+      topPivotTimeMs: t0,
+      bottomPivotTimeMs: t0 + 5 * M,
+      formationTimeMs: t0 + 5 * M,
+      confirmationTimeMs: t0 + 6 * M,
+    });
+    const breakTimeMs = t0 + 10 * M;
+    const tinyM1Early = makeBox({
+      id: 'm1_tiny_engulfed',
+      tf: '1m',
+      tfTag: 'M1',
+      isBullish: true,
+      top: 3602,
+      bottom: 3599,
+      t1Ms: breakTimeMs,
+      t2Ms: breakTimeMs + 2 * M,
+      topPivotTimeMs: breakTimeMs,
+      bottomPivotTimeMs: breakTimeMs + 2 * M,
+      formationTimeMs: breakTimeMs + 2 * M,
+      confirmationTimeMs: breakTimeMs + 3 * M,
+      isMitigated: true,
+      mitigationTimeMs: breakTimeMs + 6 * M,
+    });
+    const abcM1Enclosing = makeBox({
+      id: 'm1_abc_enclosing',
+      tf: '1m',
+      tfTag: 'M1',
+      isBullish: true,
+      top: 3603,
+      bottom: 3596,
+      t1Ms: breakTimeMs + 3 * M,
+      t2Ms: breakTimeMs + 8 * M,
+      topPivotTimeMs: breakTimeMs + 3 * M,
+      bottomPivotTimeMs: breakTimeMs + 8 * M,
+      formationTimeMs: breakTimeMs + 8 * M,
+      confirmationTimeMs: breakTimeMs + 10 * M,
+    });
+
+    expect(
+      findBestSwapCandidateIndex({
+        boxes: [srcM5Bear, tinyM1Early, abcM1Enclosing],
+        srcIdx: 0,
+        srcIsBull: false,
+        startSearchMs: srcM5Bear.confirmationTimeMs,
+        breakTimeMs,
+        breakPrice: 3601,
+        pipSize: 0.1,
+      })
+    ).toBe(2);
+    expect(
+      findBestSwapCandidateIndex({
+        boxes: [srcM5Bear, abcM1Enclosing, tinyM1Early],
+        srcIdx: 0,
+        srcIsBull: false,
+        startSearchMs: srcM5Bear.confirmationTimeMs,
+        breakTimeMs,
+        breakPrice: 3601,
+        pipSize: 0.1,
+      })
+    ).toBe(1);
+  });
+
+  it('rejects a bullish post-break box formed on the reverse down-leg BELOW a prior upward spike peak', () => {
+    const M = 60_000;
+    const t0 = 1_700_000_000_000;
+    // Orange H1 ▼ [3600..3610] breaks UP at bar 5 (high=3613), spikes to 3622 at bar 7,
+    // then reverses DOWNWARD and forms yellow M5 ▲ [3611..3615] on the down-leg at bars 10..14.
+    const candles: Candle[] = Array.from({ length: 25 }, (_, i) => {
+      const timestamp = t0 + i * M;
+      let open = 3605, high = 3607, low = 3603, close = 3605;
+      if (i === 4) { open = 3602; high = 3603; low = 3596; close = 3598; }
+      else if (i === 5) { open = 3608; high = 3613; low = 3607; close = 3612; }
+      else if (i === 7) { open = 3612; high = 3622; low = 3611; close = 3618; }
+      else if (i >= 8 && i <= 14) { open = 3614; high = 3615; low = 3611; close = 3613; }
+      else if (i >= 15) { open = 3612; high = 3613; low = 3598; close = 3600; }
+      return { timestamp, open, high, low, close, volume: 20 };
+    });
+
+    const orangeH1Bear = makeBox({
+      id: 'orange_h1_bear',
+      tf: '1h',
+      tfTag: 'H1',
+      isBullish: false,
+      top: 3610,
+      bottom: 3600,
+      t1Ms: t0,
+      t2Ms: t0 + 3 * M,
+      topPivotTimeMs: t0,
+      bottomPivotTimeMs: t0 + 3 * M,
+      formationTimeMs: t0 + 3 * M,
+      confirmationTimeMs: t0 + 4 * M,
+    });
+    const yellowM5OnDownLeg = makeBox({
+      id: 'yellow_m5_downleg',
+      tf: '5m',
+      tfTag: 'M5',
+      isBullish: true,
+      top: 3615,
+      bottom: 3610,
+      t1Ms: t0 + 10 * M,
+      t2Ms: t0 + 14 * M,
+      topPivotTimeMs: t0 + 10 * M,
+      bottomPivotTimeMs: t0 + 14 * M,
+      formationTimeMs: t0 + 14 * M,
+      confirmationTimeMs: t0 + 15 * M,
+    });
+
+    const boxes = [orangeH1Bear, yellowM5OnDownLeg];
+    applyForwardExtensionAndSwaps({
+      boxes,
+      chartCandles: candles,
+      chartTf: '1m',
+      mtfCandles: { '1m': candles, '5m': candles, '1h': candles },
+      settings: { ...DEFAULT_FLAGPRO_SETTINGS, enableSwap: true },
+      pipSize: 0.1,
+    });
+
+    expect(orangeH1Bear.isMitigated).toBe(true);
+    expect(orangeH1Bear.mitigationTimeMs).toBe(t0 + 5 * M);
+    expect(yellowM5OnDownLeg.isSwap).toBe(false);
+    expect(yellowM5OnDownLeg.swapParentBoxId).toBeUndefined();
   });
 
 });

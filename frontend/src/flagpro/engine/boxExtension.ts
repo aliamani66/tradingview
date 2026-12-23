@@ -656,6 +656,32 @@ export function applyForwardExtensionAndSwaps(params: {
     else bearCandIndices.push(k);
   }
 
+  const swapRangeCandles =
+    mtfCandles['1m'] && mtfCandles['1m'].length > 0 ? mtfCandles['1m'] : chartCandles;
+  const getSwapPriceRange =
+    swapRangeCandles.length > 0
+      ? (fromMs: number, toMs: number): { high: number; low: number } | null => {
+          if (toMs < fromMs) return null;
+          let lo = 0;
+          let hi = swapRangeCandles.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (swapRangeCandles[mid].timestamp < fromMs) lo = mid + 1;
+            else hi = mid;
+          }
+          if (lo >= swapRangeCandles.length || swapRangeCandles[lo].timestamp > toMs) return null;
+          let maxH = -Infinity;
+          let minL = Infinity;
+          for (let k = lo; k < swapRangeCandles.length; k++) {
+            const c = swapRangeCandles[k];
+            if (c.timestamp > toMs) break;
+            if (c.high > maxH) maxH = c.high;
+            if (c.low < minL) minL = c.low;
+          }
+          return maxH > -Infinity ? { high: maxH, low: minL } : null;
+        }
+      : undefined;
+
   for (let i = 0; i < totalBroken; i++) {
     let b: number;
     let recIsBull: boolean;
@@ -697,7 +723,7 @@ export function applyForwardExtensionAndSwaps(params: {
     } else if (tagMask & 4) {
       srcRole = 'LS';
     } else if (srcBox.isSwap) {
-      srcRole = 'Swap';
+      srcRole = srcBox.swapSourceRole || 'Flag';
     } else if (srcBox.mouthLinks && srcBox.mouthLinks.length > 0) {
       srcRole = 'Mouth';
     }
@@ -712,6 +738,7 @@ export function applyForwardExtensionAndSwaps(params: {
       breakPrice: recBreakPrice,
       pipSize,
       candidateIndices: wantSwapBull ? bullCandIndices : bearCandIndices,
+      getPriceRange: getSwapPriceRange,
     });
 
     if (matchedIdx >= 0) {
@@ -882,9 +909,22 @@ export function applyForwardExtensionAndSwaps(params: {
       const promotedTag = `S-${oldRole}`;
       if (oldRole && !hasTag(bestMajor.rsTags, promotedTag)) bestMajor.rsTags.push(promotedTag);
 
+      const majorBreakPrice = bestMajor.isBullish ? bestMajor.bottom : bestMajor.top;
+      const majorMitMs = bestMajor.mitigationTimeMs ?? 0;
+      const majorEdgeTol = pipSize * 2;
       for (let c = 0; c < boxes.length; c++) {
         const child = boxes[c];
         if (child === m || child === bestMajor) continue;
+        // Only rewire `child` from `m` to `bestMajor` if `child` actually broke `bestMajor`'s invalidated edge;
+        // an inner child sitting inside `bestMajor` broke `m`, never `bestMajor`!
+        const childBrokeBestMajor =
+          bestMajor.isMitigated &&
+          majorMitMs > 0 &&
+          (bestMajor.isBullish
+            ? child.bottom <= majorBreakPrice + majorEdgeTol
+            : child.top >= majorBreakPrice - majorEdgeTol) &&
+          Math.max(child.confirmationTimeMs || 0, child.formationTimeMs, child.t2Ms) >= majorMitMs;
+        if (!childBrokeBestMajor) continue;
         if (
           child._swapParentRef === m ||
           (m.id !== '' && child.swapParentBoxId === m.id)

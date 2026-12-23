@@ -22,7 +22,7 @@
 | `frontend/src/flagpro/backtest/tradePass.ts` | compute | `buildCausalPassportForTrade`, `simulateTimelineTrades`, `FlagBoxItem` | Builds a causal `allComputedBoxes` pool at `entryTimeMs` from interval boxes to restore each backtest trade's passport. |
 | `frontend/src/flagpro/engine/boxDetector.ts` | compute | `detectTimeframeFlagBoxes` | Creates the raw boxes (id, tf, pivot times, price edges, direction) from zigzag pivots. |
 | `frontend/src/flagpro/engine/boxExtension.ts` | compute, use | `applyForwardExtensionAndSwaps`, `getEffectiveBoxBullish` | Extends box end time until mitigation and sets swap flags and tags; also resolves effective polarity. |
-| `frontend/src/flagpro/engine/chainEngine.ts` | compute | `refreshBoxIdentitiesWithSwapGen`, `buildBoxPassportsAndChains`, `resolveSwapAncestors` | Rebuilds box identity and names with the swap generation and builds passports and chains. |
+| `frontend/src/flagpro/engine/chainEngine.ts` | compute | `refreshBoxIdentitiesWithSwapGen`, `buildBoxPassportsAndChains`, `resolveBestSwapAncestors` | Rebuilds box identity and names with the swap generation and builds passports and chains. |
 | `frontend/src/flagpro/engine/edgeBreakEngine.ts` | compute, use | `computeEdgeBreakEvents`, `assignDpLinks` | Reads parent boxes to find edge breaks and sets dpLinks on the child boxes. |
 | `frontend/src/flagpro/engine/engulfEngine.ts` | compute, use | `detectEngulfEventsAndTagBoxes`, `FlagBoxItem` | Detects ENG and Pure ENG sweep-and-return events on mitigated M5+ non-swap boxes and marks consumed/created boxes. |
 | `frontend/src/flagpro/engine/entryContextEngine.ts` | use | `computeEntryMarketContext`, `FlagBoxItem` | Filters causal live `FlagBoxItem[]` at `entryTimeMs` to find the nearest opposing wall and prior HTF launch box. |
@@ -30,6 +30,7 @@
 | `frontend/src/flagpro/engine/mouthEngine.ts` | compute | `assignMouthLinks` | Sets mouthLinks and renames mouth nodes. |
 | `frontend/src/flagpro/engine/nodeIdentity.ts` | use | `resolveTradeDirection`, `buildNodeIdentity` | Reads box role flags to decide trade direction and build the node identity. |
 | `frontend/src/flagpro/engine/nodeKey.ts` | use | `stableBoxKey` | Builds a stable key from timeframe and pivot bar opens so a node keeps one key across recomputes. |
+| `frontend/src/flagpro/engine/nodeExplanation.ts` | compute, use | `explanationBoxesForSnapshot`, `resolveExplanationNodes` | Keeps referenced background boxes outside trading candidates and resolves real box and pivot targets for the explanation panel. |
 | `frontend/src/flagpro/engine/pipeline.ts` | compute, carry | `runFlagProPipeline`, `activeBoxes`, `backgroundBoxes` | Runs the whole box pipeline and returns the snapshot with boxes and visibleBoxes. |
 | `frontend/src/flagpro/engine/reactionEngine.ts` | compute, use | `resolveIndepPivotSourceNodes`, `detectBoxStructuralReactions`, `getReactionRoleWeight` | Finds and promotes reaction and source nodes and marks reactions on boxes. |
 | `frontend/src/flagpro/engine/rtpEngine.ts` | compute, use | `detectRtpLinksAndTagBoxes`, `FlagBoxItem` | Detects Return to Pivot (RTP) links on confirmed M5+ boxes using the immediately preceding same-TF pivot and populates `box.rtpLink` and snapshot `rtpLines`. |

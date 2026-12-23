@@ -3,8 +3,8 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-import type { Candle } from '../../types/chart';
-import { DEFAULT_FLAGPRO_SETTINGS, FlagBoxItem, FlagProComputedSnapshot } from '../types';
+import { makeBox, makeFakeCtx, makeCandles, T0, MIN } from './fixtures/flagCanvas';
+import { DEFAULT_FLAGPRO_SETTINGS, FlagProComputedSnapshot } from '../types';
 import { buildBoxPassportsAndChains } from '../engine/chainEngine';
 import { useFlagProStore } from '../store/useFlagProStore';
 import { FlagProChartHud } from '../overlay/useFlagProChartMount';
@@ -21,106 +21,6 @@ import {
   getFlagProHitBoxAtPoint,
   setFlagProPaneRenderPayload,
 } from '../overlay/flagProCanvasLayer';
-
-const T0 = Date.UTC(2026, 11, 20, 10, 0, 0);
-const MIN = 60_000;
-
-function makeBox(partial: Partial<FlagBoxItem>): FlagBoxItem {
-  return {
-    id: partial.id ?? 'b1',
-    boxName: partial.boxName ?? 'b1',
-    tf: partial.tf ?? '5m',
-    tfTag: partial.tfTag ?? 'M5',
-    swingIdx: 0,
-    t1Ms: partial.t1Ms ?? T0,
-    shapeStartMs: partial.shapeStartMs ?? partial.t1Ms ?? T0,
-    t2Ms: partial.t2Ms ?? T0 + 10 * MIN,
-    formationTimeMs: partial.formationTimeMs ?? T0 + 10 * MIN,
-    confirmationTimeMs: partial.confirmationTimeMs ?? T0 + 12 * MIN,
-    topPivotTimeMs: partial.topPivotTimeMs ?? partial.t1Ms ?? T0,
-    bottomPivotTimeMs: partial.bottomPivotTimeMs ?? partial.t2Ms ?? T0 + 10 * MIN,
-    top: partial.top ?? 2015,
-    bottom: partial.bottom ?? 2010,
-    isMitigated: partial.isMitigated ?? false,
-    mitigationTimeMs: partial.mitigationTimeMs ?? 0,
-    baseColor: '#22c55e',
-    baseWidth: 1,
-    baseStyle: 'solid',
-    isBullish: partial.isBullish ?? true,
-    isPreIP: false,
-    isLSBull: false,
-    lsSourceTfTag: '',
-    targetIPTimeMs: 0,
-    targetIPIsHigh: false,
-    isBOFlag: false,
-    isRSBull: false,
-    isOInner: false,
-    isOInnerBull: false,
-    originSourceTfTag: '',
-    isSwap: false,
-    isSwapBull: false,
-    swapSourceRole: '',
-    swapBreakTimeMs: 0,
-    rsTags: [],
-    conciseRoleTag: '',
-    fullChainRoleTag: '',
-    displayLabel: partial.displayLabel ?? partial.id ?? 'b1',
-    nodeTypeKey: partial.nodeTypeKey ?? partial.id ?? 'b1',
-    drawColor: '#22c55e',
-    drawWidth: 1,
-    drawStyle: 'solid',
-    isMacro: false,
-    hasTradeEntered: false,
-    passesRoleFilter: true,
-    ...partial,
-  };
-}
-
-function makeFakeCtx() {
-  const filledTexts: string[] = [];
-  const ctx: any = {
-    canvas: { width: 800, height: 400 },
-    font: '',
-    fillStyle: '',
-    strokeStyle: '',
-    lineWidth: 1,
-    textAlign: 'left',
-    textBaseline: 'top',
-    save: vi.fn(),
-    restore: vi.fn(),
-    beginPath: vi.fn(),
-    rect: vi.fn(),
-    clip: vi.fn(),
-    setLineDash: vi.fn(),
-    moveTo: vi.fn(),
-    lineTo: vi.fn(),
-    stroke: vi.fn(),
-    fill: vi.fn(),
-    arc: vi.fn(),
-    fillRect: vi.fn(),
-    strokeRect: vi.fn(),
-    measureText: (txt: string) => ({ width: txt.length * 6 }),
-    fillText: (txt: string) => {
-      filledTexts.push(txt);
-    },
-  };
-  return { ctx, filledTexts };
-}
-
-function makeCandles(): Candle[] {
-  const out: Candle[] = [];
-  for (let i = 0; i < 60; i++) {
-    out.push({
-      timestamp: T0 + i * 5 * MIN,
-      open: 2010,
-      high: 2020,
-      low: 2005,
-      close: 2012,
-      volume: 100,
-    });
-  }
-  return out;
-}
 
 describe('N-91: causal chain box IDs, store toggle, HUD button, and canvas isolation', () => {
   beforeEach(() => {
@@ -210,8 +110,9 @@ describe('N-91: causal chain box IDs, store toggle, HUD button, and canvas isola
       digits: 2,
     });
     expect(swapBox.passport?.causalChainBoxIds).toEqual(['b_ls_unswapped', 'b_rs', 'b_swap']);
-    expect(rsBox.passport?.causalChainBoxIds).toEqual(['b_ls_unswapped', 'b_rs', 'b_swap']);
-    expect(unswappedLsEngBox.passport?.causalChainBoxIds).toEqual(['b_ls_unswapped', 'b_rs', 'b_swap']);
+    // Ancestors + self only (no future descendants pulled into "نمایش زنجیره")
+    expect(rsBox.passport?.causalChainBoxIds).toEqual(['b_ls_unswapped', 'b_rs']);
+    expect(unswappedLsEngBox.passport?.causalChainBoxIds).toEqual(['b_ls_unswapped']);
   });
 
   it('always renders "نمایش زنجیره" button in HUD even on root or single-node boxes', () => {
@@ -246,7 +147,7 @@ describe('N-91: causal chain box IDs, store toggle, HUD button, and canvas isola
     container.remove();
   });
 
-  it('lists every distinct Swap branch with its own "نمایش زنجیره" button and switches cleanly between branches', () => {
+  it('unifies multiple Swap ancestor paths into the single longest (most valid) causal chain with one button', () => {
     const h1Box = makeBox({
       id: 'b_h1',
       tf: '1h',
@@ -319,13 +220,10 @@ describe('N-91: causal chain box IDs, store toggle, HUD button, and canvas isola
       digits: 2,
     });
 
-    expect(m5Next.passport?.swapChainBranches).toHaveLength(2);
-    expect(m5Next.passport?.swapChainBranches?.[0].boxIds).toEqual([
-      'b_m15',
-      'b_m1_shared',
-      'b_next',
-    ]);
-    expect(m5Next.passport?.swapChainBranches?.[1].boxIds).toEqual([
+    // Unifies into the single longest path (`b_h1 -> b_m5 -> b_m1_shared -> b_next`, gen 3), no multi-branch clutter
+    expect(m5Next.passport?.swapChainBranches).toBeUndefined();
+    expect(m5Next.passport?.swapGeneration).toBe(3);
+    expect(m5Next.passport?.causalChainBoxIds).toEqual([
       'b_h1',
       'b_m5',
       'b_m1_shared',
@@ -357,21 +255,11 @@ describe('N-91: causal chain box IDs, store toggle, HUD button, and canvas isola
           b.textContent?.includes('نمایش زنجیره') ||
           b.textContent?.includes('خروج از زنجیره')
       );
-    expect(branchButtons()).toHaveLength(2);
+    expect(branchButtons()).toHaveLength(1);
 
-    // Click branch 1 -> isolates primary M15 branch
+    // Click -> isolates the single unified longest chain
     act(() => {
       branchButtons()[0].click();
-    });
-    expect(useFlagProStore.getState().isolatedCausalChain?.boxIds).toEqual([
-      'b_m15',
-      'b_m1_shared',
-      'b_next',
-    ]);
-
-    // Click branch 2 -> switches directly to secondary H1 -> M5 branch
-    act(() => {
-      branchButtons()[1].click();
     });
     expect(useFlagProStore.getState().isolatedCausalChain?.boxIds).toEqual([
       'b_h1',
@@ -380,11 +268,121 @@ describe('N-91: causal chain box IDs, store toggle, HUD button, and canvas isola
       'b_next',
     ]);
 
-    // Click branch 2 again -> clears isolation
+    // Click again -> clears isolation
     act(() => {
-      branchButtons()[1].click();
+      branchButtons()[0].click();
     });
     expect(useFlagProStore.getState().isolatedCausalChain).toBeNull();
+
+    // Now test 2 genuinely DIFFERENT direct parents (big H1 chain vs short local M1 chain):
+    // Both distinct tails must be kept, with the larger-TF / wider-timespan H1 branch ranked #1!
+    const macroH1 = makeBox({
+      id: 'macro_h1',
+      tf: '1h',
+      tfTag: 'H1',
+      isBullish: true,
+      t1Ms: T0 - 180 * MIN,
+      t2Ms: T0,
+      isMitigated: true,
+      mitigationTimeMs: T0 + 10 * MIN,
+    });
+    const localM1Root = makeBox({
+      id: 'local_m1_root',
+      tf: '1m',
+      tfTag: 'M1',
+      isBullish: false,
+      t1Ms: T0 + 5 * MIN,
+      t2Ms: T0 + 7 * MIN,
+      isMitigated: true,
+      mitigationTimeMs: T0 + 8 * MIN,
+    });
+    const localM1Parent = makeBox({
+      id: 'local_m1_parent',
+      tf: '1m',
+      tfTag: 'M1',
+      isBullish: true,
+      isSwap: true,
+      isSwapBull: true,
+      swapSourceRole: 'Flag',
+      swapParentBoxId: 'local_m1_root',
+      swapParentBoxIds: ['local_m1_root'],
+      t1Ms: T0 + 8 * MIN,
+      t2Ms: T0 + 9 * MIN,
+      isMitigated: true,
+      mitigationTimeMs: T0 + 10 * MIN,
+    });
+    const dualSwapLeaf = makeBox({
+      id: 'dual_swap_leaf',
+      tf: '1m',
+      tfTag: 'M1',
+      isBullish: false,
+      isSwap: true,
+      isSwapBull: false,
+      swapSourceRole: 'Flag',
+      swapParentBoxId: 'local_m1_parent',
+      swapParentBoxIds: ['local_m1_parent', 'macro_h1'],
+      t1Ms: T0 + 10 * MIN,
+      t2Ms: T0 + 12 * MIN,
+    });
+    const dualAll = [macroH1, localM1Root, localM1Parent, dualSwapLeaf];
+    buildBoxPassportsAndChains({
+      activeBoxes: dualAll,
+      allComputedBoxes: dualAll,
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      digits: 2,
+    });
+    // Both distinct tails are preserved, and the larger-TF macro H1 branch is #1!
+    expect(dualSwapLeaf.passport?.swapChainBranches).toHaveLength(2);
+    expect(dualSwapLeaf.passport?.swapChainBranches?.[0].boxIds).toEqual([
+      'macro_h1',
+      'dual_swap_leaf',
+    ]);
+    expect(dualSwapLeaf.passport?.swapChainBranches?.[1].boxIds).toEqual([
+      'local_m1_root',
+      'local_m1_parent',
+      'dual_swap_leaf',
+    ]);
+
+    // Same-tail comparison: a higher-TF M15 chain through the same M5 orange box must beat a deeper M1->M1->M5 detour
+    const m15Big = makeBox({
+      id: 'big_m15',
+      tf: '15m',
+      tfTag: 'M15',
+      isBullish: true,
+      t1Ms: T0 - 45 * MIN,
+      t2Ms: T0 + 10 * MIN,
+      isMitigated: true,
+      mitigationTimeMs: T0 + 10 * MIN,
+    });
+    const m1Detour1 = makeBox({ id: 'det_m1_a', tf: '1m', tfTag: 'M1', isBullish: true, t1Ms: T0, t2Ms: T0 + 2 * MIN });
+    const m1Detour2 = makeBox({
+      id: 'det_m1_b', tf: '1m', tfTag: 'M1', isBullish: false, isSwap: true, isSwapBull: false,
+      swapSourceRole: 'Flag', swapParentBoxId: 'det_m1_a', swapParentBoxIds: ['det_m1_a'],
+      t1Ms: T0 + 2 * MIN, t2Ms: T0 + 4 * MIN,
+    });
+    const m5Blue = makeBox({
+      id: 'blue_m5', tf: '5m', tfTag: 'M5', isBullish: true, isSwap: true, isSwapBull: true,
+      swapSourceRole: 'Swap', swapParentBoxId: 'det_m1_b', swapParentBoxIds: ['det_m1_b'],
+      t1Ms: T0 + 4 * MIN, t2Ms: T0 + 10 * MIN,
+    });
+    const m5Orange = makeBox({
+      id: 'orange_m5', tf: '5m', tfTag: 'M5', isBullish: false, isSwap: true, isSwapBull: false,
+      swapSourceRole: 'Swap', swapParentBoxId: 'blue_m5', swapParentBoxIds: ['blue_m5', 'big_m15'],
+      t1Ms: T0 + 10 * MIN, t2Ms: T0 + 20 * MIN,
+    });
+    const m1Green = makeBox({
+      id: 'green_m1', tf: '1m', tfTag: 'M1', isBullish: true, isSwap: true, isSwapBull: true,
+      swapSourceRole: 'Swap', swapParentBoxId: 'orange_m5', swapParentBoxIds: ['orange_m5'],
+      t1Ms: T0 + 20 * MIN, t2Ms: T0 + 25 * MIN,
+    });
+    const m15All = [m15Big, m1Detour1, m1Detour2, m5Blue, m5Orange, m1Green];
+    buildBoxPassportsAndChains({
+      activeBoxes: m15All,
+      allComputedBoxes: m15All,
+      settings: DEFAULT_FLAGPRO_SETTINGS,
+      digits: 2,
+    });
+    expect(m1Green.passport?.causalChainBoxIds).toEqual(['big_m15', 'orange_m5', 'green_m1']);
 
     act(() => {
       root.unmount();

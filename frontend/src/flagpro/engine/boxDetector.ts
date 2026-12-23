@@ -46,8 +46,8 @@ export function packTfMinutePairKey(tf: FlagProTimeframe, tsA: number, tsB: numb
   return (TF_NUM_IDX[tf] * MIN25_MOD + m1) * MIN25_MOD + m2;
 }
 
-// isValidFlagLeg(i) reads only the prefix through i+1. Store values, never
-// references to mutable pivots, and invalidate the leg preceding the first change.
+// isValidFlagLeg(i) reads up to i+4 (continuation bypass of false HTF lock). Store values,
+// never references to mutable pivots, and invalidate up to 4 legs before the first change.
 class LegPrefix {
   private prices: number[] = [];
   private states: number[] = [];
@@ -57,6 +57,7 @@ class LegPrefix {
 
   update(pivots: ZigZagPivot[]): boolean[] {
     const n = pivots.length;
+    const prevLen = this.prices.length;
     let unchanged = 0;
     for (let i = 0; i < n; i++) {
       const p = pivots[i];
@@ -77,9 +78,16 @@ class LegPrefix {
     this.prices.length = this.states.length = this.timestamps.length = this.legs.length = n;
     const entryLen = Math.max(0, n - 1);
     if (this.legEntries.length > entryLen) this.legEntries.length = entryLen;
-    for (let i = Math.max(0, unchanged - 1); i < entryLen; i++) {
-      this.legs[i] = isValidFlagLeg(i, pivots);
-      this.legEntries[i] = undefined;
+    if (unchanged < n || prevLen !== n) {
+      const legStart = Math.max(0, unchanged - 4);
+      const entryStart = Math.max(0, unchanged - 1);
+      for (let i = legStart; i < entryLen; i++) {
+        const nextLeg = isValidFlagLeg(i, pivots);
+        if (nextLeg !== this.legs[i] || i >= entryStart) {
+          this.legEntries[i] = undefined;
+        }
+        this.legs[i] = nextLeg;
+      }
     }
     if (n > 0) this.legs[n - 1] = false;
     return this.legs;
@@ -290,8 +298,44 @@ function buildPivotsWithFrontierBreakoutRecovery(params: {
 }
 
 /**
+ * Returns true when `(pivots[idx], pivots[idx + 1])` is NOT a same-HTF duplicate box AND is
+ * confirmed as a continuation pullback past `pivots[idx]` in the trend direction:
+ * - Direct 3-pivot breakout: Bullish `H1 -> L2 -> H3` (`H3 > H1`), Bearish `L1 -> H2 -> L3` (`L3 < L1`).
+ * - Inside 5-pivot continuation: Bullish `H1 -> L2 -> H2(<H1) -> L3(>L2) -> H3(>H1)` (or mirror).
+ */
+function isConfirmedInsideContinuation(idx: number, pivots: ZigZagPivot[]): boolean {
+  if (idx + 2 >= pivots.length) return false;
+  const p1 = pivots[idx];
+  const p2 = pivots[idx + 1];
+  // Never bypass when BOTH endpoints are locked by the same HTF box (that leg IS the HTF box itself).
+  if (p1.lockedByHTF?.length && p2.lockedByHTF?.length) {
+    for (const tf of p1.lockedByHTF) {
+      if (p2.lockedByHTF.includes(tf)) return false;
+    }
+  }
+  const p3 = pivots[idx + 2];
+  if (!p3.confirmed) return false;
+  // Direct breakout continuation (`H1 -> L2 -> H3 > H1` or `L1 -> H2 -> L3 < L1`)
+  if (p1.isHigh && !p2.isHigh && p3.isHigh && p3.price > p1.price) return true;
+  if (!p1.isHigh && p2.isHigh && !p3.isHigh && p3.price < p1.price) return true;
+
+  if (idx + 4 >= pivots.length) return false;
+  const p4 = pivots[idx + 3];
+  const p5 = pivots[idx + 4];
+  if (!p4.confirmed || !p5.confirmed) return false;
+  if (p1.isHigh && !p2.isHigh) {
+    return p3.isHigh && !p4.isHigh && p5.isHigh && p3.price < p1.price && p4.price > p2.price && p5.price > p1.price;
+  }
+  if (!p1.isHigh && p2.isHigh) {
+    return !p3.isHigh && p4.isHigh && !p5.isHigh && p3.price > p1.price && p4.price < p2.price && p5.price < p1.price;
+  }
+  return false;
+}
+
+/**
  * Evaluates whether leg `(pivots[idx], pivots[idx + 1])` is a valid corrective pullback Flag leg:
- * 1. Must NOT touch a Higher-Timeframe Locked Independent Pivot (`lockedByHTF`).
+ * 1. Must NOT touch a Higher-Timeframe Locked Independent Pivot (`lockedByHTF`),
+ *    unless confirmed as a non-turning continuation breakout (direct 3-pivot or inside 5-pivot).
  * 2. Both endpoints must be confirmed pivots.
  * 3. Drop (`High -> Low`): pullback Low `p2.price` must hold strictly above previous Low `prevL`.
  * 4. Rally (`Low -> High`): pullback High `p2.price` must hold strictly below previous High `prevH`.
@@ -305,10 +349,12 @@ export function isValidFlagLeg(idx: number, pivots: ZigZagPivot[]): boolean {
 
   // Core HTF Box Pivot Lock Rule:
   // If either endpoint is an Independent Pivot from a checked Higher-Timeframe box (e.g. 4h),
-  // do NOT draw a lower-timeframe corrective box on that major peak/trough!
+  // do NOT draw a lower-timeframe corrective box on that major peak/trough — unless a confirmed
+  // continuation breakout proves this pivot is not a structural turn (and not a same-HTF duplicate box).
   if (
-    (p1.lockedByHTF && p1.lockedByHTF.length > 0) ||
-    (p2.lockedByHTF && p2.lockedByHTF.length > 0)
+    ((p1.lockedByHTF && p1.lockedByHTF.length > 0) ||
+      (p2.lockedByHTF && p2.lockedByHTF.length > 0)) &&
+    !isConfirmedInsideContinuation(idx, pivots)
   ) {
     return false;
   }
@@ -392,6 +438,44 @@ export function isValidFlagLeg(idx: number, pivots: ZigZagPivot[]): boolean {
  * - Registers this timeframe's confirmed Box Top/Bottom edges as Independent Pivots if `useAsIndepPivot` is checked
  * - Applies `>80%` same-timeframe overlap deduplication
  */
+/**
+ * Detects a confirmed 2-step (ABC) compound corrective pullback starting at `pivots[idx]`:
+ * - Bullish (`H2 -> L2 -> H3 -> L3`): `H3 < H2`, `L3 < L2`, and `L3` still holds strictly above a prior wave-origin Low.
+ * - Bearish (`L2 -> H2 -> L3 -> H3`): `L3 > L2`, `H3 > H2`, and `H3` still holds strictly below a prior wave-origin High.
+ * Returns `idx + 3` when valid, or `-1` otherwise.
+ */
+function findAbcCompoundEndPivotIdx(idx: number, pivots: ZigZagPivot[]): number {
+  if (idx + 3 >= pivots.length) return -1;
+  const p1 = pivots[idx];
+  const p2 = pivots[idx + 1];
+  const p3 = pivots[idx + 2];
+  const p4 = pivots[idx + 3];
+  if (!p3.confirmed || !p4.confirmed) return -1;
+  if (p4.lockedByHTF && p4.lockedByHTF.length > 0) return -1;
+
+  if (p1.isHigh && !p2.isHigh) {
+    if (!(p3.isHigh && !p4.isHigh && p3.price < p1.price && p4.price < p2.price)) return -1;
+    for (let k = idx - 1; k >= Math.max(0, idx - 6); k--) {
+      const pk = pivots[k];
+      if (pk.isHigh && pk.price > p1.price) break;
+      if (!pk.isHigh && pk.price < p4.price) return idx + 3;
+    }
+    return -1;
+  }
+
+  if (!p1.isHigh && p2.isHigh) {
+    if (!(!p3.isHigh && p4.isHigh && p3.price > p1.price && p4.price > p2.price)) return -1;
+    for (let k = idx - 1; k >= Math.max(0, idx - 6); k--) {
+      const pk = pivots[k];
+      if (!pk.isHigh && pk.price < p1.price) break;
+      if (pk.isHigh && pk.price > p4.price) return idx + 3;
+    }
+    return -1;
+  }
+
+  return -1;
+}
+
 export function detectTimeframeFlagBoxes(params: {
   tf: FlagProTimeframe;
   pivots: ZigZagPivot[];
@@ -680,7 +764,9 @@ export function detectTimeframeFlagBoxes(params: {
   for (let i = 0; i < count - 1; i++) {
     if (!isLegBox[i]) continue;
     const p1 = pivots[i];
-    const p2 = pivots[i + 1];
+    const abcEndIdx = findAbcCompoundEndPivotIdx(i, pivots);
+    const p2Idx = abcEndIdx >= 0 ? abcEndIdx : i + 1;
+    const p2 = pivots[p2Idx];
 
     // Note: Do NOT discard boxes older than `limitStartTimeMs` here when Smart Proximity Radar is enabled,
     // because unmitigated boxes from prior historical legs must remain discoverable when price returns to them!
@@ -784,7 +870,7 @@ export function detectTimeframeFlagBoxes(params: {
       const refRangeIdx = useChartSeries ? chartRangeIdx : tfRangeIdx;
 
       const exact1 = resolveExactForIdx(i, useChartSeries);
-      const exact2 = resolveExactForIdx(i + 1, useChartSeries);
+      const exact2 = resolveExactForIdx(p2Idx, useChartSeries);
 
       const idx1 = exact1.barIndex >= 0 ? exact1.barIndex : findBarIndexMs(refCandles, exact1.timestampMs);
       const idx2 = exact2.barIndex >= 0 ? exact2.barIndex : findBarIndexMs(refCandles, exact2.timestampMs);
@@ -1188,13 +1274,28 @@ export function detectTimeframeFlagBoxes(params: {
             }
             removed.add(i);
             break;
+          } else if (r2 > thresh && r1 <= thresh) {
+            // `b1` is the larger outer encompassing box (`b2` sits nested inside `b1`):
+            // ALWAYS keep `b1`, and inherit `LS` (`isPreIP`) if nested `b2` carried it.
+            if (!b1.isPreIP && b2.isPreIP && b2.isLSBull === b1.isBullish && b2.targetIPTimeMs > b1.t1Ms) {
+              b1.isPreIP = true;
+              b1.isLSBull = b2.isLSBull;
+              b1.lsSourceTfTag = b2.lsSourceTfTag;
+              b1.lsAnchorIpPrice = b2.lsAnchorIpPrice;
+              b1.targetIPTimeMs = b2.targetIPTimeMs;
+              b1.targetIPIsHigh = b2.targetIPIsHigh;
+              if (!b1.rsTags.includes('LS') && settings.enableLS) {
+                b1.rsTags.push('LS');
+              }
+            }
+            removed.add(j);
           } else if (b1.isPreIP && !b2.isPreIP) {
             removed.add(j);
           } else if (!b1.isPreIP && b2.isPreIP) {
             removed.add(i);
             break;
           } else {
-            // `b1` is the larger outer encompassing box (`r2 > thresh && r1 <= thresh`) => keep `b1`
+            // Keep earlier `b1` on near-equal overlap tie
             removed.add(j);
           }
         }

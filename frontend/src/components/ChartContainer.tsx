@@ -3433,6 +3433,8 @@ export const ChartContainer: React.FC = () => {
         hoveredBox={flagProHud.hoveredBox}
         focusedBoxId={flagProHud.focusedBoxId}
         onClearFocus={flagProHud.clearFocus}
+        onExplanationChange={flagProHud.onExplanationChange}
+        onNavigate={flagProHud.onNavigate}
         digits={flagProHud.digits}
       />
 

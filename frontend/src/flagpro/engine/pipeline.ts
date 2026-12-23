@@ -1,4 +1,5 @@
 import { Candle, getTimeframeSeconds } from '../../types/chart';
+import { explanationBoxesForSnapshot } from './nodeExplanation';
 import {
   DEFAULT_FLAGPRO_SETTINGS,
   FLAGPRO_TF_SECONDS,
@@ -1257,6 +1258,7 @@ export function runFlagProPipeline(params: {
       : combinedForRetention;
 
   const displayedIndepPivots = ipRegistry.getFilteredForDisplay();
+  const explanationBoxes = explanationBoxesForSnapshot(retainedBoxes, allComputedBoxes);
 
   const tradeStats = summarizeTradeStats(activeTrades);
 
@@ -1271,6 +1273,7 @@ export function runFlagProPipeline(params: {
     maxTimeMs: latestChartTs,
     chartZigZag,
     boxes: retainedBoxes,
+    ...(explanationBoxes?.length ? { explanationBoxes } : {}),
     visibleBoxes,
     independentPivots: displayedIndepPivots,
     rsLines,

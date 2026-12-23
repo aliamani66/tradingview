@@ -33,22 +33,113 @@ function mouthDescriptionFa(edge: 'top' | 'bottom', parentTfTag: string): string
   return `دهانه‌ی شکست ${edge === 'top' ? 'سقف' : 'کف'} گره ${parentTfTag}`;
 }
 
-function resolveSwapAncestors(
-  box: FlagBoxItem,
-  boxById: Map<string, FlagBoxItem>
-): FlagBoxItem[] {
-  const visited = new Set<string>([box.id]);
-  const ancestors: FlagBoxItem[] = [];
-  let curParentId = box.swapParentBoxId;
+interface ScoredAncestorPath {
+  ancestors: FlagBoxItem[];
+  directParentId: string;
+  tfSum: number;
+  timeSpanMs: number;
+  matchesPrimary: boolean;
+}
 
-  while (curParentId && !visited.has(curParentId) && ancestors.length < 8) {
-    visited.add(curParentId);
-    const parent = boxById.get(curParentId);
-    if (!parent) break;
-    ancestors.unshift(parent);
-    curParentId = parent.swapParentBoxId;
-  }
-  return ancestors;
+/**
+ * Resolves distinct Swap ancestor branches for `box`, collapsing paths that share the same
+ * immediate tail (`directParentId`) into their single longest/strongest representative,
+ * and sorting genuinely distinct branches by timeframe weight & time span (macro/longer first).
+ */
+function resolveDistinctSwapBranches(
+  box: FlagBoxItem,
+  lookupBox: (id: string, child: FlagBoxItem) => FlagBoxItem | undefined
+): FlagBoxItem[][] {
+  const MAX_DEPTH = 8;
+  const MAX_PATHS = 12;
+  const MAX_DISTINCT_BRANCHES = 3;
+  const bestByTail = new Map<string, ScoredAncestorPath>();
+  let pathsExplored = 0;
+
+  const pathRev: FlagBoxItem[] = [];
+  const visited = new Set<string>([box.id]);
+
+  const walk = (curr: FlagBoxItem, depth: number) => {
+    if (pathsExplored >= MAX_PATHS) return;
+    const parentIds: string[] = [];
+    if (curr.swapParentBoxId) parentIds.push(curr.swapParentBoxId);
+    if (curr.swapParentBoxIds && curr.swapParentBoxIds.length > 0) {
+      for (let i = 0; i < curr.swapParentBoxIds.length; i++) {
+        const pid = curr.swapParentBoxIds[i];
+        if (pid && !parentIds.includes(pid)) parentIds.push(pid);
+      }
+    }
+
+    let advanced = false;
+    if (depth < MAX_DEPTH) {
+      for (let i = 0; i < parentIds.length; i++) {
+        const pid = parentIds[i];
+        if (visited.has(pid)) continue;
+        const pBox = lookupBox(pid, curr);
+        if (!pBox) continue;
+        advanced = true;
+        visited.add(pid);
+        pathRev.push(pBox);
+        walk(pBox, depth + 1);
+        pathRev.pop();
+        visited.delete(pid);
+        if (pathsExplored >= MAX_PATHS) break;
+      }
+    }
+
+    if (!advanced) {
+      pathsExplored++;
+      if (pathRev.length === 0) return;
+      const directParentId = pathRev[0].id;
+      const rootBox = pathRev[pathRev.length - 1];
+      let tfSum = 0;
+      for (let i = 0; i < pathRev.length; i++) {
+        tfSum += FLAGPRO_TF_SECONDS[pathRev[i].tf] ?? 0;
+      }
+      const timeSpanMs = Math.max(0, (box.formationTimeMs || box.t1Ms) - (rootBox.t1Ms || 0));
+      const matchesPrimary = directParentId === box.swapParentBoxId;
+      const prev = bestByTail.get(directParentId);
+      // Within the same tail: prefer larger TF scale & wider historical time span first, then more hops
+      const isBetterWithinTail =
+        !prev ||
+        tfSum > prev.tfSum ||
+        (tfSum === prev.tfSum &&
+          (timeSpanMs > prev.timeSpanMs ||
+            (timeSpanMs === prev.timeSpanMs && pathRev.length > prev.ancestors.length)));
+      if (isBetterWithinTail) {
+        bestByTail.set(directParentId, {
+          ancestors: [...pathRev].reverse(),
+          directParentId,
+          tfSum,
+          timeSpanMs,
+          matchesPrimary,
+        });
+      }
+    }
+  };
+
+  walk(box, 0);
+  if (bestByTail.size === 0) return [];
+  const ranked = Array.from(bestByTail.values());
+  // Across genuinely distinct tails: prefer larger TF scale & wider historical time span first
+  ranked.sort(
+    (a, b) =>
+      b.tfSum - a.tfSum ||
+      b.timeSpanMs - a.timeSpanMs ||
+      b.ancestors.length - a.ancestors.length ||
+      Number(b.matchesPrimary) - Number(a.matchesPrimary)
+  );
+  return ranked.slice(0, MAX_DISTINCT_BRANCHES).map((r) => r.ancestors);
+}
+
+/**
+ * Resolves the single strongest Swap ancestor chain for `box` (root -> ... -> direct parent).
+ */
+function resolveBestSwapAncestors(
+  box: FlagBoxItem,
+  lookupBox: (id: string, child: FlagBoxItem) => FlagBoxItem | undefined
+): FlagBoxItem[] {
+  return resolveDistinctSwapBranches(box, lookupBox)[0] ?? [];
 }
 
 /**
@@ -93,15 +184,23 @@ export function refreshBoxIdentitiesWithSwapGen(params: {
     return boxById.get(id);
   };
 
+  const lookupParent = (pid: string, child: FlagBoxItem): FlagBoxItem | undefined => {
+    const direct = child._swapParentRef;
+    return direct && direct.id === pid ? direct : lookupBox(pid);
+  };
+
   for (let i = 0; i < activeBoxes.length; i++) {
     const box = activeBoxes[i];
     if (box.rsTags.length > 0 && box.rsTags.includes('FTR')) continue;
-    let count = 0;
-    let rootIsSwap = false;
-    let curBox: FlagBoxItem = box;
-    let curParentId = box.swapParentBoxId;
-    if (curParentId) {
-      // Max 8 hops; stack of visited IDs avoids allocating a Set per swap box
+    let gen = 0;
+    const hasMultiSelf = Boolean(box.swapParentBoxIds && box.swapParentBoxIds.length > 1);
+    if (!hasMultiSelf && box.swapParentBoxId) {
+      // Zero-allocation linear fast path for single-parent chains (99% of backtest steps)
+      let count = 0;
+      let rootIsSwap = false;
+      let hitMulti = false;
+      let curBox: FlagBoxItem = box;
+      let curParentId: string | undefined = box.swapParentBoxId;
       let v0 = box.id, v1 = '', v2 = '', v3 = '', v4 = '', v5 = '', v6 = '', v7 = '';
       while (curParentId && count < 8) {
         if (
@@ -116,6 +215,10 @@ export function refreshBoxIdentitiesWithSwapGen(params: {
             ? directParent
             : lookupBox(curParentId);
         if (!parent) break;
+        if (parent.swapParentBoxIds && parent.swapParentBoxIds.length > 1) {
+          hitMulti = true;
+          break;
+        }
         rootIsSwap = parent.isSwap;
         count++;
         if (count === 1) v1 = curParentId;
@@ -129,8 +232,18 @@ export function refreshBoxIdentitiesWithSwapGen(params: {
         curParentId = parent.swapParentBoxId;
       }
       void v0;
+      if (hitMulti) {
+        const ancestors = resolveBestSwapAncestors(box, lookupParent);
+        if (ancestors.length > 0) gen = ancestors.length + (ancestors[0].isSwap ? 1 : 0);
+      } else {
+        gen = count + (count > 0 && rootIsSwap ? 1 : 0);
+      }
+    } else if (hasMultiSelf) {
+      const ancestors = resolveBestSwapAncestors(box, lookupParent);
+      if (ancestors.length > 0) {
+        gen = ancestors.length + (ancestors[0].isSwap ? 1 : 0);
+      }
     }
-    const gen = count + (count > 0 && rootIsSwap ? 1 : 0);
     if (identityCache) {
       const tpl = resolveCachedNodeIdentity(box, settings, gen, identityCache);
       box.identity = tpl.identity;
@@ -179,42 +292,11 @@ export function buildBoxPassportsAndChains(params: {
     boxById.set(b.id, b);
   }
 
-  const swapChildrenByParentId = new Map<string, FlagBoxItem[]>();
-  const registerSwapChild = (parentId: string, child: FlagBoxItem) => {
-    const list = swapChildrenByParentId.get(parentId);
-    if (list) {
-      if (!list.includes(child)) list.push(child);
-    } else {
-      swapChildrenByParentId.set(parentId, [child]);
-    }
-  };
-  for (const b of boxById.values()) {
-    if (!b.isSwap) continue;
-    const hasMulti = b.swapParentBoxIds && b.swapParentBoxIds.length > 0;
-    if (!b.swapParentBoxId && !hasMulti) continue;
-    if (decisionTimeMs !== undefined) {
-      const knownTs = b.swapBreakTimeMs || b.confirmationTimeMs || b.formationTimeMs;
-      if (!knownTs || knownTs > decisionTimeMs) continue;
-    }
-    if (b.swapParentBoxId) registerSwapChild(b.swapParentBoxId, b);
-    if (hasMulti) {
-      for (let p = 0; p < b.swapParentBoxIds!.length; p++) {
-        const pid = b.swapParentBoxIds![p];
-        if (pid) registerSwapChild(pid, b);
-      }
-    }
-  }
-  for (const kids of swapChildrenByParentId.values()) {
-    if (kids.length > 1) {
-      kids.sort((a, b) => a.formationTimeMs - b.formationTimeMs || a.t1Ms - b.t1Ms);
-    }
-  }
-
-  // Helper to resolve Swap Generation recursively (`Swap1[...]`, `Swap2[...]`, `Swap3[...]`...)
+  // Helper to resolve the single longest/strongest Swap ancestor lineage (`Swap1[...]`, `Swap2[...]`, ...)
   const resolveSwapLineage = (
     box: FlagBoxItem
   ): { gen: number; chainNodes: string[]; ancestorIds: string[]; rootAncestor?: FlagBoxItem } => {
-    const ancestors = resolveSwapAncestors(box, boxById);
+    const ancestors = resolveBestSwapAncestors(box, (id) => boxById.get(id));
     if (ancestors.length === 0) {
       return { gen: 0, chainNodes: [], ancestorIds: [] };
     }
@@ -234,49 +316,6 @@ export function buildBoxPassportsAndChains(params: {
       ancestorIds: ancestors.map((a) => a.id),
       rootAncestor: ancestors[0],
     };
-  };
-
-  // Helper to resolve all distinct Swap ancestor paths when any node in the chain has multiple co-broken parents.
-  const resolveAllSwapAncestorPaths = (box: FlagBoxItem): FlagBoxItem[][] => {
-    const MAX_BRANCHES = 6;
-    const MAX_DEPTH = 8;
-    const results: FlagBoxItem[][] = [];
-
-    const walk = (curr: FlagBoxItem, pathRev: FlagBoxItem[], visited: Set<string>, depth: number) => {
-      if (results.length >= MAX_BRANCHES) return;
-      const parentIds: string[] = [];
-      if (curr.swapParentBoxId) parentIds.push(curr.swapParentBoxId);
-      if (curr.swapParentBoxIds && curr.swapParentBoxIds.length > 0) {
-        for (let i = 0; i < curr.swapParentBoxIds.length; i++) {
-          const pid = curr.swapParentBoxIds[i];
-          if (pid && !parentIds.includes(pid)) parentIds.push(pid);
-        }
-      }
-      const nextParents: FlagBoxItem[] = [];
-      if (depth < MAX_DEPTH) {
-        for (let i = 0; i < parentIds.length; i++) {
-          const pid = parentIds[i];
-          if (visited.has(pid)) continue;
-          const pBox = boxById.get(pid);
-          if (pBox) nextParents.push(pBox);
-        }
-      }
-      if (nextParents.length === 0) {
-        results.push([...pathRev].reverse());
-        return;
-      }
-      for (let i = 0; i < nextParents.length && results.length < MAX_BRANCHES; i++) {
-        const pBox = nextParents[i];
-        const nextVisited = new Set(visited);
-        nextVisited.add(pBox.id);
-        pathRev.push(pBox);
-        walk(pBox, pathRev, nextVisited, depth + 1);
-        pathRev.pop();
-      }
-    };
-
-    walk(box, [box], new Set([box.id]), 0);
-    return results;
   };
 
   for (const box of activeBoxes) {
@@ -491,65 +530,32 @@ export function buildBoxPassportsAndChains(params: {
     }
 
     const causalChainText = causalNodes.join(' ➔ ');
-    // Isolated chart chain ("نمایش زنجیره") includes full bidirectional Swap lineage (`Root ➔ Swap1 ➔ Swap2 ...`)
+    // Isolated chart chain ("نمایش زنجیره") strictly shows ancestors leading to this node + this node itself
+    // (no future descendants that formed later).
     const causalChainBoxIds: string[] = [];
     const pushChainBoxId = (id: string | undefined) => {
       if (id && !causalChainBoxIds.includes(id)) causalChainBoxIds.push(id);
     };
     for (const ancId of swapInfo.ancestorIds) pushChainBoxId(ancId);
     pushChainBoxId(box.id);
-    const descIds: string[] = [];
-    const descQueue: string[] = [box.id];
-    const seenDesc = new Set<string>([box.id]);
-    while (descQueue.length > 0 && causalChainBoxIds.length < 16) {
-      const curId = descQueue.shift()!;
-      const kids = swapChildrenByParentId.get(curId);
-      if (!kids) continue;
-      for (let k = 0; k < kids.length && causalChainBoxIds.length < 16; k++) {
-        const child = kids[k];
-        if (!causalChainBoxIds.includes(child.id)) {
-          causalChainBoxIds.push(child.id);
-        }
-        if (!seenDesc.has(child.id)) {
-          seenDesc.add(child.id);
-          descIds.push(child.id);
-          descQueue.push(child.id);
-        }
-      }
-    }
 
     let swapChainBranches: BoxNodePassport['swapChainBranches'];
     if (box.isSwap) {
-      const paths = resolveAllSwapAncestorPaths(box);
-      if (paths.length > 1) {
-        const seenKey = new Set<string>();
-        const branches: Array<{ text: string; boxIds: string[] }> = [];
+      const distinctAncBranches = resolveDistinctSwapBranches(box, (id) => boxById.get(id));
+      if (distinctAncBranches.length > 1) {
         const fmtBranchNode = (item: FlagBoxItem, g: number) =>
           formatNodeName(buildNodeIdentity(item, settings, g), { showRefTf: true });
-        for (let pi = 0; pi < paths.length; pi++) {
-          const path = paths[pi];
+        swapChainBranches = distinctAncBranches.map((ancestors) => {
+          const path = [...ancestors, box];
           const rootBonus = path[0].isSwap ? 1 : 0;
           const labelParts = path.map((item, idx) =>
             fmtBranchNode(item, idx === 0 && !item.isSwap ? 0 : Math.max(1, idx + rootBonus))
           );
-          const bIds: string[] = [];
-          for (const item of path) {
-            if (!bIds.includes(item.id)) bIds.push(item.id);
-          }
-          for (const did of descIds) {
-            if (!bIds.includes(did) && bIds.length < 16) bIds.push(did);
-          }
-          const key = bIds.join(',');
-          if (seenKey.has(key)) continue;
-          seenKey.add(key);
-          branches.push({
+          return {
             text: labelParts.join(' ➔ '),
-            boxIds: bIds,
-          });
-        }
-        if (branches.length > 1) {
-          swapChainBranches = branches;
-        }
+            boxIds: path.map((item) => item.id),
+          };
+        });
       }
     }
 

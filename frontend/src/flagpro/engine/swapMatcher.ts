@@ -25,6 +25,8 @@ export interface FindSwapCandidateParams {
   /** Optional pre-filtered subset of indices into `boxes` (must be a superset of all valid candidates). */
   candidateIndices?: ArrayLike<number>;
   candidateCount?: number;
+  /** Optional price range query on `[fromMs, toMs]` to reject post-break boxes formed on a reversed leg. */
+  getPriceRange?: (fromMs: number, toMs: number) => { high: number; low: number } | null;
 }
 
 /**
@@ -43,6 +45,7 @@ export function findBestSwapCandidateIndex(params: FindSwapCandidateParams): num
     pipSize,
     candidateIndices,
     candidateCount,
+    getPriceRange,
   } = params;
 
   const srcBox = boxes[srcIdx];
@@ -63,6 +66,9 @@ export function findBestSwapCandidateIndex(params: FindSwapCandidateParams): num
   const edgeTol = pipSize * 2;
 
   let bestIdx = -1;
+  let bestCand: FlagBoxItem | undefined;
+  let bestCandPivotStartMs = 0;
+  let bestIsEdgeStraddle = false;
   let bestTier = 99;
   let bestDirectRank = 99;
   let bestCaseRank = 99;
@@ -77,7 +83,9 @@ export function findBestSwapCandidateIndex(params: FindSwapCandidateParams): num
     if (cand.isBullish !== wantBull) continue;
 
     const stepDiff = SWAP_TF_STEP_IDX[cand.tf] - srcStep;
-    if (stepDiff < -2 || stepDiff > 2) continue;
+    // Upward TF jump (e.g. M1 -> H1) stays capped at 2 steps; downward (e.g. H1 -> M1) is allowed
+    // strictly on the broken edge when no closer TF candidate exists.
+    if (stepDiff < -2) continue;
 
     // Hard Law 1: A Swap MUST actually break the invalidated edge of `srcBox`:
     // - Bullish `srcBox` (`breakPrice = srcBottom`): Bearish Swap must reach/cross `srcBottom` (`cand.bottom <= breakPrice + edgeTol`)
@@ -114,9 +122,13 @@ export function findBestSwapCandidateIndex(params: FindSwapCandidateParams): num
     }
 
     // Allow immediate post-break impulse + pullback formation (`break -> pullback to broken edge -> continuation`),
-    // including boxes whose backward-extended left edge (`candStart`) already spans `breakTimeMs` even if their
-    // higher-TF pivots complete later inside the same consolidation.
-    const maxPostBreakLagMs = Math.max(srcTfMs * 4, candTfMs * 2);
+    // bounded by the candidate's own timeframe so a smaller-TF node formed on a later swing/leg cannot swap an older HTF break.
+    const maxPostBreakLagMs =
+      stepDiff > 2
+        ? candTfMs * 3
+        : stepDiff > 0
+        ? Math.min(srcTfMs * 2, candTfMs * 4)
+        : candTfMs * 2;
     if (Math.min(candStart, candPivotStartMs) > breakTimeMs + maxPostBreakLagMs) continue;
 
     const isDirectRs = srcId !== '' && cand.rsParentBoxId === srcId;
@@ -127,7 +139,7 @@ export function findBestSwapCandidateIndex(params: FindSwapCandidateParams): num
 
     // Post-break underside/topside pullback kiss right to `breakPrice` after breaking past it
     let isPostBreakRetest = false;
-    if (!isEdgeStraddle && candPivotStartMs >= breakTimeMs - candTfMs) {
+    if (stepDiff <= 2 && !isEdgeStraddle && candPivotStartMs >= breakTimeMs - candTfMs) {
       const retestTol = Math.max(
         edgeTol,
         Math.min(srcHeight * 0.25, Math.max(0, cand.top - cand.bottom) * 0.5)
@@ -138,15 +150,23 @@ export function findBestSwapCandidateIndex(params: FindSwapCandidateParams): num
     }
     if (!isEdgeStraddle && !isPostBreakRetest) continue;
 
+    // Hard Law 2 (Same-Leg Law): if `cand` starts strictly AFTER `breakTimeMs`, price must NOT have
+    // already spiked past `cand` and reversed into the opposite leg before `cand` started.
+    if (getPriceRange && candPivotStartMs > breakTimeMs) {
+      const priorRange = getPriceRange(breakTimeMs, candPivotStartMs - 1);
+      if (priorRange) {
+        if (wantBull && priorRange.high > cand.top + edgeTol) continue;
+        if (!wantBull && priorRange.low < cand.bottom - edgeTol) continue;
+      }
+    }
+
     const absStep = Math.abs(stepDiff);
     const tier =
       stepDiff === 0
         ? isDirectRs
           ? 0
           : 1
-        : absStep === 1
-        ? 2
-        : 3;
+        : absStep + 1;
 
     const directRank = isDirectRs ? 0 : 1;
     const caseRank = isEdgeStraddle ? 0 : 1;
@@ -155,15 +175,54 @@ export function findBestSwapCandidateIndex(params: FindSwapCandidateParams): num
       Math.abs(cand.formationTimeMs - breakTimeMs)
     );
 
-    if (
-      tier < bestTier ||
-      (tier === bestTier &&
-        (directRank < bestDirectRank ||
-          (directRank === bestDirectRank &&
-            (caseRank < bestCaseRank ||
-              (caseRank === bestCaseRank &&
-                (timeDist < bestTimeDist || (timeDist === bestTimeDist && k < bestIdx)))))))
-    ) {
+    let isBetter = false;
+    if (bestIdx < 0 || !bestCand) {
+      isBetter = true;
+    } else {
+      const candEnclosesBest =
+        cand.bottom <= bestCand.bottom &&
+        cand.top >= bestCand.top &&
+        (cand.top - cand.bottom) > (bestCand.top - bestCand.bottom);
+      const bestEnclosesCand =
+        bestCand.bottom <= cand.bottom &&
+        bestCand.top >= cand.top &&
+        (bestCand.top - bestCand.bottom) > (cand.top - cand.bottom);
+
+      // Earlier completed edge-straddle breaker takes precedence over a later separate box
+      // that did NOT enclose it (`!(late.bottom <= early.bottom && late.top >= early.top)`).
+      const candEarlierNonEnclosed =
+        isEdgeStraddle &&
+        cand.formationTimeMs <= bestCandPivotStartMs &&
+        !(bestCand.bottom <= cand.bottom && bestCand.top >= cand.top);
+      const bestEarlierNonEnclosed =
+        bestIsEdgeStraddle &&
+        bestCand.formationTimeMs <= candPivotStartMs &&
+        !(cand.bottom <= bestCand.bottom && cand.top >= bestCand.top);
+
+      if (candEarlierNonEnclosed && !bestEarlierNonEnclosed) {
+        isBetter = true;
+      } else if (bestEarlierNonEnclosed && !candEarlierNonEnclosed) {
+        isBetter = false;
+      } else if (tier === bestTier && candEnclosesBest && !bestEnclosesCand) {
+        isBetter = true;
+      } else if (tier === bestTier && bestEnclosesCand && !candEnclosesBest) {
+        isBetter = false;
+      } else {
+        isBetter =
+          tier < bestTier ||
+          (tier === bestTier &&
+            (directRank < bestDirectRank ||
+              (directRank === bestDirectRank &&
+                (caseRank < bestCaseRank ||
+                  (caseRank === bestCaseRank &&
+                    (timeDist < bestTimeDist || (timeDist === bestTimeDist && k < bestIdx)))))));
+      }
+    }
+
+    if (isBetter) {
+      bestCand = cand;
+      bestCandPivotStartMs = candPivotStartMs;
+      bestIsEdgeStraddle = isEdgeStraddle;
       bestTier = tier;
       bestDirectRank = directRank;
       bestCaseRank = caseRank;

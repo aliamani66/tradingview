@@ -10,6 +10,9 @@ import {
   processOriginAndLSBoxes,
 } from '../engine/flagNamingEngine';
 import { buildNodeIdentity, formatNodeName } from '../engine/nodeIdentity';
+import { detectTimeframeFlagBoxes, isValidFlagLeg } from '../engine/boxDetector';
+import type { ZigZagPivot } from '../types';
+import type { Candle } from '../../types/chart';
 
 function makeSettings(): FlagProSettings {
   return {
@@ -289,5 +292,150 @@ describe('P2-04: Preserve real self-TF LS in auto_htf mode without degrading to 
 
     expect(formatNodeName(buildNodeIdentity(normalBox, settings))).toBe('M1 ▼ LS(M5)');
     expect(formatNodeName(buildNodeIdentity(fastBox, settings))).toBe('M1 ▼ LS(M5)');
+  });
+});
+
+describe('Continuation pullback bypasses false HTF IP lock', () => {
+  const mkPivot = (
+    idx: number,
+    price: number,
+    isHigh: boolean,
+    lockedByHTF?: ('1h' | '5m')[]
+  ): ZigZagPivot => ({
+    barIndex: idx * 5,
+    timestampMs: 1_700_000_000_000 + idx * 300_000,
+    price,
+    isHigh,
+    label: isHigh ? 'H' : 'L',
+    confirmed: true,
+    ...(lockedByHTF ? { lockedByHTF } : {}),
+  });
+
+  it('allows bullish Flag leg H1->L2 when H2<H1, L3>L2, and H3>H1 despite HTF lock on H1 or L2', () => {
+    const pivotsLockedH1: ZigZagPivot[] = [
+      mkPivot(0, 3591.0, true),
+      mkPivot(1, 3589.0, false),
+      mkPivot(2, 3595.0, true, ['1h']),
+      mkPivot(3, 3592.0, false),
+      mkPivot(4, 3593.5, true),
+      mkPivot(5, 3592.3, false),
+      mkPivot(6, 3598.5, true),
+    ];
+    expect(isValidFlagLeg(2, pivotsLockedH1)).toBe(true);
+
+    const pivotsLockedL2: ZigZagPivot[] = [
+      mkPivot(0, 3591.0, true),
+      mkPivot(1, 3589.0, false),
+      mkPivot(2, 3595.0, true),
+      mkPivot(3, 3592.0, false, ['5m']),
+      mkPivot(4, 3593.5, true),
+      mkPivot(5, 3592.3, false),
+      mkPivot(6, 3598.5, true),
+    ];
+    expect(isValidFlagLeg(2, pivotsLockedL2)).toBe(true);
+  });
+
+  it('allows bearish Flag leg L1->H2 when L2>L1, H3<H2, and L3<L1 despite HTF lock on L1', () => {
+    const pivots: ZigZagPivot[] = [
+      mkPivot(0, 3598.0, false),
+      mkPivot(1, 3600.0, true),
+      mkPivot(2, 3594.0, false, ['1h']),
+      mkPivot(3, 3597.0, true),
+      mkPivot(4, 3595.5, false),
+      mkPivot(5, 3596.7, true),
+      mkPivot(6, 3591.0, false),
+    ];
+    expect(isValidFlagLeg(2, pivots)).toBe(true);
+  });
+
+  it('keeps HTF lock blocking when H1 is a genuine turning peak (H3 does not break above H1 or L3 breaks below L2)', () => {
+    const genuineTurn: ZigZagPivot[] = [
+      mkPivot(0, 3591.0, true),
+      mkPivot(1, 3589.0, false),
+      mkPivot(2, 3595.0, true, ['1h']),
+      mkPivot(3, 3592.0, false),
+      mkPivot(4, 3593.5, true),
+      mkPivot(5, 3591.5, false), // breaks below L2
+      mkPivot(6, 3594.0, true),  // fails to break above H1
+    ];
+    expect(isValidFlagLeg(2, genuineTurn)).toBe(false);
+
+    const beforeBreakout: ZigZagPivot[] = [
+      mkPivot(0, 3591.0, true),
+      mkPivot(1, 3589.0, false),
+      mkPivot(2, 3595.0, true, ['1h']),
+      mkPivot(3, 3592.0, false),
+      mkPivot(4, 3593.5, true),
+      mkPivot(5, 3592.3, false),
+    ];
+    expect(isValidFlagLeg(2, beforeBreakout)).toBe(false);
+  });
+
+  it('keeps larger outer Flag box H1->L2 instead of letting a smaller nested Pre-IP box H2->L3 delete it in overlap dedup', () => {
+    const settings = makeSettings();
+    settings.removeOverlapping = true;
+    settings.overlapThreshold = 0.8;
+    settings.backwardExtension = false;
+
+    const baseTs = 1_700_000_000_000;
+    const prices = [
+      3590.0, // 0
+      3591.0, // 1: H0
+      3589.0, // 2: L1
+      3595.0, // 3: H1
+      3592.0, // 4: L2
+      3593.5, // 5: H2
+      3592.3, // 6: L3
+      3598.5, // 7: H3 (locked by M5 -> makes H2->L3 isPreIP)
+      3599.0, // 8
+    ];
+    const candles: Candle[] = prices.map((p, i) => ({
+      timestamp: baseTs + i * 60_000,
+      open: p,
+      high: p,
+      low: p,
+      close: p,
+      volume: 100,
+    }));
+    const mkP = (barIdx: number, isHigh: boolean, lockedByHTF?: ('5m')[]): ZigZagPivot => ({
+      barIndex: barIdx,
+      timestampMs: candles[barIdx].timestamp,
+      price: prices[barIdx],
+      isHigh,
+      label: isHigh ? 'H' : 'L',
+      confirmed: true,
+      ...(lockedByHTF ? { lockedByHTF } : {}),
+    });
+
+    const pivots: ZigZagPivot[] = [
+      mkP(1, true),
+      mkP(2, false),
+      mkP(3, true),
+      mkP(4, false),
+      mkP(5, true),
+      mkP(6, false),
+      mkP(7, true, ['5m']),
+    ];
+
+    const reg = new IndependentPivotRegistry(settings, 0.01);
+    const boxes = detectTimeframeFlagBoxes({
+      tf: '1m',
+      pivots,
+      tfCandles: candles,
+      chartCandles: candles,
+      chartTf: '1m',
+      settings,
+      ipRegistry: reg,
+      pointSize: 0.01,
+      limitStartTimeMs: 0,
+    });
+
+    // Outer box H1->L2 (top=3595, bottom=3592) MUST survive and inherit LS from nested H2->L3
+    const outer = boxes.find((b) => Math.abs(b.top - 3595) < 0.01 && Math.abs(b.bottom - 3592) < 0.01);
+    const inner = boxes.find((b) => Math.abs(b.top - 3593.5) < 0.01 && Math.abs(b.bottom - 3592.3) < 0.01);
+    expect(outer).toBeDefined();
+    expect(outer?.isPreIP).toBe(true);
+    expect(outer?.rsTags).toContain('LS');
+    expect(inner).toBeUndefined();
   });
 });

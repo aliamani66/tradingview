@@ -1031,6 +1031,8 @@ export const SecondaryChartPane: React.FC<SecondaryChartPaneProps> = ({ paneId }
         hoveredBox={flagProHud.hoveredBox}
         focusedBoxId={flagProHud.focusedBoxId}
         onClearFocus={flagProHud.clearFocus}
+        onExplanationChange={flagProHud.onExplanationChange}
+        onNavigate={flagProHud.onNavigate}
         digits={flagProHud.digits}
       />
 

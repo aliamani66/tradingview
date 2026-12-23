@@ -1100,6 +1100,8 @@ export interface FlagProComputedSnapshot {
   maxTimeMs: number;
   chartZigZag: ZigZagPivot[];
   boxes: FlagBoxItem[];
+  /** Background nodes referenced by the HUD only. Never candidates for trading or hit testing. */
+  explanationBoxes?: FlagBoxItem[];
   visibleBoxes: FlagBoxItem[];
   independentPivots: IndependentPivotItem[];
   /** Set only in `labels_only` pipeline mode: the unfiltered registry (`ipRegistry.getAll()`). */

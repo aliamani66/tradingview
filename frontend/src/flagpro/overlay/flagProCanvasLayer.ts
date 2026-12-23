@@ -6,6 +6,7 @@ import {
   getActiveTpConfigForExitModel,
 } from '../engine/exitModelEvaluator';
 import { findBarIndexMs } from '../engine/pivotTimeMapper';
+import type { ExplanationOverlay } from '../engine/nodeExplanation';
 import { formatEngulfCanvasLabel } from '../engine/engulfEngine';
 import { formatRtpCanvasLabel } from '../engine/rtpEngine';
 import { cloneTradeWithExecution } from '../engine/tradeSimulator';
@@ -44,6 +45,7 @@ interface PaneRenderPayload {
   inspectedTrades?: BacktestTrade[];
   replayTimeMs?: number;
   isolatedChainBoxIds?: string[] | null;
+  explanation?: ExplanationOverlay | null;
 }
 
 const panePayloads = new Map<string, PaneRenderPayload>();
@@ -109,6 +111,18 @@ function hexToRgba(color: string, alpha: number): string {
     }
   }
   return `rgba(41, 98, 255, ${alpha})`;
+}
+
+// A small, stable difference between overlapping nodes, independent of paint order and focus.
+function boxTintStep(id: string): number {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (Math.imul(hash, 31) + id.charCodeAt(i)) | 0;
+  return (hash >>> 0) % 5 - 2;
+}
+
+function boxTint(color: string, alpha: number) {
+  const rgb = color.match(/^rgba?\(\s*([^,]+,\s*[^,]+,\s*[^,)]+)/i);
+  return rgb ? `rgba(${rgb[1]}, ${alpha})` : hexToRgba(color, alpha);
 }
 
 export function getLineDashPattern(style: FlagLineStyle): number[] {
@@ -497,14 +511,30 @@ export function ensureFlagProIndicatorRegistered(): void {
         replayTimeMs,
         isolatedChainBoxIds,
       } = payload;
-      const chainSet =
-        isolatedChainBoxIds && isolatedChainBoxIds.length > 0
-          ? new Set(isolatedChainBoxIds)
-          : null;
-      const chainBoxes =
-        chainSet && snapshot
-          ? snapshot.boxes.filter((b) => chainSet.has(b.id))
-          : null;
+      const explanationNodes = payload.explanation?.nodes ?? null;
+      const explanationActive = Boolean(explanationNodes && explanationNodes.length > 0);
+      const explanationBoxMap = explanationActive ? new Map<string, FlagBoxItem>() : null;
+      if (explanationActive && explanationNodes && explanationBoxMap) {
+        for (const node of explanationNodes) {
+          if (node.kind !== 'box') continue;
+          if (replayTimeMs && Math.max(node.timeMs, node.box.confirmationTimeMs) > replayTimeMs) {
+            continue;
+          }
+          if (!explanationBoxMap.has(node.box.id)) {
+            explanationBoxMap.set(node.box.id, node.box);
+          }
+        }
+      }
+      const chainSet = explanationBoxMap
+        ? new Set(explanationBoxMap.keys())
+        : isolatedChainBoxIds && isolatedChainBoxIds.length > 0
+        ? new Set(isolatedChainBoxIds)
+        : null;
+      const chainBoxes = explanationBoxMap
+        ? Array.from(explanationBoxMap.values())
+        : chainSet && snapshot
+        ? snapshot.boxes.filter((b) => chainSet.has(b.id))
+        : null;
       const activeInspectedList =
         inspectedTrades && inspectedTrades.length > 0
           ? inspectedTrades
@@ -746,11 +776,11 @@ export function ensureFlagProIndicatorRegistered(): void {
       // =========================================================================
       // 3. FLAG BOXES (WITH FOCUS MODE, PROXIMITY RADAR & STRUCTURAL NAMING)
       // =========================================================================
+      const placedBadges: PlacedBadgeRect[] = [];
       if (settings.boxesVisible && (snapshot.visibleBoxes.length > 0 || focusedBoxId || chainSet)) {
         const liveCandleTs = candles[candles.length - 1]?.timestamp ?? 0;
         const liveCandleX = xAxis.convertToPixel(candles.length - 1);
         const liveRightPixel = liveCandleX + barSpace * 3.5;
-        const placedBadges: PlacedBadgeRect[] = [];
 
         const boxesToRender = chainBoxes
           ? chainBoxes
@@ -791,8 +821,7 @@ export function ensureFlagProIndicatorRegistered(): void {
           if (!item.inViewport) continue;
           const { box, effectiveT2Ms, extendInfinite, reachesLiveCandle, rectTop, rectHeight } = item;
           const isFocused = focusedBoxId === box.id;
-          // In Focus Mode, dim non-focused boxes subtly so user keeps context without clutter.
-          // In isolated causal-chain mode, keep all chain members bright and clear.
+          // Focus suppresses other annotations. Border and fill intensity are independent.
           const dimmed = chainSet
             ? false
             : Boolean(focusedBoxId && !isFocused) || Boolean(box.isFrozenTradeBox && !isFocused);
@@ -833,28 +862,23 @@ export function ensureFlagProIndicatorRegistered(): void {
           const clampedX2 = Math.min(viewRight + 2, Math.max(rawX1 + 4, rawX2));
           const rectWidth = Math.max(4, clampedX2 - clampedX1);
 
-          const strokeColor = isFocused
-            ? '#ffd700'
-            : dimmed
-            ? hexToRgba(box.drawColor, 0.22)
-            : box.drawColor;
-
-          // Optional translucent fill (boosted subtly for IP-Source / reacted boxes so the node stands out cleanly!)
-          if (settings.boxFillOpacity > 0 || isFocused || isReactedBox || isIpSourceBox) {
-            const fillAlpha = isFocused
-              ? Math.max(0.18, settings.boxFillOpacity)
-              : dimmed
-              ? settings.boxFillOpacity * 0.25
-              : isIpSourceBox || isReactedBox
-              ? Math.max(0.14, settings.boxFillOpacity)
-              : settings.boxFillOpacity;
-            ctx.fillStyle = hexToRgba(isFocused ? '#ffd700' : box.drawColor, fillAlpha);
+          const strokeColor = isFocused ? '#ffd700' : box.drawColor;
+          const pale = !isFocused && !chainSet;
+          const step = pale ? boxTintStep(box.id) : 0;
+          const fillAlpha = isFocused
+            ? Math.max(0.18, settings.boxFillOpacity)
+            : pale
+            ? settings.boxFillOpacity * (0.25 + step * 0.02)
+            : isIpSourceBox || isReactedBox
+            ? Math.max(0.14, settings.boxFillOpacity)
+            : settings.boxFillOpacity;
+          if (fillAlpha > 0) {
+            ctx.fillStyle = boxTint(strokeColor, fillAlpha);
             ctx.fillRect(clampedX1, rectTop, rectWidth, rectHeight);
           }
 
-          // Border (crisp visibility for IP-source & reacted micro-boxes even inside shaded HTF zones!)
           ctx.beginPath();
-          ctx.strokeStyle = strokeColor;
+          ctx.strokeStyle = pale ? boxTint(strokeColor, 0.22 + step * 0.015) : strokeColor;
           ctx.lineWidth = isFocused
             ? 2.8
             : isMouthBox
@@ -924,7 +948,7 @@ export function ensureFlagProIndicatorRegistered(): void {
           }
 
           // Structural Label Badge (Right-anchored near live price or reaction pivot when historical origin is off-screen!)
-          if (settings.showBoxLabels && (!dimmed || isFocused)) {
+          if (settings.showBoxLabels && !explanationActive && (!dimmed || isFocused)) {
             ctx.setLineDash([]);
             ctx.font = isFocused
               ? 'bold 10.5px "Segoe UI", Tahoma, sans-serif'
@@ -1022,7 +1046,7 @@ export function ensureFlagProIndicatorRegistered(): void {
         }
 
         // 3.5. Highlight 1-2 Inner Reaction Nodes inside focused confirmed W1..M15 parent box
-        if (focusedBoxId) {
+        if (focusedBoxId && !explanationActive) {
           const focusedRoot =
             boxesToRender.find((b) => b.id === focusedBoxId) ??
             snapshot.boxes.find((b) => b.id === focusedBoxId);
@@ -1079,7 +1103,7 @@ export function ensureFlagProIndicatorRegistered(): void {
       // =========================================================================
       // 4. INDEPENDENT PIVOT ARROWS (LOCKED HTF BOX EDGES)
       // =========================================================================
-      if (settings.showIndepPivotMarkers && snapshot.independentPivots.length > 0) {
+      if (!explanationActive && settings.showIndepPivotMarkers && snapshot.independentPivots.length > 0) {
         ctx.setLineDash([]);
         const r = Math.max(3, settings.indepMarkerRadius);
         const markerStyle = settings.indepMarkerStyle ?? 'triangle';
@@ -1118,6 +1142,143 @@ export function ensureFlagProIndicatorRegistered(): void {
             viewRight,
           });
         }
+      }
+
+      // Numbered highlights are transient. They never enter the hit list or change isolation store state.
+      if (settings.boxesVisible && payload.explanation && payload.explanation.nodes.length > 0) {
+        const { nodes, selectedIndex } = payload.explanation;
+        const liveCandleTs = candles[candles.length - 1].timestamp;
+        const clipText = (s: string, maxLen = 44) =>
+          s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+        ctx.save();
+        nodes.forEach((node, i) => {
+          const { kind, box, tfTag, title, reason, price, timeMs } = node;
+          if (replayTimeMs && Math.max(timeMs, box.confirmationTimeMs) > replayTimeMs) return;
+          const selected = i === selectedIndex;
+          const accent = selected ? '#ffffff' : kind === 'pivot' ? '#fbbf24' : '#38bdf8';
+          let anchorX = tsToPixelX(timeMs, candles, xAxis, barSpace);
+          let anchorY = yAxis.convertToPixel(price ?? box.top);
+          let badgeText = '';
+
+          if (price != null) {
+            if (anchorX < viewLeft || anchorX > viewRight || anchorY < viewTop || anchorY > viewBottom) {
+              return;
+            }
+            // Horizontal price reference line across the local pivot area
+            ctx.beginPath();
+            ctx.strokeStyle = hexToRgba(accent, selected ? 0.95 : 0.75);
+            ctx.lineWidth = selected ? 2 : 1.3;
+            ctx.setLineDash([4, 3]);
+            ctx.moveTo(Math.max(viewLeft, anchorX - 55), anchorY);
+            ctx.lineTo(Math.min(viewRight, anchorX + 75), anchorY);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Prominent pivot ring + core dot
+            ctx.beginPath();
+            ctx.fillStyle = hexToRgba(accent, 0.28);
+            ctx.arc(anchorX, anchorY, selected ? 9 : 7, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.strokeStyle = accent;
+            ctx.lineWidth = selected ? 2.4 : 1.8;
+            ctx.arc(anchorX, anchorY, selected ? 6.5 : 5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.fillStyle = accent;
+            ctx.arc(anchorX, anchorY, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+
+            badgeText = clipText(`${title} ${tfTag} @ ${price.toFixed(digits)}`);
+          } else {
+            const hit = hitList.find((rect) => rect.box.id === box.id);
+            const extent = resolveBoxDrawExtent({
+              box,
+              extensionMode: settings.extensionMode,
+              liveCandleTs,
+              snapshotMaxTimeMs: snapshot.maxTimeMs,
+            });
+            const rawRight = hit
+              ? hit.x + hit.width
+              : extent.extendInfinite
+              ? viewRight - 4
+              : tsToPixelX(extent.effectiveT2Ms, candles, xAxis, barSpace);
+            const rawTop = yAxis.convertToPixel(box.top);
+            const rawBottom = yAxis.convertToPixel(box.bottom);
+            const topY = Math.min(rawTop, rawBottom);
+            const botY = Math.max(rawTop, rawBottom);
+            if (rawRight < viewLeft || anchorX > viewRight || botY < viewTop || topY > viewBottom) {
+              return;
+            }
+            const x1 = Math.max(viewLeft, anchorX);
+            const x2 = Math.min(viewRight, Math.max(x1 + 4, rawRight));
+            const y1 = Math.max(viewTop, topY);
+            const y2 = Math.min(viewBottom, Math.max(y1 + 2, botY));
+            anchorX = x1;
+            anchorY = y1;
+
+            if (selected) {
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+              ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+            }
+            ctx.strokeStyle = accent;
+            ctx.lineWidth = selected ? 2.8 : 1.6;
+            ctx.setLineDash(selected ? [] : [5, 3]);
+            ctx.strokeRect(
+              Math.round(x1) + 0.5,
+              Math.round(y1) + 0.5,
+              Math.round(x2 - x1),
+              Math.round(y2 - y1)
+            );
+            ctx.setLineDash([]);
+
+            badgeText = clipText(`${title} · ${reason}`);
+          }
+
+          // Numbered pill badge with node title & reason
+          ctx.font = 'bold 10px "Segoe UI", Tahoma, sans-serif';
+          const numW = 19;
+          const padX = 6;
+          const textW = ctx.measureText(badgeText).width;
+          const badgeW = numW + textW + padX * 2;
+          const badgeH = 18;
+          const badge = placeCanvasBadgeRect({
+            anchorNearRight: false,
+            clampedX1: anchorX,
+            clampedX2: anchorX,
+            rectTop: anchorY,
+            badgeW,
+            badgeH,
+            viewLeft,
+            viewRight,
+            viewTop,
+            viewBottom,
+            placedBadges,
+          });
+          placedBadges.push(badge);
+
+          // Dark pill body
+          ctx.fillStyle = selected ? 'rgba(15, 23, 42, 0.96)' : 'rgba(13, 17, 26, 0.90)';
+          ctx.fillRect(badge.x, badge.y, badge.w, badge.h);
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = selected ? 1.5 : 1;
+          ctx.strokeRect(badge.x + 0.5, badge.y + 0.5, badge.w - 1, badge.h - 1);
+
+          // Number chip on the left side of the pill
+          ctx.fillStyle = accent;
+          ctx.fillRect(badge.x, badge.y, numW, badge.h);
+          ctx.fillStyle = '#0f172a';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(i + 1), badge.x + numW * 0.5, badge.y + badge.h * 0.5 + 0.5);
+
+          // Readable title & reason text
+          ctx.fillStyle = selected ? '#ffffff' : '#e2e8f0';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badgeText, badge.x + numW + padX, badge.y + badge.h * 0.5 + 0.5);
+        });
+        ctx.restore();
       }
 
       // =========================================================================
